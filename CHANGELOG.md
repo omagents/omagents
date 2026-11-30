@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.0] - 2026-11-30
+
+### Fixed
+
+- **OpenCode 2.x Code Mode tool names in rendered skills and research prompts:** current OpenCode 2.x hosts expose MCP server tools through Code Mode as `tools.<server>.<tool>`, so the flat spellings taught to models (`websearch_search`, `codegraph_codegraph_explore`, `github_list_issues`, provider-specific names, and the rest) no longer matched real tool paths. `OPENCODE_V2_TOOL_MAPPING` in Core now maps every MCP tool spelling to its Code Mode form for the `opencode-v2` host (`websearch_search` → `tools.websearch.search`, `github_list_issues` → `tools.github.list_issues`, and so on) while OpenCode 1.x keeps the flat names, native tools such as `webfetch` keep their direct names on both, and Codex/DSH mappings are unchanged. Deep-research Python orchestration prompts now name all three host forms (OpenCode 1.x, OpenCode 2.x Code Mode, Codex/DSH), and shared skill tables plus README guidance in all five languages document the split.
+
+- **Privilege escalation timeout semantics:** the skill claimed a stalled `sudo`/`pkexec` is "killed" by the tool timeout, but OpenCode 2.3.1+ moves timed-out foreground commands to the background instead of killing them, leaving a password-blocked escalation attempt lingering as a background task. The guidance now describes the stall-then-linger behavior while keeping the probe-first chain unchanged.
+
+### Added
+
+- **Search Proxy MCP initialize protocol negotiation:** the stdio server now echoes any requested protocol revision it supports (2025-03-26, 2025-06-18, and 2026-07-28) and otherwise answers with the legacy 2025-06-18 baseline, so hosts that probe the newest revision first (OpenCode 2.4+, Codex `McpProtocolMode::Auto`) settle on it in a single round instead of falling back after a mismatch. No MCP registration declares a `protocol` field — the built-in Search Proxy is held to the same automatic negotiation as every other server — and both behaviors are pinned by stdio negotiation tests plus V2 registration guards.
+
+- **Codex skills catalog budget default:** the installer now writes `skills.max_context_tokens = 10000` (the documented cap) into Codex's `config.toml` when the key is unset — the 34 bundled skills exceed Codex's default 2% available-skills catalog budget, which truncates skill descriptions or omits skills entirely on models with unknown context windows. A user-set value is never overwritten; an existing `[skills]` table or top-level dotted `skills.*` keys receive the assignment inserted in place (a second `[skills]` table would be invalid TOML), and only an absent skills configuration gains the table inside the managed marker block. Installer tests pin all four shapes plus idempotence, and the packed-installs gate asserts the budget line from the real tarball CLI.
+
+- **Plugin update guidance:** the README (all five languages) gains an Updating chapter documenting OpenCode's plugin update semantics for OmAgents — a bare package name never self-updates and rerunning the installer only refreshes configuration, `opencode plugin check`/`opencode plugin update` install updates manually, and following `@omagents/omagents@latest` or a version range enables startup + 24-hour automatic updates with a safe fallback to the previous version. Codex and DSH update by rerunning their installers.
+
+### Changed
+
+- **DSH 0.2.2-rc.5 dependency alignment:** DSH's `latest` channel moved from 0.2.2-rc.3 to 0.2.2-rc.5 (the 0.2.2 line never shipped an official release; the 0.2.3 line remains alpha-only), so all 23 pinned `@deepseek-ai/*` dependency versions and the `engines.dsh` floor move from `0.2.2-rc.3` to `0.2.2-rc.5`. The rc.3→rc.5 tarballs differ only in version metadata with zero API changes, the same bump lands in the packed/browser harness (`DSH_VERSION` in `scripts/packed-harness.js`) and the browser `dshEngine` evidence fixture, and the bounded range still excludes the 0.2.3 line — the floor rises so rc.3/rc.4 hosts cannot install a package whose pinned plugins would shadow their older core plugins.
+
 ## [0.17.1] - 2026-11-27
 
 ### Fixed
