@@ -312,6 +312,102 @@ describe("isolated standalone Codex package", () => {
     assert.equal(fs.readFileSync(configPath, "utf8").match(/# >>> omagents >>>/g).length, 1)
   })
 
+  test("raises the skills catalog budget when the user has none configured", (t) => {
+    const tempProject = makeTempDir(t, "omagents-codex-project-")
+    const tempHome = makeTempDir(t, "omagents-codex-home-")
+    fs.mkdirSync(path.join(tempHome, ".codex"))
+
+    const result = runCli(fixture, [], { cwd: tempProject, home: tempHome })
+    assertCliSuccess(result)
+    assert.match(result.stdout, /\[omagents\] Skills catalog budget set to 10000 tokens/)
+
+    const configPath = path.join(tempHome, ".codex", "config.toml")
+    const config = fs.readFileSync(configPath, "utf8")
+    assert.ok(
+      config.includes(
+        "# >>> omagents >>>\n[skills]\n# omagents: 34 bundled skills exceed the 2% default catalog budget\nmax_context_tokens = 10000\n\n[marketplaces.omagents]"
+      ),
+      "the managed block must declare the skills table when none exists"
+    )
+
+    const secondRun = runCli(fixture, [], { cwd: tempProject, home: tempHome })
+    assertCliSuccess(secondRun)
+    const rewritten = fs.readFileSync(configPath, "utf8")
+    assert.equal(rewritten.match(/^max_context_tokens = 10000$/gm)?.length, 1)
+    assert.equal(rewritten.match(/^\[skills\]$/gm)?.length, 1)
+    assert.equal(rewritten.match(/# >>> omagents >>>/g)?.length, 1)
+  })
+
+  test("inserts the budget into an existing user [skills] table without duplicating it", (t) => {
+    const tempProject = makeTempDir(t, "omagents-codex-project-")
+    const tempHome = makeTempDir(t, "omagents-codex-home-")
+    const codexDir = path.join(tempHome, ".codex")
+    fs.mkdirSync(codexDir)
+    fs.writeFileSync(
+      path.join(codexDir, "config.toml"),
+      'model = "gpt-5.2-codex"\n\n[skills]\nconfig = [{ name = "deep-research", enabled = false }]\n'
+    )
+
+    const result = runCli(fixture, [], { cwd: tempProject, home: tempHome })
+    assertCliSuccess(result)
+
+    const config = fs.readFileSync(path.join(codexDir, "config.toml"), "utf8")
+    assert.ok(
+      config.includes(
+        '[skills]\n# omagents: 34 bundled skills exceed the 2% default catalog budget\nmax_context_tokens = 10000\nconfig = [{ name = "deep-research", enabled = false }]'
+      ),
+      "the budget must be inserted directly after the user's [skills] header"
+    )
+    assert.equal(config.match(/^\[skills\]$/gm)?.length, 1)
+    assert.ok(config.includes('model = "gpt-5.2-codex"'))
+    const managedBlock = config.slice(config.indexOf("# >>> omagents >>>"))
+    assert.ok(!managedBlock.includes("[skills]"), "the managed block must not repeat the table")
+  })
+
+  test("keeps a user-configured skills catalog budget untouched", (t) => {
+    const tempProject = makeTempDir(t, "omagents-codex-project-")
+    const tempHome = makeTempDir(t, "omagents-codex-home-")
+    const codexDir = path.join(tempHome, ".codex")
+    fs.mkdirSync(codexDir)
+    fs.writeFileSync(path.join(codexDir, "config.toml"), "[skills]\nmax_context_tokens = 4000\n")
+
+    const result = runCli(fixture, [], { cwd: tempProject, home: tempHome })
+    assertCliSuccess(result)
+    assert.doesNotMatch(result.stdout, /Skills catalog budget set/)
+
+    const config = fs.readFileSync(path.join(codexDir, "config.toml"), "utf8")
+    assert.equal(config.match(/max_context_tokens/g)?.length, 1)
+    assert.ok(config.includes("max_context_tokens = 4000"))
+    assert.ok(!config.includes("max_context_tokens = 10000"))
+  })
+
+  test("extends top-level dotted skills keys instead of declaring a table", (t) => {
+    const tempProject = makeTempDir(t, "omagents-codex-project-")
+    const tempHome = makeTempDir(t, "omagents-codex-home-")
+    const codexDir = path.join(tempHome, ".codex")
+    fs.mkdirSync(codexDir)
+    fs.writeFileSync(
+      path.join(codexDir, "config.toml"),
+      'skills.config = [{ name = "officecli", enabled = false }]\nmodel = "gpt-5.2-codex"\n'
+    )
+
+    const result = runCli(fixture, [], { cwd: tempProject, home: tempHome })
+    assertCliSuccess(result)
+
+    const config = fs.readFileSync(path.join(codexDir, "config.toml"), "utf8")
+    assert.ok(
+      config.includes(
+        'skills.config = [{ name = "officecli", enabled = false }]\n# omagents: 34 bundled skills exceed the 2% default catalog budget\nskills.max_context_tokens = 10000\nmodel = "gpt-5.2-codex"'
+      ),
+      "the budget must extend the user's dotted skills keys at top level"
+    )
+    assert.equal(
+      config.includes("[skills]"),
+      false,
+      "a dotted skills config must not gain a [skills] table header"
+    )
+  })
+
   test("actual packed CLI auto installs a complete relocatable proxy without TypeScript or a build step", (t) => {
     const tempProject = makeTempDir(t, "omagents codex project 空间 ")
     const tempHome = path.join(

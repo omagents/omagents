@@ -148,6 +148,11 @@ assert.equal(fs.existsSync(path.join(pluginRoot, ".codex-plugin", "plugin.json")
 assert.equal(fs.existsSync(path.join(pluginRoot, "skills", "superpowers", "brainstorming", "SKILL.md")), true)
 assert.equal(fs.existsSync(path.join(pluginRoot, "skills", "_shared", "scripts", "loop_engine.py")), true)
 assert.match(fs.readFileSync(path.join(home, ".codex", "config.toml"), "utf8"), /\[plugins\."omagents@omagents"\]/)
+assert.match(
+  fs.readFileSync(path.join(home, ".codex", "config.toml"), "utf8"),
+  /\[skills\]\n# omagents: 34 bundled skills exceed the 2% default catalog budget\nmax_context_tokens = 10000/,
+  "packed Codex installer must raise the skills catalog budget when unset"
+)
 const codexProxyDir = path.join(pluginRoot, "mcp-servers", "search-proxy")
 const codexProxyEntry = path.join(codexProxyDir, "index.mjs")
 assertCompleteSearchProxy(codexProxyDir, corePaths.searchProxyDir)

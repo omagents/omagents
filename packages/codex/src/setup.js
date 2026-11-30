@@ -142,6 +142,13 @@ export function serializeTomlBasicString(value) {
 const MARKER_START = "# >>> omagents >>>"
 const MARKER_END = "# <<< omagents <<<"
 
+// Codex budgets the available-skills catalog at 2% of the model's context
+// window by default; the 34 bundled skills exceed that, so descriptions get
+// truncated or skills omitted entirely on models with unknown context windows.
+// `skills.max_context_tokens` raises the budget (documented cap: 10000 tokens).
+const SKILLS_BUDGET_COMMENT = "# omagents: 34 bundled skills exceed the 2% default catalog budget"
+const SKILLS_BUDGET_ASSIGNMENT = "max_context_tokens = 10000"
+
 // Section prefixes to strip (matches header and all sub-tables)
 const MANAGED_PREFIXES = ["[marketplaces.omagents", '[plugins."omagents@omagents']
 
@@ -165,6 +172,59 @@ function stripManagedSections(config) {
   return result.join("\n")
 }
 
+/**
+ * Ensure the skills catalog budget covers all 34 bundled skills.
+ *
+ * A user-set budget is never touched. When the user already has a `[skills]`
+ * table or top-level dotted `skills.*` keys, the assignment is inserted into
+ * that existing structure — appending a second `[skills]` table would be
+ * invalid TOML. Only when no skills configuration exists at all does the
+ * managed marker block declare the table itself.
+ */
+function ensureSkillsCatalogBudget(config) {
+  const lines = config.split("\n")
+  let seenTableHeader = false
+  let inSkillsTable = false
+  let skillsHeaderIndex = -1
+  let lastTopLevelSkillsKeyIndex = -1
+  let budgetConfigured = false
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim()
+    if (trimmed.startsWith("[")) {
+      seenTableHeader = true
+      inSkillsTable = trimmed.replace(/\s*#.*$/, "").trim() === "[skills]"
+      if (inSkillsTable && skillsHeaderIndex === -1) skillsHeaderIndex = i
+      continue
+    }
+    if (!seenTableHeader) {
+      if (/^skills\.max_context_tokens\s*=/.test(trimmed)) budgetConfigured = true
+      if (/^skills\.\S/.test(trimmed)) lastTopLevelSkillsKeyIndex = i
+    }
+    if (inSkillsTable && /^max_context_tokens\s*=/.test(trimmed)) {
+      budgetConfigured = true
+    }
+  }
+
+  if (budgetConfigured) {
+    return { config, addManagedSkillsTable: false, budgetWritten: false }
+  }
+  if (skillsHeaderIndex !== -1) {
+    lines.splice(skillsHeaderIndex + 1, 0, SKILLS_BUDGET_COMMENT, SKILLS_BUDGET_ASSIGNMENT)
+    return { config: lines.join("\n"), addManagedSkillsTable: false, budgetWritten: true }
+  }
+  if (lastTopLevelSkillsKeyIndex !== -1) {
+    lines.splice(
+      lastTopLevelSkillsKeyIndex + 1,
+      0,
+      SKILLS_BUDGET_COMMENT,
+      `skills.${SKILLS_BUDGET_ASSIGNMENT}`
+    )
+    return { config: lines.join("\n"), addManagedSkillsTable: false, budgetWritten: true }
+  }
+  return { config, addManagedSkillsTable: true, budgetWritten: true }
+}
+
 function updateConfigToml(configPath, pluginSection) {
   let config = ""
   if (fs.existsSync(configPath)) {
@@ -181,13 +241,21 @@ function updateConfigToml(configPath, pluginSection) {
   // Strip ALL orphaned omagents sections (from older installs without markers)
   config = stripManagedSections(config)
 
+  // Raise the skills catalog budget for the bundled skills when unset
+  const skillsBudget = ensureSkillsCatalogBudget(config)
+  config = skillsBudget.config
+  const skillsTable = skillsBudget.addManagedSkillsTable
+    ? `[skills]\n${SKILLS_BUDGET_COMMENT}\n${SKILLS_BUDGET_ASSIGNMENT}\n\n`
+    : ""
+
   // Append fresh marker block
-  const block = `${MARKER_START}\n${pluginSection}\n${MARKER_END}\n`
+  const block = `${MARKER_START}\n${skillsTable}${pluginSection}\n${MARKER_END}\n`
   const sep = config.length > 0 && !config.endsWith("\n") ? "\n\n" : "\n"
   config = config + sep + block
 
   mkdirp(path.dirname(configPath))
   fs.writeFileSync(configPath, config, "utf-8")
+  return skillsBudget.budgetWritten
 }
 
 // ─── Main install ───────────────────────────────────────────────────────────
@@ -302,8 +370,13 @@ export async function installCodex(options = {}) {
     `[plugins."omagents@omagents"]`,
     `enabled = true`,
   ].join("\n")
-  updateConfigToml(configPath, pluginSection)
+  const budgetWritten = updateConfigToml(configPath, pluginSection)
   console.log(`[omagents] Updated ${configPath}`)
+  if (budgetWritten) {
+    console.log(
+      "[omagents] Skills catalog budget set to 10000 tokens (34 bundled skills exceed the 2% default)"
+    )
+  }
 
   // 8. Done
   console.log("")
