@@ -69,12 +69,12 @@ test("deep research exposes explicit search providers with host-native tool name
       "youdotcom_you-extract",
     ],
     "opencode-v2": [
-      "websearch_web_search_exa",
+      "tools.websearch.web_search_exa",
       "webfetch",
-      "keenable_search_web_pages",
-      "keenable_fetch_page_content",
-      "youdotcom_you-search",
-      "youdotcom_you-extract",
+      "tools.keenable.search_web_pages",
+      "tools.keenable.fetch_page_content",
+      "tools.youdotcom.you-search",
+      "tools.youdotcom.you-extract",
     ],
     codex: [
       "web_search",
@@ -109,7 +109,7 @@ test("deep research exposes explicit search providers with host-native tool name
 test("deep research renders auto provider guidance on every host", () => {
   const genericTools = {
     "opencode-v1": ["websearch_search", "websearch_fetch"],
-    "opencode-v2": ["websearch_search", "websearch_fetch"],
+    "opencode-v2": ["tools.websearch.search", "tools.websearch.fetch"],
     codex: ["mcp__websearch__search", "mcp__websearch__fetch"],
     dsh: ["mcp__websearch__search", "mcp__websearch__fetch"],
   }
@@ -173,12 +173,12 @@ test("deep research renders auto provider guidance on every host", () => {
   }
 })
 
-test("generic Proxy tool names render only as MCP names for Codex and DSH", (t) => {
+test("generic Proxy tool names render as Code Mode names for OpenCode 2.x and MCP names for Codex and DSH", (t) => {
   const source = "Search: `websearch_search`\nFetch: `websearch_fetch`\n"
   const definition = makeSkillFixture(t, "omagents", source)
   const expected = {
     "opencode-v1": source,
-    "opencode-v2": source,
+    "opencode-v2": "Search: `tools.websearch.search`\nFetch: `tools.websearch.fetch`\n",
     codex: "Search: `mcp__websearch__search`\nFetch: `mcp__websearch__fetch`\n",
     dsh: "Search: `mcp__websearch__search`\nFetch: `mcp__websearch__fetch`\n",
   }
@@ -188,12 +188,13 @@ test("generic Proxy tool names render only as MCP names for Codex and DSH", (t) 
   }
 })
 
-test("direct You.com tool names render only as MCP names for Codex and DSH", (t) => {
+test("direct You.com tool names render as Code Mode names for OpenCode 2.x and MCP names for Codex and DSH", (t) => {
   const source = "Search: `youdotcom_you-search`\nFetch: `youdotcom_you-extract`\n"
   const definition = makeSkillFixture(t, "omagents", source)
   const expected = {
     "opencode-v1": source,
-    "opencode-v2": source,
+    "opencode-v2":
+      "Search: `tools.youdotcom.you-search`\nFetch: `tools.youdotcom.you-extract`\n",
     codex: "Search: `mcp__youdotcom__you-search`\nFetch: `mcp__youdotcom__you-extract`\n",
     dsh: "Search: `mcp__youdotcom__you-search`\nFetch: `mcp__youdotcom__you-extract`\n",
   }
@@ -206,7 +207,7 @@ test("direct You.com tool names render only as MCP names for Codex and DSH", (t)
 test("doctor renders auto provider guidance on every host", () => {
   const genericTools = {
     "opencode-v1": ["websearch_search", "websearch_fetch"],
-    "opencode-v2": ["websearch_search", "websearch_fetch"],
+    "opencode-v2": ["tools.websearch.search", "tools.websearch.fetch"],
     codex: ["mcp__websearch__search", "mcp__websearch__fetch"],
     dsh: ["mcp__websearch__search", "mcp__websearch__fetch"],
   }

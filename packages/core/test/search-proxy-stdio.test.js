@@ -234,6 +234,56 @@ test("the executable negotiates MCP, lists exact generic tools, and closes with 
   assertProtocolOnly(processHandle.reader, processHandle.stderr())
 })
 
+test("initialize echoes supported protocol revisions and falls back to the baseline", async (t) => {
+  for (const requested of ["2025-03-26", "2025-06-18", "2026-07-28"]) {
+    const calls = { ensureReady: 0, callTool: 0 }
+    const harness = createHarness(t, ({ input, output }) =>
+      createStdioMcpServer({ input, output, router: createBackendClient(calls) })
+    )
+    const response = await harness.request({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: requested, capabilities: {} },
+    })
+    assert.equal(response.result.protocolVersion, requested)
+    assert.equal(typeof response.result.capabilities.tools, "object")
+    assertProtocolOnly(harness.reader, "")
+  }
+
+  for (const requested of ["2024-11-05", "2099-01-01", undefined]) {
+    const calls = { ensureReady: 0, callTool: 0 }
+    const harness = createHarness(t, ({ input, output }) =>
+      createStdioMcpServer({ input, output, router: createBackendClient(calls) })
+    )
+    const params = requested === undefined ? {} : { protocolVersion: requested, capabilities: {} }
+    const response = await harness.request({ jsonrpc: "2.0", id: 1, method: "initialize", params })
+    assert.equal(response.result.protocolVersion, "2025-06-18")
+    assert.equal(typeof response.result.capabilities.tools, "object")
+    assertProtocolOnly(harness.reader, "")
+  }
+})
+
+test("the executable answers a newest-revision probe with that revision", async (t) => {
+  const processHandle = spawnEntry(t)
+  const initialize = await processHandle.request({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2026-07-28",
+      capabilities: {},
+      clientInfo: { name: "stdio-test", version: "1.0.0" },
+    },
+  })
+  assert.equal(initialize.result.protocolVersion, "2026-07-28")
+  assert.equal(typeof initialize.result.capabilities.tools, "object")
+
+  processHandle.child.stdin.end()
+  assert.deepEqual(await within(processHandle.exit), { code: 0, signal: null })
+  assertProtocolOnly(processHandle.reader, processHandle.stderr())
+})
+
 test(
   "the executable negotiates MCP through a symlinked entry path",
   { skip: process.platform === "win32" ? "file symlinks may require elevated privileges" : false },

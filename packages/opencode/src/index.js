@@ -337,7 +337,10 @@ function collectSkillInfos() {
 const LOCAL_MCP_STARTUP_TIMEOUT_MS = 180_000
 
 // Convert the V1-shaped built-in MCP definitions ({ type, command|url,
-// enabled, ... }) to the V2 Mcp.ServerConfig shape (no `enabled` field).
+// enabled, ... }) to the V2 Mcp.ServerConfig shape (no `enabled` field, and
+// no `protocol` pin either: the Search Proxy negotiates the initialize
+// protocol revision itself, so every server keeps automatic host
+// negotiation).
 function toV2McpConfig(def) {
   const { enabled, ...rest } = def
   if (def.type === "local" && !rest.timeout) {

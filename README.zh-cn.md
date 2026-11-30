@@ -51,17 +51,38 @@ export GITHUB_TOKEN="your-github-token"
 
 在 `auto` 下，一个本地 `websearch` Search MCP Proxy 初始按 **Exa → Keenable → You.com** 顺序调用：先调用 Exa，并且只在出现符合回退条件的 Exa 失败后最多尝试一次 Keenable，随后只在出现符合回退条件的 Keenable 失败后最多尝试一次 You.com。一旦出现符合回退条件的 Exa 失败，同一 Proxy 进程此后的所有调用（包括共享该进程的其他 session）都改为 **Keenable → You.com → Exa**。重建 Proxy（通常通过重启宿主 service）后恢复初始顺序；该状态仅保存在内存中，没有冷却时间。成功的空结果、身份验证或权限失败、无效参数、明确标记的不可重试失败以及调用方取消都不会触发回退或改变顺序。每次调用中每个 provider 最多尝试一次，每个后端尝试 30 秒的上限包括延迟初始化和工具调用。完整三次尝试的调用因此具有约 90 秒的后端总上限，不含少量本地处理时间。
 
-Proxy 提供通用的 `search` 和 `fetch` 工具；`fetch` 只接受恰好一个 `http` 或 `https` URL。OpenCode 中的名称是 `websearch_search` 和 `websearch_fetch`；Codex 和 DSH 中的名称是 `mcp__websearch__search` 和 `mcp__websearch__fetch`。显式 `exa`、`keenable` 和 `youcom` 保留其直连注册和 provider 原生工具名称；You.com 直连使用 `youdotcom` 以及 `you-search` 和 `you-extract`。
+Proxy 提供通用的 `search` 和 `fetch` 工具；`fetch` 只接受恰好一个 `http` 或 `https` URL。OpenCode 1.x 中的名称是 `websearch_search` 和 `websearch_fetch`；OpenCode 2.x 通过 Code Mode 以 `tools.<server>.<tool>` 形式暴露 MCP 工具，因此显示为 `tools.websearch.search` 和 `tools.websearch.fetch`；Codex 和 DSH 中的名称是 `mcp__websearch__search` 和 `mcp__websearch__fetch`。显式 `exa`、`keenable` 和 `youcom` 保留其直连注册和 provider 原生工具名称；You.com 直连使用 `youdotcom` 以及 `you-search` 和 `you-extract`（在 OpenCode 2.x Code Mode 下分别为 `tools.youdotcom.you-search` 和 `tools.youdotcom.you-extract`）。
 
 在 You.com 尝试中，通用 search 映射到 `you-search`：将 `query` 原样转发，并将 `maxResults` 映射为 `count`（默认 10，范围 1–50）。通用 fetch 只向 `you-extract` 传递 `url`，使用 keyed/keyless 的共同参数子集。You.com 没有与 `objective` 或 `maxCharacters` 直接对应的参数；Proxy 仅在该尝试中忽略它们，不会在本地改写查询或截断响应。Exa 和 Keenable 的成功元数据保持不变。You.com 在两次符合回退条件的失败后成功时，会报告 `provider: "youcom"`，保留描述首次失败的 `fallback`，并添加有序的 `fallbacks` 元数据，同时为每次此前符合回退条件的失败添加一行可读的 `Fallback`。
 
-**OpenCode 内置 websearch：**OpenCode 2.x 还自带一个 `websearch` 工具，名称与 Proxy 的 `websearch_search` 和 `websearch_fetch` 十分接近，agent 可能选错，且内置工具没有 OmAgents 回退保障。因此安装器在解析出的 `opencode.json` 不含 `websearch` 键时写入 `"websearch": false`，移除内置工具，让 Proxy 的路由工具成为唯一的 websearch。已显式设置的 `websearch` 值决不会被覆盖；传入 `--keep-websearch` 可跳过该默认行为；删除该键（或自行改回）并在重启后即可恢复内置工具。OpenCode 1.x 没有内置 websearch 工具，该设置在 1.x 上不起作用。OpenCode 的 `webfetch` 不受影响。
+**OpenCode 内置 websearch：**OpenCode 2.x 还自带一个 `websearch` 工具，名称与 Proxy 的路由工具（OpenCode 1.x 为 `websearch_search` 和 `websearch_fetch`，OpenCode 2.x 为 `tools.websearch.search` 和 `tools.websearch.fetch`）十分接近，agent 可能选错，且内置工具没有 OmAgents 回退保障。因此安装器在解析出的 `opencode.json` 不含 `websearch` 键时写入 `"websearch": false`，移除内置工具，让 Proxy 的路由工具成为唯一的 websearch。已显式设置的 `websearch` 值决不会被覆盖；传入 `--keep-websearch` 可跳过该默认行为；删除该键（或自行改回）并在重启后即可恢复内置工具。OpenCode 1.x 没有内置 websearch 工具，该设置在 1.x 上不起作用。OpenCode 的 `webfetch` 不受影响。
 
 **隐私与退出自动回退：**自动回退可能将相同的搜索查询、可选 `objective` 或目标 URL 披露给 Exa、Keenable 和 You.com。具体而言，符合回退条件的 Exa 失败可能将相同的搜索查询或 URL 发送给 Keenable；未配置 Keenable 密钥时，还适用其公共层日志记录。随后符合回退条件的 Keenable 失败可能再将查询或 URL 发送给 You.com。You.com 不会将 `objective` 作为原生参数接收，但此前的 provider 可能已经接收。要保留直连 Exa 行为并防止自动回退，请显式选择 `exa`；显式 `keenable` 和 `youcom` 也是单 provider 退出选项，均绕过 Proxy。只有通过内置 Proxy 的调用才具有此回退保证：宿主原生 Web 工具不在保证范围内（插件无法在运行时禁用它们；对 OpenCode，安装器会按上文说明改为将内置 `websearch` 工具从工具集中移除）；用户自定义的 `websearch` 或 `youdotcom` MCP 仍归用户所有、优先于内置注册，并且不会被包装。
 
 **Codex 配置时机：** Codex 会在安装器运行时固化 provider 和凭据配置。请在安装前设置环境变量；更改 provider 或密钥（包括 `YDC_API_KEY`）后，请重新运行安装器，例如 `OMAGENTS_SEARCH_PROVIDER="keenable" npx @omagents/omagents-codex`，然后使用相同环境重启 Codex。重新安装会刷新复制的 Proxy，并替换过期的 provider 条目和凭据。
 
 对于 Codex，Bearer 环境变量间接引用按 MCP server 所有者确定：`github` 使用 `bearer_token_env_var = "GITHUB_TOKEN"`，而直连 `youdotcom` 使用 `bearer_token_env_var = "YDC_API_KEY"`，不会序列化 Bearer 密钥。对于自动本地 Proxy，已配置的 `YDC_API_KEY` 仍是 `.mcp.json` 中的 stdio `env` 值。Codex plugin 的 `.mcp.json` 合约不为 Exa 的 `x-api-key`、Keenable 的 `X-API-Key` 或 Context7 的 stdio `env` 提供等效间接引用，因此已配置的 Exa、Keenable 和 Context7 值会写入该文件。在支持 POSIX 权限模式的平台上，安装器以 `0700` 创建私有目录，并以 `0600` 写入或重写 `.mcp.json`。
+
+## 更新
+
+OmAgents 的 OpenCode 插件遵循 OpenCode 的插件更新规则。
+
+- 安装器以裸包名（`@omagents/omagents`）记录插件。裸包名会停留在 OpenCode 已安装的版本上，永远不会自动更新；重新运行 `npx @omagents/omagents` 只会刷新配置（包括 `websearch` 默认值），不会更新已安装的插件本体。
+- 随时手动检查并安装更新：
+
+  ```bash
+  opencode plugin check                      # 报告可用更新
+  opencode plugin update @omagents/omagents  # 安装最新已发布版本
+  ```
+
+- 要启用自动更新——启动时和每 24 小时检查一次、原地重载、新版本加载失败时保留旧版本继续运行——请在 `opencode.json` 中跟随一个版本：
+
+  ```json
+  { "plugins": ["@omagents/omagents@latest"] }
+  ```
+
+  版本范围（如 `@omagents/omagents@^0.17`）只在范围内移动。编辑该条目后请重启 OpenCode。
+- Codex 和 DSH 通过重新运行各自的安装器更新：`npx @omagents/omagents-codex` 会刷新复制的 Search Proxy 和 provider/凭据快照，`dsh plugin --profile web add @omagents/omagents-dsh` 会刷新 DSH bundle 行。
 
 ## 支持矩阵
 

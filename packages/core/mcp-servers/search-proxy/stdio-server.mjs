@@ -1,8 +1,23 @@
-const PROTOCOL_VERSION = "2025-06-18"
+// The stdio server participates in MCP initialize protocol negotiation: it
+// echoes any requested revision it can honor and otherwise answers with the
+// legacy baseline revision. Hosts that probe the newest revision first
+// (OpenCode 2.4+, Codex McpProtocolMode::Auto) then settle on that revision
+// in a single round instead of falling back after a mismatch. Extend the set
+// only after reviewing what a new revision requires — a tools-only server
+// like this one only needs the stable core methods (initialize, ping,
+// tools/list, tools/call) and notification handling.
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2025-06-18", "2026-07-28"])
+const DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 const SUPPORTED_TOOLS = new Set(["search", "fetch"])
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function negotiateProtocolVersion(requested) {
+  return typeof requested === "string" && SUPPORTED_PROTOCOL_VERSIONS.has(requested)
+    ? requested
+    : DEFAULT_PROTOCOL_VERSION
 }
 
 export function createStdioMcpServer({ input, output, router }) {
@@ -62,7 +77,9 @@ export function createStdioMcpServer({ input, output, router }) {
     switch (message.method) {
       case "initialize":
         respond(message.id, {
-          protocolVersion: PROTOCOL_VERSION,
+          protocolVersion: negotiateProtocolVersion(
+            isObject(message.params) ? message.params.protocolVersion : undefined
+          ),
           capabilities: { tools: {} },
           serverInfo: { name: "omagents-search-proxy", version: "1.0.0" },
         })

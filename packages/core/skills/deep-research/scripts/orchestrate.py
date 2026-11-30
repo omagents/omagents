@@ -272,9 +272,10 @@ def _search_tool_instruction(provider: str) -> str:
     if provider == "auto":
         return (
             "For web research, use only the local Search MCP Proxy. Search with "
-            "`websearch_search` on OpenCode or `mcp__websearch__search` on Codex/DSH, "
-            "then fetch promising sources with `websearch_fetch` on OpenCode or "
-            "`mcp__websearch__fetch` on Codex/DSH. The Proxy initially follows Exa → Keenable → "
+            "`websearch_search` (OpenCode 1.x), `tools.websearch.search` (OpenCode 2.x), "
+            "or `mcp__websearch__search` (Codex/DSH), then fetch promising sources with "
+            "the matching `websearch_fetch`, `tools.websearch.fetch`, or "
+            "`mcp__websearch__fetch` tool. The Proxy initially follows Exa → Keenable → "
             "You.com. After a fallback-eligible Exa failure, later calls in the same Proxy "
             "process use Keenable → You.com → Exa until the Proxy is recreated. It makes at "
             "most one attempt per eligible position per call, advancing only after a "
@@ -286,25 +287,30 @@ def _search_tool_instruction(provider: str) -> str:
     if provider == "youcom":
         return (
             "For web research, use only You.com tools. Search with `youdotcom_you-search` "
-            "on OpenCode or `mcp__youdotcom__you-search` on Codex/DSH, then fetch promising "
-            "sources with `youdotcom_you-extract` on OpenCode or "
-            "`mcp__youdotcom__you-extract` on Codex/DSH. Do not use Exa, Keenable, the "
+            "(OpenCode 1.x), `tools.youdotcom.you-search` (OpenCode 2.x), or "
+            "`mcp__youdotcom__you-search` (Codex/DSH), then fetch promising sources with "
+            "the matching `youdotcom_you-extract`, `tools.youdotcom.you-extract`, or "
+            "`mcp__youdotcom__you-extract` tool. Do not use Exa, Keenable, the "
             "Search MCP Proxy, or native web search/fetch tools."
         )
     if provider == "keenable":
         return (
             "For web research, use only Keenable tools. Search with "
-            "`keenable_search_web_pages` on OpenCode or `mcp__keenable__search_web_pages` "
-            "on Codex/DSH, then fetch promising sources with `keenable_fetch_page_content` "
-            "on OpenCode or `mcp__keenable__fetch_page_content` on Codex/DSH. "
-            "Do not use Exa. Do not use native web search/fetch tools: "
+            "`keenable_search_web_pages` (OpenCode 1.x), "
+            "`tools.keenable.search_web_pages` (OpenCode 2.x), or "
+            "`mcp__keenable__search_web_pages` (Codex/DSH), then fetch promising sources "
+            "with the matching `keenable_fetch_page_content`, "
+            "`tools.keenable.fetch_page_content`, or `mcp__keenable__fetch_page_content` "
+            "tool. Do not use Exa. Do not use native web search/fetch tools: "
             "`websearch_web_search_exa`, `webfetch`, `web_search`, or `web_fetch`."
         )
     return (
         "For web research, use only Exa tools. Search with `websearch_web_search_exa` "
-        "on OpenCode or `web_search` on Codex/DSH, then fetch promising sources with "
-        "`webfetch` on OpenCode or `web_fetch` on Codex/DSH. Do not use Keenable tools: "
+        "(OpenCode 1.x), `tools.websearch.web_search_exa` (OpenCode 2.x), or `web_search` "
+        "(Codex/DSH), then fetch promising sources with `webfetch` (OpenCode) or "
+        "`web_fetch` (Codex/DSH). Do not use Keenable tools in any host form: "
         "`keenable_search_web_pages`, `keenable_fetch_page_content`, "
+        "`tools.keenable.search_web_pages`, `tools.keenable.fetch_page_content`, "
         "`mcp__keenable__search_web_pages`, or `mcp__keenable__fetch_page_content`."
     )
 

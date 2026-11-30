@@ -224,6 +224,7 @@ test("V2 setup registers built-in MCP servers in V2 shape", async (t) => {
     })
     for (const [name, cfg] of Object.entries(captured.mcps)) {
       assert.ok(!("enabled" in cfg), `MCP "${name}" must not carry the V1 'enabled' field`)
+      assert.ok(!("protocol" in cfg), `MCP "${name}" must keep automatic protocol negotiation`)
       assert.ok(cfg.type === "local" || cfg.type === "remote", `MCP "${name}" has a valid type`)
       if (cfg.type === "local") {
         assert.ok(
@@ -658,6 +659,26 @@ test("local checkout never yields inside the source repo (V2)", async (t) => {
   const cleanup = await mod.default.setup(ctx)
   try {
     assert.ok(Object.keys(captured.mcps).length > 0, "local checkout stays active in its own repo")
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
+  }
+})
+
+test("websearch registration keeps automatic protocol negotiation", async (t) => {
+  // The Search Proxy negotiates the MCP protocol revision itself during
+  // initialize — it echoes any requested revision it supports and otherwise
+  // answers with the legacy baseline — so no registration pins a `protocol`
+  // field. Every server is treated uniformly, and hosts that probe the
+  // newest revision settle on it in one round. Negotiation behavior itself
+  // is pinned in packages/core/test/search-proxy-stdio.test.js.
+  const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
+  const { ctx, captured } = makeFakeV2Context(t)
+  const cleanup = await mod.default.setup(ctx)
+  try {
+    assert.ok(
+      !("protocol" in captured.mcps.websearch),
+      "websearch must not pin a protocol revision"
+    )
   } finally {
     if (typeof cleanup === "function") await cleanup()
   }

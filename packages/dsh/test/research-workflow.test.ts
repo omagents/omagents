@@ -283,6 +283,8 @@ function assertAutoProxyPrompt(prompt) {
   for (const tool of [
     "websearch_search",
     "websearch_fetch",
+    "tools.websearch.search",
+    "tools.websearch.fetch",
     "mcp__websearch__search",
     "mcp__websearch__fetch",
   ]) {
@@ -359,11 +361,11 @@ function assertExclusiveYoucomPrompt(prompt) {
   assert.match(prompt, /use only You\.com tools/i)
   assert.match(
     prompt,
-    /Search with `youdotcom_you-search` on OpenCode or `mcp__youdotcom__you-search` on Codex\/DSH/i
+    /Search with `youdotcom_you-search` \(OpenCode 1\.x\), `tools\.youdotcom\.you-search` \(OpenCode 2\.x\), or `mcp__youdotcom__you-search` \(Codex\/DSH\)/i
   )
   assert.match(
     prompt,
-    /fetch promising sources with `youdotcom_you-extract` on OpenCode or `mcp__youdotcom__you-extract` on Codex\/DSH/i
+    /matching `youdotcom_you-extract`, `tools\.youdotcom\.you-extract`, or `mcp__youdotcom__you-extract` tool/i
   )
   assert.match(
     prompt,
@@ -372,6 +374,8 @@ function assertExclusiveYoucomPrompt(prompt) {
   for (const tool of [
     "websearch_search",
     "websearch_fetch",
+    "tools.websearch.search",
+    "tools.websearch.fetch",
     "mcp__websearch__search",
     "mcp__websearch__fetch",
     "websearch_web_search_exa",
@@ -380,6 +384,8 @@ function assertExclusiveYoucomPrompt(prompt) {
     "web_fetch",
     "keenable_search_web_pages",
     "keenable_fetch_page_content",
+    "tools.keenable.search_web_pages",
+    "tools.keenable.fetch_page_content",
     "mcp__keenable__search_web_pages",
     "mcp__keenable__fetch_page_content",
   ]) {
@@ -392,15 +398,15 @@ function assertExclusiveExaPrompt(prompt) {
   assertNoYoucomTools(prompt)
   assert.match(
     prompt,
-    /Search with `websearch_web_search_exa` on OpenCode or `web_search` on Codex\/DSH/i
+    /Search with `websearch_web_search_exa` \(OpenCode 1\.x\), `tools\.websearch\.web_search_exa` \(OpenCode 2\.x\), or `web_search` \(Codex\/DSH\)/i
   )
   assert.match(
     prompt,
-    /fetch promising sources with `webfetch` on OpenCode or `web_fetch` on Codex\/DSH/i
+    /fetch promising sources with `webfetch` \(OpenCode\) or `web_fetch` \(Codex\/DSH\)/i
   )
   assert.match(
     prompt,
-    /Do not use Keenable tools: `keenable_search_web_pages`, `keenable_fetch_page_content`, `mcp__keenable__search_web_pages`, or `mcp__keenable__fetch_page_content`/i
+    /Do not use Keenable tools in any host form: `keenable_search_web_pages`, `keenable_fetch_page_content`, `tools\.keenable\.search_web_pages`, `tools\.keenable\.fetch_page_content`, `mcp__keenable__search_web_pages`, or `mcp__keenable__fetch_page_content`/i
   )
 }
 

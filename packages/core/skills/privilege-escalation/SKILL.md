@@ -6,8 +6,10 @@ description: "Run commands that need root from non-interactive agent shells. Tri
 # Privilege Escalation for Agent Shells
 
 Agent shells have no TTY. A bare `sudo` command blocks on a password prompt that
-no one can type, hanging until the tool timeout kills it — and some hosts deny
-`sudo` patterns outright before the command even runs. When a command needs
+no one can type; it stalls until the tool timeout, and on OpenCode 2.3.1+ the
+timed-out command moves to the background instead of being killed, leaving the
+blocked process lingering there — and some hosts deny `sudo` patterns outright
+before the command even runs. When a command needs
 root, pick an escalation tool that works without a terminal instead of dying on
 bare `sudo`.
 
@@ -74,7 +76,8 @@ at the machine can approve — no terminal required. To use it correctly:
   block on a password prompt, the exact hang this skill exists to avoid.
   With the flag, pkexec either prompts through the desktop's GUI polkit
   agent or fails immediately. If a pkexec invocation ever visibly waits
-  for input, abandon it rather than letting it run out the timeout.
+  for input, abandon it rather than letting it stall until the timeout —
+  newer OpenCode hosts keep timed-out commands running in the background.
 - A polkit authentication agent must be running for the GUI prompt to
   appear, which is typical on desktop sessions. Headless servers and plain
   SSH sessions usually have none — pkexec fails there; fall through to
@@ -93,8 +96,9 @@ at the machine can approve — no terminal required. To use it correctly:
 
 ## Never
 
-- **Never bare interactive `sudo`** in an agent shell — it hangs until the tool
-  timeout kills it. If `sudo -n` fails, move down the chain.
+- **Never bare interactive `sudo`** in an agent shell — it blocks on a prompt
+  until the tool timeout and then lingers as a background task on newer
+  OpenCode hosts instead of dying. If `sudo -n` fails, move down the chain.
 - **Never pipe or embed a password**: `echo '<password>' | sudo -S …` leaks the
   secret into logs and history. If the user offers a password, refuse it and
   use a tool with a proper prompt instead.

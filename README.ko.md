@@ -51,17 +51,38 @@ export GITHUB_TOKEN="your-github-token"
 
 `auto`에서는 하나의 로컬 `websearch` Search MCP Proxy가 초기에 **Exa → Keenable → You.com** 순서로 동작합니다. 먼저 Exa를 호출하고 fallback 대상 Exa 실패 후에만 Keenable을 최대 한 번 시도한 다음, fallback 대상 Keenable 실패 후에만 You.com을 최대 한 번 시도합니다. fallback 대상 Exa 실패가 발생하면 같은 Proxy 프로세스의 이후 모든 호출(해당 프로세스를 공유하는 다른 session의 호출 포함)은 **Keenable → You.com → Exa** 순서를 사용합니다. Proxy를 다시 만들면(일반적으로 호스트 service 재시작) 초기 순서로 돌아갑니다. 이 상태는 메모리에만 유지되며 cooldown이 없습니다. 성공적인 빈 결과, 인증 또는 권한 실패, 잘못된 매개변수, 명시적인 재시도 불가 실패, 호출자 취소는 fallback이나 순서 변경을 유발하지 않습니다. 각 provider는 호출당 최대 한 번만 시도하며 백엔드 시도당 30초 제한에는 지연 초기화와 도구 호출이 포함됩니다. 세 번 모두 시도하는 호출은 약 90초의 백엔드 상한을 가지며 약간의 로컬 처리 시간은 제외됩니다.
 
-Proxy는 범용 `search` 및 `fetch` 도구를 제공하며 `fetch`는 정확히 하나의 `http` 또는 `https` URL을 받습니다. OpenCode에서는 `websearch_search` 및 `websearch_fetch`, Codex와 DSH에서는 `mcp__websearch__search` 및 `mcp__websearch__fetch`로 표시됩니다. 명시적 `exa`, `keenable` 및 `youcom`은 직접 등록과 provider 네이티브 도구 이름을 유지합니다. You.com 직접 등록은 `youdotcom`과 `you-search`/`you-extract`를 사용합니다.
+Proxy는 범용 `search` 및 `fetch` 도구를 제공하며 `fetch`는 정확히 하나의 `http` 또는 `https` URL을 받습니다. OpenCode 1.x에서는 `websearch_search` 및 `websearch_fetch`, OpenCode 2.x에서는 Code Mode를 통해 MCP 도구가 `tools.<server>.<tool>` 형태로 노출되어 `tools.websearch.search` 및 `tools.websearch.fetch`로 표시되며, Codex와 DSH에서는 `mcp__websearch__search` 및 `mcp__websearch__fetch`로 표시됩니다. 명시적 `exa`, `keenable` 및 `youcom`은 직접 등록과 provider 네이티브 도구 이름을 유지합니다. You.com 직접 등록은 `youdotcom`과 `you-search`/`you-extract`를 사용하며, OpenCode 2.x Code Mode에서는 `tools.youdotcom.you-search`와 `tools.youdotcom.you-extract`가 됩니다.
 
 You.com 시도에서 범용 search는 `you-search`로 매핑되어 `query`를 변경 없이 전달하고 `maxResults`를 `count`로 매핑합니다(기본값 10, 범위 1–50). 범용 fetch는 keyed/keyless 공통 하위 집합을 사용하여 `you-extract`에는 `url`만 전달합니다. You.com에는 `objective` 또는 `maxCharacters`에 직접 대응하는 항목이 없으므로 Proxy는 해당 시도에서만 이를 생략하며 로컬에서 쿼리를 다시 쓰거나 응답을 잘라내지 않습니다. Exa 및 Keenable 성공 메타데이터는 변경되지 않습니다. 두 번의 fallback 대상 실패 후 You.com이 성공하면 `provider: "youcom"`을 보고하고 첫 번째 실패에 대한 `fallback`은 유지하면서 순서가 지정된 `fallbacks` 메타데이터와 이전 fallback 대상 실패마다 읽기 가능한 `Fallback` 행을 추가합니다.
 
-**OpenCode 내장 websearch:** OpenCode 2.x에는 Proxy의 `websearch_search` 및 `websearch_fetch`와 이름이 비슷한 자체 `websearch` 도구도 포함되어 있어 에이전트가 잘못 선택할 수 있으며 내장 도구에는 OmAgents fallback 보장이 없습니다. 따라서 설치 프로그램은 확인된 `opencode.json`에 `websearch` 키가 없을 때 `"websearch": false`를 기록하여 내장 도구를 제거하고 Proxy의 라우팅 도구만 남깁니다. 명시적으로 설정한 `websearch` 값은 절대 변경되지 않습니다. `--keep-websearch`를 전달하면 이 기본 동작을 건너뛸 수 있으며, 키를 삭제(또는 직접 복원)하고 다시 시작하면 내장 도구가 복원됩니다. OpenCode 1.x에는 내장 websearch 도구가 없으므로 이 설정은 1.x에서 아무 효과가 없습니다. OpenCode의 `webfetch`는 영향을 받지 않습니다.
+**OpenCode 내장 websearch:** OpenCode 2.x에는 Proxy의 라우팅 도구(OpenCode 1.x에서는 `websearch_search` 및 `websearch_fetch`, OpenCode 2.x에서는 `tools.websearch.search` 및 `tools.websearch.fetch`)와 이름이 비슷한 자체 `websearch` 도구도 포함되어 있어 에이전트가 잘못 선택할 수 있으며 내장 도구에는 OmAgents fallback 보장이 없습니다. 따라서 설치 프로그램은 확인된 `opencode.json`에 `websearch` 키가 없을 때 `"websearch": false`를 기록하여 내장 도구를 제거하고 Proxy의 라우팅 도구만 남깁니다. 명시적으로 설정한 `websearch` 값은 절대 변경되지 않습니다. `--keep-websearch`를 전달하면 이 기본 동작을 건너뛸 수 있으며, 키를 삭제(또는 직접 복원)하고 다시 시작하면 내장 도구가 복원됩니다. OpenCode 1.x에는 내장 websearch 도구가 없으므로 이 설정은 1.x에서 아무 효과가 없습니다. OpenCode의 `webfetch`는 영향을 받지 않습니다.
 
 **개인 정보 보호 및 자동 fallback 해제:** 자동 fallback에서는 동일한 검색 쿼리, 선택적 `objective` 또는 대상 URL이 Exa, Keenable, You.com에 공개될 수 있습니다. 특히 fallback 대상 Exa 실패 시 동일한 검색 쿼리 또는 URL을 Keenable로 전송할 수 있으며 Keenable 키가 없으면 공개 등급 로깅도 적용됩니다. 이후 fallback 대상 Keenable 실패 시 쿼리 또는 URL이 You.com으로 전송될 수 있습니다. You.com은 `objective`를 네이티브 인수로 받지 않지만 이전 provider는 받았을 수 있습니다. Exa 직접 동작을 유지하고 자동 fallback을 방지하려면 명시적으로 `exa`를 선택하세요. 명시적 `keenable` 및 `youcom`도 단일 provider 옵트아웃입니다. 이 fallback 보장은 내장 Proxy를 통한 호출에만 적용됩니다. 호스트 네이티브 Web 도구는 범위 밖입니다(플러그인이 런타임에 비활성화할 수 없으며, OpenCode의 경우 설치 프로그램이 위에 설명된 대로 내장 `websearch` 도구를 도구 집합에서 제거합니다). 사용자 정의 `websearch` 또는 `youdotcom` MCP는 사용자 소유로 유지되고 우선 적용되며 래핑되지 않습니다.
 
 **Codex 구성 시점:** Codex는 설치 프로그램을 실행할 때 provider와 자격 증명 구성을 저장합니다. 설치 전에 환경 변수를 설정하세요. provider 또는 키(`YDC_API_KEY` 포함)를 변경한 후에는 `OMAGENTS_SEARCH_PROVIDER="keenable" npx @omagents/omagents-codex`처럼 설치 프로그램을 다시 실행한 다음 동일한 환경에서 Codex를 다시 시작하세요. 재설치하면 복사된 Proxy가 갱신되고 오래된 provider 항목과 자격 증명을 새 값으로 바꿉니다.
 
 Codex에서 Bearer 환경 변수 간접 참조는 MCP server 소유자별로 결정되며 `github`는 `bearer_token_env_var = "GITHUB_TOKEN"`, 직접 `youdotcom`은 `bearer_token_env_var = "YDC_API_KEY"`를 사용하므로 Bearer 비밀 값은 직렬화되지 않습니다. 자동 로컬 Proxy에서 설정된 `YDC_API_KEY`는 `.mcp.json`의 stdio `env` 값으로 유지됩니다. Codex plugin `.mcp.json` 계약은 Exa의 `x-api-key`, Keenable의 `X-API-Key` 또는 Context7의 stdio `env`에 해당하는 간접 참조를 제공하지 않으므로, 설정된 Exa, Keenable 및 Context7 값은 이 파일에 기록됩니다. POSIX 모드를 지원하는 플랫폼에서 설치 프로그램은 비공개 디렉터리를 `0700`으로 만들고 `.mcp.json`을 `0600`으로 쓰거나 다시 씁니다.
+
+## 업데이트
+
+OmAgents의 OpenCode 플러그인은 OpenCode의 플러그인 업데이트 규칙을 따릅니다.
+
+- 설치 프로그램은 플러그인을 bare 패키지 이름(`@omagents/omagents`)으로 기록합니다. bare 이름은 OpenCode가 설치한 버전에 머무르며 자동 업데이트되지 않습니다. `npx @omagents/omagents`를 다시 실행해도 구성(`websearch` 기본값 포함)만 새로고침될 뿐 설치된 플러그인 본체는 업데이트되지 않습니다.
+- 언제든지 수동으로 업데이트를 확인하고 설치할 수 있습니다:
+
+  ```bash
+  opencode plugin check                      # 사용 가능한 업데이트 보고
+  opencode plugin update @omagents/omagents  # 최신 게시 버전 설치
+  ```
+
+- 자동 업데이트(시작 시와 24시간마다 확인, 그 자리에서 다시 로드, 새 버전 로드 실패 시 이전 버전 계속 실행)를 활성화하려면 `opencode.json`에서 버전을 따르세요:
+
+  ```json
+  { "plugins": ["@omagents/omagents@latest"] }
+  ```
+
+  `@omagents/omagents@^0.17`과 같은 버전 범위는 범위 내에서만 이동합니다. 항목을 편집한 후 OpenCode를 다시 시작하세요.
+- Codex와 DSH는 각 설치 프로그램을 재실행하여 업데이트합니다: `npx @omagents/omagents-codex`는 복사된 Search Proxy와 provider/자격 증명 스냅샷을 새로 고치고, `dsh plugin --profile web add @omagents/omagents-dsh`는 DSH 번들 행을 새로 고칩니다.
 
 ## 지원 매트릭스
 

@@ -44,12 +44,42 @@ const CODEX_TOOL_MAPPING = {
   github_list_releases: "mcp__github__list_releases",
 }
 
+// OpenCode 2.x exposes MCP server tools through Code Mode as
+// `tools.<server>.<tool>` (the default on current 2.x hosts), while OpenCode
+// 1.x keeps the flat `<server>_<tool>` spelling. Native tools such as
+// `webfetch` and plugin-registered tools keep their direct names on both, so
+// only MCP tool identifiers are mapped here.
 const OPENCODE_V2_TOOL_MAPPING = {
   "`task(background: true)`": "`subagent`",
   "task(background=true,": 'subagent(agent="general",',
   "Multiple `task` calls": "Multiple `subagent` calls",
   "- Background subagents are auto-enabled by the plugin.":
     "- OpenCode V2 subagents always run in the background.",
+  websearch_search: "tools.websearch.search",
+  websearch_fetch: "tools.websearch.fetch",
+  websearch_web_search_exa: "tools.websearch.web_search_exa",
+  websearch_web_fetch_exa: "tools.websearch.web_fetch_exa",
+  keenable_search_web_pages: "tools.keenable.search_web_pages",
+  keenable_fetch_page_content: "tools.keenable.fetch_page_content",
+  "youdotcom_you-search": "tools.youdotcom.you-search",
+  "youdotcom_you-extract": "tools.youdotcom.you-extract",
+  codegraph_codegraph_explore: "tools.codegraph.codegraph_explore",
+  github_list_issues: "tools.github.list_issues",
+  github_issue_read: "tools.github.issue_read",
+  github_search_issues: "tools.github.search_issues",
+  github_issue_write: "tools.github.issue_write",
+  github_add_issue_comment: "tools.github.add_issue_comment",
+  github_create_pull_request: "tools.github.create_pull_request",
+  github_pull_request_read: "tools.github.pull_request_read",
+  github_update_pull_request: "tools.github.update_pull_request",
+  github_update_pull_request_branch: "tools.github.update_pull_request_branch",
+  github_pull_request_review_write: "tools.github.pull_request_review_write",
+  github_add_comment_to_pending_review: "tools.github.add_comment_to_pending_review",
+  github_merge_pull_request: "tools.github.merge_pull_request",
+  github_add_reply_to_pull_request_comment: "tools.github.add_reply_to_pull_request_comment",
+  github_search_code: "tools.github.search_code",
+  github_search_pull_requests: "tools.github.search_pull_requests",
+  github_list_releases: "tools.github.list_releases",
 }
 
 const DSH_TOOL_MAPPING = {
