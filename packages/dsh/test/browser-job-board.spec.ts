@@ -956,7 +956,7 @@ test(
         cleanRoom: summary.cleanRoot,
         profileDirectory: summary.profileDirectory,
         clientArtifact: summary.clientArtifact,
-        dshEngine: "0.2.2-rc.3",
+        dshEngine: "0.2.2-rc.5",
         localMcpServers: host.mcpRows,
         externalModelCredentials: false,
         prepareScriptsRun: summary.prepareScriptsRun,
