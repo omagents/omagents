@@ -4,7 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 
 const ROOT = path.resolve(import.meta.dirname, "..")
-const READMES = ["README.md", "README.zh-cn.md", "README.ja.md", "README.ko.md"]
+const READMES = ["README.md", "README.zh-cn.md", "README.ja.md", "README.ko.md", "README.tr.md"]
 const PACKAGE_MANIFESTS = [
   "packages/core/package.json",
   "packages/opencode/package.json",
@@ -100,6 +100,7 @@ test("search provider guidance stays synchronized across READMEs and credential 
     "README.zh-cn.md": ["每小时 1,000 次请求", "每秒 10 次请求"],
     "README.ja.md": ["1時間あたり1,000リクエスト", "1秒あたり10リクエスト"],
     "README.ko.md": ["시간당 1,000건", "초당 10건"],
+    "README.tr.md": ["saatte 1.000 istek", "saniyede 10 istek"],
   }
   const autoGuidance = {
     "README.md": [
@@ -162,6 +163,21 @@ test("search provider guidance stays synchronized across READMEs and credential 
       "호스트 네이티브 Web 도구",
       "사용자 정의 `websearch`",
     ],
+    "README.tr.md": [
+      "ayarlanmadığında veya boş bırakıldığında varsayılan",
+      "önce Exa'yı dener",
+      "yedeklemeye uygun bir Exa hatası",
+      "Başarılı boş sonuçlar",
+      "kimlik doğrulama veya izin hataları",
+      "yeniden denenemez açık hatalar",
+      "çağıran iptalleri",
+      "arka uç denemesi başına 30 saniyelik",
+      "tam olarak bir adet `http` veya `https` URL'si",
+      "aynı arama sorgusunu veya URL'yi Keenable'a",
+      "açıkça `exa` seçin",
+      "yerel ortam web araçları",
+      "kullanıcı tanımlı bir `websearch`",
+    ],
   }
   for (const file of READMES) {
     const text = read(file)
@@ -202,6 +218,7 @@ test("built-in OpenCode websearch guidance stays synchronized across READMEs and
     "README.zh-cn.md": "决不会被覆盖",
     "README.ja.md": "決して上書きされません",
     "README.ko.md": "절대 변경되지 않습니다",
+    "README.tr.md": "hiçbir zaman üzerine yazılmaz",
   }
   for (const file of READMES) {
     const text = read(file)
@@ -327,6 +344,31 @@ const README_YOUCOM_CONTRACT = {
     reinstall: "설치 프로그램을 다시 실행",
     restart: "Codex를 다시 시작",
   },
+  "README.tr.md": {
+    providerList: "`auto`, `exa`, `keenable` ve `youcom` değerlerini destekler;",
+    keylessTransport:
+      "Authorization başlığı veya OAuth akışı olmadan anahtarsız `https://api.you.com/mcp/free`",
+    keylessPrivacy: "anonim ağ trafiği veya sağlayıcı günlüğünün olmaması anlamına gelmez",
+    rateLimit: "günlük 100 sorgu",
+    timeout30: "arka uç denemesi başına 30 saniyelik",
+    timeout90: "yaklaşık 90 saniyelik bir arka uç üst sınırı",
+    maxResults: "`maxResults` değerini `count` ile eşler",
+    urlOnly: "`you-extract` aracına yalnızca `url` parametresini geçirir",
+    degradation: "yalnızca o deneme için bunları çıkarır",
+    noRewrite: "yerel sorgu yeniden yazma veya yanıt kırpma yapmadan",
+    existingMetadata: "Exa ve Keenable başarı meta verileri değişmeden kalır.",
+    firstFallback: "ilk hata için `fallback` bilgisini korur",
+    orderedFallbacks: "sıralı `fallbacks` meta verisinin yanı sıra",
+    privacy:
+      "aynı arama sorgusunu, isteğe bağlı `objective` bilgisini veya hedef URL'yi Exa, Keenable ve You.com'a",
+    optOut: "tek sağlayıcılı kapsam dışı bırakma seçenekleridir",
+    codexOwner:
+      '`github`, `bearer_token_env_var = "GITHUB_TOKEN"` kullanırken doğrudan `youdotcom`, Bearer gizli anahtarını serileştirmek yerine `bearer_token_env_var = "YDC_API_KEY"` kullanır',
+    codexProxyEnv:
+      "Otomatik yerel Proxy için yapılandırılmış `YDC_API_KEY`, `.mcp.json` içinde bir stdio `env` değeri olarak kalır.",
+    reinstall: "kurulum aracını yeniden çalıştırın",
+    restart: "Codex'i o ortamla yeniden başlatın",
+  },
 }
 
 const AGENT_GUIDE_YOUCOM_CONTRACT = {
@@ -441,6 +483,13 @@ const README_STALE_SEARCH_CONTRACTS = {
     "먼저 Exa를 호출하고 fallback 대상 Exa 실패 후에만 Keenable을 최대 한 번 시도합니다.",
     "명시적 `exa` 및 `keenable`은 직접 등록과 provider 네이티브 도구 이름을 유지합니다.",
     "두 번째 provider로의 자동 fallback",
+  ],
+  "README.tr.md": [
+    ...COMMON_STALE_SEARCH_CONTRACTS,
+    "`auto`, `exa` ve `keenable` değerlerini destekler;",
+    "önce Exa'yı çağırır ve yedeklemeye uygun bir Exa hatasından sonra Keenable'ı en fazla bir kez dener.",
+    "Açık `exa` ve `keenable` doğrudan kayıtlarını ve yerel sağlayıcı araç adlarını korur.",
+    "ikinci sağlayıcıya otomatik yedekleme",
   ],
 }
 const AGENT_STALE_SEARCH_CONTRACTS = [
@@ -709,6 +758,7 @@ test("root READMEs qualify interrupted recovery with the observed-active cold-mi
     ["README.zh-cn.md", "没有可权威观测到的活动运行"],
     ["README.ja.md", "権威的に観測可能なアクティブな実行がない場合にのみ"],
     ["README.ko.md", "권위 있게 관찰 가능한 활성 실행이 없을 때만"],
+    ["README.tr.md", "yetkili olarak gözlemlenebilir etkin bir çalıştırma olmadığında"],
   ])
   for (const file of READMES) {
     const text = read(file)

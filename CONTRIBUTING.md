@@ -1,6 +1,6 @@
 # Contributing to OmAgents
 
-Thanks for your interest in contributing. OmAgents is a private npm-workspaces repository with one shared Core package and three independent host products. Keep code, tests, package artifacts, and all four README languages synchronized.
+Thanks for your interest in contributing. OmAgents is a private npm-workspaces repository with one shared Core package and three independent host products. Keep code, tests, package artifacts, and all five README languages synchronized.
 
 ## Development Setup
 
@@ -124,7 +124,7 @@ These commands build and inspect the four aligned tarballs, install them into is
 
 ## Documentation Changes
 
-Update `README.md`, `README.zh-cn.md`, `README.ja.md`, and `README.ko.md` together. Preserve the exact installation commands and support matrix semantics, and do not add TODO translation fallback markers unless a translation genuinely cannot be completed. Update affected package `AGENTS.md` guides and `CHANGELOG.md` in the same change.
+Update `README.md`, `README.zh-cn.md`, `README.ja.md`, `README.ko.md`, and `README.tr.md` together. Preserve the exact installation commands and support matrix semantics, and do not add TODO translation fallback markers unless a translation genuinely cannot be completed. Update affected package `AGENTS.md` guides and `CHANGELOG.md` in the same change.
 
 The approved design and implementation plan are retained at:
 
