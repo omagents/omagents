@@ -191,6 +191,57 @@ test("test_two_pre_research_runs_have_independent_queues", (t) => {
   }
 })
 
+test("pre-research loop commands reuse the recovered project root from a nested cwd", (t) => {
+  const project = makeProject(t)
+  const workspace = path.join(project, "topic")
+  runPython(PRE_RESEARCH, ["init", "--query", "Nested landscape", "--workspace", "topic"], project)
+
+  const internal = runDir(project)
+  const runId = path.basename(internal)
+  const queuePath = path.join(
+    project,
+    ".omagents",
+    "loops",
+    `deep-research-pre-${runId}`,
+    "tasks.json"
+  )
+  const nested = path.join(project, "caller", "nested")
+  fs.mkdirSync(nested, { recursive: true })
+
+  const first = JSON.parse(runPython(PRE_RESEARCH, ["next", "-w", workspace], nested).stdout)
+  assert.ok(first, "The original pre-research queue should be found from a nested cwd")
+  assert.strictEqual(first.task_id, "pre-1")
+  assert.match(runPython(PRE_RESEARCH, ["status", "-w", workspace], nested).stdout, /Total: 1/)
+
+  runPython(PRE_RESEARCH, ["complete", "pre-1", "-w", workspace], nested)
+  let queue = JSON.parse(fs.readFileSync(queuePath, "utf-8"))
+  assert.strictEqual(queue.tasks[0].status, "completed")
+
+  const evaluation = JSON.parse(
+    runPython(PRE_RESEARCH, ["evaluate", "-w", workspace], nested).stdout
+  )
+  assert.strictEqual(evaluation.should_continue, true)
+  queue = JSON.parse(fs.readFileSync(queuePath, "utf-8"))
+  assert.ok(queue.tasks.some((task) => task.task_id === "pre-2" && task.status === "pending"))
+  const second = JSON.parse(runPython(PRE_RESEARCH, ["next", "-w", workspace], nested).stdout)
+  assert.strictEqual(second.task_id, "pre-2")
+
+  runPython(PRE_RESEARCH, ["finalize", "-w", workspace], nested)
+  assert.ok(fs.existsSync(path.join(internal, "pre_research.json")))
+  assert.ok(!fs.existsSync(queuePath))
+
+  runPython(PRE_RESEARCH, ["init", "--query", "Nested landscape", "--workspace", workspace], nested)
+  queue = JSON.parse(fs.readFileSync(queuePath, "utf-8"))
+  assert.strictEqual(queue.tasks[0].task_id, "pre-1")
+  assert.strictEqual(queue.tasks[0].status, "pending")
+  const checkpoint = JSON.parse(
+    fs.readFileSync(path.join(internal, "state", "pre_research_state.json"), "utf-8")
+  )
+  assert.strictEqual(checkpoint.workspace, workspace)
+  assert.ok(path.isAbsolute(checkpoint.workspace))
+  assert.ok(!fs.existsSync(path.join(nested, ".omagents")))
+})
+
 test("test_pre_research_supports_unicode_workspace_with_spaces", (t) => {
   const project = makeProject(t)
   const workspace = "研究 topic with spaces"
@@ -295,6 +346,87 @@ test("test_two_main_research_runs_have_independent_queues", (t) => {
       )
     )
   }
+})
+
+test("absolute workspaces resume and package the exact original run from a nested cwd", (t) => {
+  const project = makeProject(t)
+  const workspaces = [path.join(project, "one", "topic"), path.join(project, "two", "topic")]
+  const dispatches = workspaces.map((workspace, index) =>
+    dispatchFrom(
+      runPython(
+        DEEP_RESEARCH,
+        [
+          "run-all",
+          "--query",
+          `Same-name run ${index}`,
+          "--workspace",
+          workspace,
+          "--skip-pre-research",
+        ],
+        project
+      ).stdout
+    )
+  )
+  assert.notStrictEqual(dispatches[0].run_id, dispatches[1].run_id)
+  assert.ok(dispatches.every((dispatch) => dispatch.run_id.startsWith("topic-")))
+
+  const runDirs = dispatches.map((dispatch) =>
+    path.join(project, ".omagents", "deep-research", dispatch.run_id)
+  )
+  const planBytes = runDirs.map((runDir) => fs.readFileSync(path.join(runDir, "plan.json")))
+  const nested = path.join(project, "caller", "nested", "cwd")
+  fs.mkdirSync(nested, { recursive: true })
+
+  const resumed = dispatchFrom(
+    runPython(DEEP_RESEARCH, ["run-all", "--resume", "--workspace", workspaces[0]], nested).stdout
+  )
+  assert.strictEqual(resumed.run_id, dispatches[0].run_id)
+  assert.notStrictEqual(resumed.run_id, dispatches[1].run_id)
+  assert.strictEqual(resumed.tasks[0].output_path, dispatches[0].tasks[0].output_path)
+  assert.ok(!fs.existsSync(path.join(nested, ".omagents")))
+
+  runPython(DEEP_RESEARCH, ["package", "--workspace", workspaces[0]], nested)
+  const manifestPath = path.join(runDirs[0], "artifacts", "package.json")
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"))
+  assert.strictEqual(manifest.run_id, dispatches[0].run_id)
+  assert.strictEqual(manifest.query, "Same-name run 0")
+  assert.strictEqual(manifest.workspace, "one/topic")
+  assert.ok(!fs.existsSync(path.join(runDirs[1], "artifacts", "package.json")))
+  runDirs.forEach((runDir, index) => {
+    assert.deepStrictEqual(fs.readFileSync(path.join(runDir, "plan.json")), planBytes[index])
+  })
+  assert.ok(!fs.existsSync(path.join(nested, ".omagents")))
+})
+
+test("nested resume initializes the main loop in the recovered project root", (t) => {
+  const project = makeProject(t)
+  const workspace = path.join(project, "topic")
+  runPython(DEEP_RESEARCH, ["plan", "--query", "Nested planning", "--workspace", "topic"], project)
+  const internal = runDir(project)
+  const runId = path.basename(internal)
+  writeJson(path.join(internal, "state", "orchestration_state.json"), {
+    phase: "planning",
+    loop: 0,
+    query: "Nested planning",
+    template: "survey",
+    workspace,
+    run_id: runId,
+    started_at: "2026-01-01T00:00:00+00:00",
+  })
+  const nested = path.join(project, "caller", "nested")
+  fs.mkdirSync(nested, { recursive: true })
+
+  const resumed = dispatchFrom(
+    runPython(DEEP_RESEARCH, ["run-all", "--resume", "--workspace", workspace], nested).stdout
+  )
+  assert.strictEqual(resumed.run_id, runId)
+  for (const dispatch of resumed.dispatches || [resumed]) {
+    assert.strictEqual(dispatch.cwd, project)
+  }
+  assert.ok(
+    fs.existsSync(path.join(project, ".omagents", "loops", `deep-research-${runId}`, "tasks.json"))
+  )
+  assert.ok(!fs.existsSync(path.join(nested, ".omagents")))
 })
 
 test("test_resume_without_state_fails_without_creating_run", (t) => {
@@ -525,6 +657,47 @@ test("test_default_and_ancestor_workspaces_are_rejected_before_writes", (t) => {
   assert.match(`${ancestorResult.stdout}\n${ancestorResult.stderr}`, /separate child workspace/)
   assert.ok(!fs.existsSync(path.join(nested, ".omagents")))
 })
+
+for (const targetKind of ["run", "run-child", "loops", "loops-child"]) {
+  test(`internal ${targetKind} workspace is rejected before legacy markers or writes`, (t) => {
+    const project = makeProject(t)
+    runPython(DEEP_RESEARCH, ["plan", "--query", "Protected plan", "--workspace", "topic"], project)
+    const internal = runDir(project)
+    const originalPlanPath = path.join(internal, "plan.json")
+    const originalPlan = fs.readFileSync(originalPlanPath)
+    const loopRoot = path.join(project, ".omagents", "loops")
+    const targets = {
+      run: internal,
+      "run-child": path.join(internal, "nested", "public"),
+      loops: loopRoot,
+      "loops-child": path.join(loopRoot, "deep-research-demo", "public"),
+    }
+    const target = targets[targetKind]
+    fs.mkdirSync(target, { recursive: true })
+    const targetPlanPath = path.join(target, "plan.json")
+    if (targetPlanPath !== originalPlanPath) {
+      fs.writeFileSync(targetPlanPath, '{"legacy":true}\n', "utf-8")
+    }
+    const targetPlan = fs.readFileSync(targetPlanPath)
+
+    const result = runPython(
+      DEEP_RESEARCH,
+      ["plan", "--query", "Must not overwrite", "--workspace", target],
+      project,
+      1
+    )
+
+    assert.match(
+      `${result.stdout}\n${result.stderr}`,
+      /internal run or loop storage|separate child workspace/
+    )
+    assert.deepStrictEqual(fs.readFileSync(originalPlanPath), originalPlan)
+    assert.deepStrictEqual(fs.readFileSync(targetPlanPath), targetPlan)
+    assert.deepStrictEqual(fs.readdirSync(path.join(project, ".omagents", "deep-research")), [
+      path.basename(internal),
+    ])
+  })
+}
 
 const AUTO_PROVIDER_CASES = [
   ["explicit auto", { OMAGENTS_SEARCH_PROVIDER: "auto" }],

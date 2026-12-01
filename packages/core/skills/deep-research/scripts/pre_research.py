@@ -57,9 +57,15 @@ def _search_context() -> str:
     return f"Current date: {_current_date_string()}. Search for the latest information available as of {_current_year()}."
 
 
-def _run_loop(cmd: list[str]) -> str:
-    """Run loop_engine.py and return stdout."""
-    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", check=False)
+def _run_loop(cmd: list[str], layout: ResearchLayout) -> str:
+    """Run loop_engine.py from the canonical project root and return stdout."""
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        cwd=layout.project_root,
+    )
     return result.stdout.strip()
 
 
@@ -116,12 +122,13 @@ def cmd_init(args: argparse.Namespace) -> int:
         "init",
         layout.loop_skill(pre=True),
         task_json,
-    ])
+    ], layout)
 
     state = {
+        "phase": "pre_research",
         "query": query,
         "max_pre_loops": max_loops,
-        "workspace": str(workspace),
+        "workspace": str(layout.workspace),
         "started_at": datetime.now(timezone.utc).isoformat(),
     }
     state_path = layout.pre_research_state_path
@@ -151,7 +158,7 @@ def cmd_next(args: argparse.Namespace) -> int:
         str(LOOP_ENGINE),
         "next",
         layout.loop_skill(pre=True),
-    ])
+    ], layout)
     if not output or output == "null":
         print("null")
         return 0
@@ -177,7 +184,7 @@ def cmd_complete(args: argparse.Namespace) -> int:
         layout.loop_skill(pre=True),
         args.task_id,
         result,
-    ])
+    ], layout)
     print(f"Pre-research task {args.task_id} completed.")
     return 0
 
@@ -199,7 +206,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         str(LOOP_ENGINE),
         "status",
         layout.loop_skill(pre=True),
-    ])
+    ], layout)
     findings = _load_pre_findings(workspace)
 
     all_candidates: list[dict[str, Any]] = []
@@ -251,7 +258,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             "add",
             layout.loop_skill(pre=True),
             json.dumps(new_task, ensure_ascii=False),
-        ])
+        ], layout)
         state["loops_completed"] = next_loop
         state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
         reasons.append(f"Added targeted search task pre-{next_loop + 1}")
@@ -315,7 +322,7 @@ def cmd_finalize(args: argparse.Namespace) -> int:
         str(LOOP_ENGINE),
         "reset",
         layout.loop_skill(pre=True),
-    ])
+    ], layout)
 
     print(json.dumps({
         "action": "pre_research_finalized",
@@ -335,7 +342,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         str(LOOP_ENGINE),
         "status",
         layout.loop_skill(pre=True),
-    ])
+    ], layout)
     print(output)
     return 0
 

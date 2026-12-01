@@ -86,9 +86,15 @@ def run_script(script_name: str, extra_args: list[str]) -> int:
     return subprocess.run(cmd, check=False).returncode
 
 
-def _run_capture(cmd: list[str]) -> str:
-    """Run a command and return stdout."""
-    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", check=False)
+def _run_capture(cmd: list[str], layout: ResearchLayout) -> str:
+    """Run a command from the canonical project root and return stdout."""
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        cwd=layout.project_root,
+    )
     return result.stdout.strip()
 
 
@@ -169,6 +175,7 @@ def init_loop_engine(tasks: list[dict[str, Any]], layout: ResearchLayout) -> Non
     subprocess.run(
         [sys.executable, str(LOOP_ENGINE), "init", layout.loop_skill(), json.dumps(task_list)],
         check=False,
+        cwd=layout.project_root,
     )
 
 
@@ -186,6 +193,7 @@ def add_gap_tasks(new_tasks: list[dict[str, Any]], layout: ResearchLayout) -> No
         subprocess.run(
             [sys.executable, str(LOOP_ENGINE), "add", layout.loop_skill(), task_json],
             check=False,
+            cwd=layout.project_root,
         )
 
 
@@ -197,7 +205,10 @@ def pre_research_next(
     workspace: Path, layout: ResearchLayout
 ) -> dict[str, Any] | None:
     """Get next pending pre-research task."""
-    output = _run_capture([sys.executable, str(PRE_RESEARCH_SCRIPT), "next", "-w", str(layout.workspace)])
+    output = _run_capture(
+        [sys.executable, str(PRE_RESEARCH_SCRIPT), "next", "-w", str(layout.workspace)],
+        layout,
+    )
     if not output or output == "null":
         return None
     try:
@@ -214,7 +225,7 @@ def pre_research_init(
         sys.executable, str(PRE_RESEARCH_SCRIPT), "init",
         "-q", query, "-w", str(layout.workspace),
         "--max-loops", str(max_loops),
-    ], check=False)
+    ], check=False, cwd=layout.project_root)
 
 
 def pre_research_complete(
@@ -224,14 +235,17 @@ def pre_research_complete(
     subprocess.run([
         sys.executable, str(PRE_RESEARCH_SCRIPT), "complete",
         task_id, "-w", str(layout.workspace),
-    ], check=False)
+    ], check=False, cwd=layout.project_root)
 
 
 def pre_research_evaluate(
     workspace: Path, layout: ResearchLayout
 ) -> dict[str, Any]:
     """Evaluate pre-research coverage."""
-    output = _run_capture([sys.executable, str(PRE_RESEARCH_SCRIPT), "evaluate", "-w", str(layout.workspace)])
+    output = _run_capture(
+        [sys.executable, str(PRE_RESEARCH_SCRIPT), "evaluate", "-w", str(layout.workspace)],
+        layout,
+    )
     try:
         return json.loads(output)
     except json.JSONDecodeError:
@@ -242,7 +256,7 @@ def pre_research_finalize(workspace: Path, layout: ResearchLayout) -> None:
     """Finalize pre-research into pre_research.json."""
     subprocess.run([
         sys.executable, str(PRE_RESEARCH_SCRIPT), "finalize", "-w", str(layout.workspace),
-    ], check=False)
+    ], check=False, cwd=layout.project_root)
 
 
 # ---------------------------------------------------------------------------

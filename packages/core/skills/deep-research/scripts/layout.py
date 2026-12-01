@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -29,20 +30,26 @@ class ResearchLayout:
         workspace: str | Path,
         project_root: str | Path | None = None,
     ) -> "ResearchLayout":
-        root = Path(project_root) if project_root is not None else Path.cwd()
-        root = root.resolve()
+        caller_root = Path(project_root) if project_root is not None else Path.cwd()
+        caller_root = caller_root.resolve()
         workspace_path = Path(workspace)
         if not workspace_path.is_absolute():
-            workspace_path = root / workspace_path
+            workspace_path = caller_root / workspace_path
         workspace_path = workspace_path.resolve()
+
+        # Reject actual internal overlap before any new or legacy marker reads.
+        _reject_internal_workspace_anchor(workspace_path)
+        _reject_existing_storage_overlap(workspace_path, caller_root)
+        if project_root is None:
+            root = _recover_project_root(workspace_path, caller_root)
+        else:
+            root = caller_root
 
         run_id = _run_id(workspace_path, root)
         run_dir = root / ".omagents" / "deep-research" / run_id
-        new_markers = (
-            run_dir / "plan.json",
-            run_dir / "state" / "orchestration_state.json",
-            run_dir / "state" / "pre_research_state.json",
-        )
+        loop_dir = root / ".omagents" / "loops"
+
+        new_markers = _new_marker_paths(run_dir)
         legacy_markers = (
             workspace_path / "plan.json",
             workspace_path / "orchestration_state.json",
@@ -53,14 +60,11 @@ class ResearchLayout:
         else:
             legacy = any(path.exists() for path in legacy_markers)
 
-        if not legacy:
-            loop_dir = root / ".omagents" / "loops"
-            if run_dir.is_relative_to(workspace_path) or loop_dir.is_relative_to(workspace_path):
-                raise LayoutError(
-                    f"Public workspace {workspace_path} would contain internal "
-                    "run or loop storage; select a separate child workspace "
-                    "(for example, --workspace research/topic)."
-                )
+        if not legacy and (
+            run_dir.is_relative_to(workspace_path)
+            or loop_dir.is_relative_to(workspace_path)
+        ):
+            _raise_workspace_overlap(workspace_path)
 
         return cls(
             project_root=root,
@@ -165,6 +169,106 @@ class ResearchLayout:
             return resolved.relative_to(self.project_root).as_posix()
         except ValueError:
             return str(resolved)
+
+
+def _new_marker_paths(run_dir: Path) -> tuple[Path, Path, Path]:
+    return (
+        run_dir / "plan.json",
+        run_dir / "state" / "orchestration_state.json",
+        run_dir / "state" / "pre_research_state.json",
+    )
+
+
+def _recover_project_root(workspace: Path, caller_root: Path) -> Path:
+    """Find one exact existing run in the caller's project-root ancestry."""
+    matches: list[Path] = []
+    for candidate in (caller_root, *caller_root.parents):
+        run_dir = (
+            candidate
+            / ".omagents"
+            / "deep-research"
+            / _run_id(workspace, candidate)
+        )
+        if any(
+            _marker_matches(path, workspace, candidate)
+            for path in _new_marker_paths(run_dir)
+        ):
+            matches.append(candidate)
+
+    if len(matches) > 1:
+        roots = ", ".join(str(path) for path in matches)
+        raise LayoutError(
+            f"Ambiguous deep-research layout for {workspace}: multiple project "
+            f"roots contain an exact matching run: {roots}"
+        )
+    return matches[0] if matches else caller_root
+
+
+def _marker_matches(path: Path, workspace: Path, project_root: Path) -> bool:
+    """Validate one exact marker without enumerating sibling run directories."""
+    try:
+        marker = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(marker, dict):
+        return False
+
+    if path.name != "plan.json":
+        # Older pre-research checkpoints predate the phase field. All other
+        # checkpoints, and newer pre-research checkpoints, require a phase.
+        if (
+            path.name == "orchestration_state.json" or "phase" in marker
+        ) and (
+            not isinstance(marker.get("phase"), str)
+            or not marker["phase"].strip()
+        ):
+            return False
+        if "workspace" in marker:
+            identity = marker["workspace"]
+            if not isinstance(identity, str) or not identity.strip():
+                return False
+            try:
+                identity_path = Path(identity)
+                if not identity_path.is_absolute():
+                    identity_path = project_root / identity_path
+                if identity_path.resolve() != workspace:
+                    return False
+            except (OSError, RuntimeError, ValueError):
+                return False
+    return True
+
+
+def _reject_internal_workspace_anchor(workspace: Path) -> None:
+    if internal_run_root(workspace) is not None or _internal_loop_root(workspace) is not None:
+        _raise_workspace_overlap(workspace)
+
+
+def _reject_existing_storage_overlap(workspace: Path, caller_root: Path) -> None:
+    for candidate in (caller_root, *caller_root.parents):
+        storage_roots = (
+            candidate / ".omagents" / "deep-research",
+            candidate / ".omagents" / "loops",
+        )
+        if any(
+            storage.exists() and storage.is_relative_to(workspace)
+            for storage in storage_roots
+        ):
+            _raise_workspace_overlap(workspace)
+
+
+def _internal_loop_root(anchor: Path) -> Path | None:
+    for candidate in (anchor, *anchor.parents):
+        if candidate.name == "loops" and candidate.parent.name == ".omagents":
+            return candidate
+    return None
+
+
+def _raise_workspace_overlap(workspace: Path) -> None:
+    raise LayoutError(
+        f"Public workspace {workspace} would overlap internal "
+        "run or loop storage; select a separate child workspace "
+        "(for example, --workspace research/topic)."
+    )
 
 
 def internal_run_root(anchor: str | Path) -> Path | None:

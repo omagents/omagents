@@ -14,7 +14,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import deep_research  # noqa: E402
 import orchestrate  # noqa: E402
-from layout import ResearchLayout  # noqa: E402
+from layout import LayoutError, ResearchLayout  # noqa: E402
 from provenance import load_events, log_event  # noqa: E402
 
 
@@ -104,6 +104,167 @@ class ResearchLayoutTest(unittest.TestCase):
             self.assertNotEqual(first.run_id, second.run_id)
             self.assertTrue(first.run_id.startswith("topic-"))
             self.assertTrue(second.run_id.startswith("topic-"))
+
+    def test_absolute_workspace_recovers_exact_run_from_nested_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            first = ResearchLayout.resolve(project / "one" / "topic", project)
+            second = ResearchLayout.resolve(project / "two" / "topic", project)
+            for layout, query in ((first, "first"), (second, "second")):
+                layout.run_dir.mkdir(parents=True)
+                (layout.run_dir / "plan.json").write_text(
+                    json.dumps({"query": query}), encoding="utf-8"
+                )
+
+            first_state = first.orchestration_state_path
+            first_state.parent.mkdir(parents=True)
+            first_state.write_text(
+                json.dumps({"phase": "dispatch", "workspace": str(first.workspace)}),
+                encoding="utf-8",
+            )
+            decoy = project / ".omagents" / "deep-research" / "topic-decoy"
+            decoy.mkdir()
+            (decoy / "plan.json").write_text(
+                json.dumps({"query": "decoy"}), encoding="utf-8"
+            )
+            nested = project / "caller" / "nested"
+            nested.mkdir(parents=True)
+
+            with chdir(nested):
+                recovered = ResearchLayout.resolve(first.workspace)
+
+            self.assertEqual(recovered.project_root, project)
+            self.assertEqual(recovered.run_id, first.run_id)
+            self.assertEqual(recovered.run_dir, first.run_dir)
+            self.assertNotEqual(recovered.run_id, second.run_id)
+            self.assertEqual(
+                json.loads(recovered.plan_path.read_text(encoding="utf-8"))["query"],
+                "first",
+            )
+
+    def test_checkpoint_without_workspace_identity_recovers_ancestor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            original = ResearchLayout.resolve(project / "topic", project)
+            original.orchestration_state_path.parent.mkdir(parents=True)
+            original.orchestration_state_path.write_text(
+                json.dumps({"phase": "dispatch"}), encoding="utf-8"
+            )
+            nested = project / "one" / "two"
+            nested.mkdir(parents=True)
+
+            with chdir(nested):
+                recovered = ResearchLayout.resolve(original.workspace)
+
+            self.assertEqual(recovered.project_root, project)
+            self.assertEqual(recovered.run_dir, original.run_dir)
+            self.assertFalse(recovered.legacy)
+
+    def test_pre_research_checkpoint_without_phase_recovers_ancestor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            original = ResearchLayout.resolve(project / "topic", project)
+            original.pre_research_state_path.parent.mkdir(parents=True)
+            original.pre_research_state_path.write_text(
+                json.dumps(
+                    {
+                        "query": "Existing pre-research",
+                        "max_pre_loops": 2,
+                        "workspace": str(original.workspace),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            nested = project / "one" / "two"
+            nested.mkdir(parents=True)
+
+            with chdir(nested):
+                recovered = ResearchLayout.resolve(original.workspace)
+
+            self.assertEqual(recovered.project_root, project)
+            self.assertEqual(recovered.run_dir, original.run_dir)
+            self.assertFalse(recovered.legacy)
+
+    def test_invalid_or_mismatched_ancestor_markers_are_not_recovered(self):
+        cases = (
+            ("plan.json", "{not-json"),
+            ("plan.json", "[]"),
+            ("state/orchestration_state.json", json.dumps({})),
+            ("state/orchestration_state.json", json.dumps({"phase": ""})),
+            ("state/pre_research_state.json", json.dumps({"phase": ""})),
+            ("state/pre_research_state.json", json.dumps({"phase": 7})),
+            (
+                "state/pre_research_state.json",
+                json.dumps({"phase": "pre_research", "workspace": "elsewhere"}),
+            ),
+            (
+                "state/orchestration_state.json",
+                json.dumps({"phase": "dispatch", "workspace": 42}),
+            ),
+            (
+                "state/orchestration_state.json",
+                json.dumps({"phase": "dispatch", "workspace": "elsewhere"}),
+            ),
+        )
+        for marker_name, contents in cases:
+            with self.subTest(marker=marker_name, contents=contents):
+                with tempfile.TemporaryDirectory() as tmp:
+                    project = Path(tmp).resolve()
+                    workspace = project / "public" / "topic"
+                    original = ResearchLayout.resolve(workspace, project)
+                    marker = original.run_dir / marker_name
+                    marker.parent.mkdir(parents=True)
+                    marker.write_text(contents, encoding="utf-8")
+                    nested = project / "caller" / "nested"
+                    nested.mkdir(parents=True)
+
+                    with chdir(nested):
+                        resolved = ResearchLayout.resolve(workspace)
+
+                    self.assertEqual(resolved.project_root, nested)
+                    self.assertNotEqual(resolved.run_id, original.run_id)
+                    self.assertEqual(
+                        resolved.run_dir,
+                        nested / ".omagents" / "deep-research" / resolved.run_id,
+                    )
+
+    def test_ambiguous_candidate_roots_fail_but_explicit_root_is_deterministic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            intermediate = project / "caller"
+            workspace = project / "public" / "topic"
+            candidates = []
+            for root in (project, intermediate):
+                layout = ResearchLayout.resolve(workspace, root)
+                layout.run_dir.mkdir(parents=True)
+                (layout.run_dir / "plan.json").write_text("{}", encoding="utf-8")
+                candidates.append(layout)
+            nested = intermediate / "nested" / "cwd"
+            nested.mkdir(parents=True)
+
+            with chdir(nested):
+                with self.assertRaisesRegex(LayoutError, "multiple|ambiguous"):
+                    ResearchLayout.resolve(workspace)
+                explicit = ResearchLayout.resolve(workspace, project)
+
+            self.assertEqual(explicit.project_root, project)
+            self.assertEqual(explicit.run_dir, candidates[0].run_dir)
+            self.assertNotEqual(candidates[0].run_id, candidates[1].run_id)
+
+    def test_new_and_relative_workspaces_retain_caller_cwd_behavior(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            nested = project / "caller" / "nested"
+            nested.mkdir(parents=True)
+
+            with chdir(nested):
+                absolute = ResearchLayout.resolve(project / "public" / "topic")
+                relative = ResearchLayout.resolve("relative/topic")
+
+            self.assertEqual(absolute.project_root, nested)
+            self.assertEqual(absolute.workspace, project / "public" / "topic")
+            self.assertEqual(relative.project_root, nested)
+            self.assertEqual(relative.workspace, nested / "relative" / "topic")
 
     def test_project_relative_run_id_survives_project_relocation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -216,6 +377,26 @@ class ResearchLayoutTest(unittest.TestCase):
             legacy = ResearchLayout.resolve(project, project)
             self.assertTrue(legacy.legacy)
 
+    def test_legacy_workspace_with_actual_internal_storage_is_rejected(self):
+        for storage_name in ("deep-research", "loops"):
+            with self.subTest(storage=storage_name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    project = Path(tmp).resolve()
+                    storage = project / ".omagents" / storage_name / "existing"
+                    storage.mkdir(parents=True)
+                    (project / "plan.json").write_text("{}", encoding="utf-8")
+
+                    with self.assertRaisesRegex(LayoutError, "internal run or loop storage"):
+                        ResearchLayout.resolve(project, project)
+
+                    nested = project / "caller" / "nested"
+                    nested.mkdir(parents=True)
+                    with chdir(nested):
+                        with self.assertRaisesRegex(LayoutError, "internal run or loop storage"):
+                            ResearchLayout.resolve(project)
+
+                    self.assertEqual((project / "plan.json").read_text(encoding="utf-8"), "{}")
+
     def test_new_workspace_named_artifacts_keeps_provenance_anchor(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp).resolve()
@@ -241,6 +422,22 @@ class ResearchLayoutTest(unittest.TestCase):
 
             self.assertTrue((workspace / "artifacts" / "provenance.jsonl").exists())
             self.assertFalse((project / ".omagents" / "deep-research").exists())
+
+    def test_main_loop_engine_mutations_use_layout_project_root_as_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            nested = project / "nested" / "caller"
+            nested.mkdir(parents=True)
+            layout = ResearchLayout.resolve(project / "topic", project)
+            task = {"id": "task-1", "type": "web", "focus": "Coverage"}
+
+            with chdir(nested), patch.object(orchestrate.subprocess, "run") as run:
+                orchestrate.init_loop_engine([task], layout)
+                orchestrate.add_gap_tasks([task], layout)
+
+            self.assertEqual(run.call_count, 2)
+            for call in run.call_args_list:
+                self.assertEqual(call.kwargs.get("cwd"), layout.project_root)
 
     def test_windows_command_arg_uses_powershell_quoting(self):
         value = "R&D 100% O'Brien"
