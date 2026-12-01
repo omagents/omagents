@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from layout import LayoutError, ResearchLayout
+from layout import LayoutError, ResearchLayout, checkpoint_workspace_matches
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 LOOP_ENGINE = SKILL_DIR.parent / "_shared" / "scripts" / "loop_engine.py"
@@ -69,6 +69,35 @@ def _run_loop(cmd: list[str], layout: ResearchLayout) -> str:
     return result.stdout.strip()
 
 
+def _load_pre_research_state(layout: ResearchLayout) -> dict[str, Any] | None:
+    """Read and validate optional pre-research state before using or mutating it."""
+    state_path = layout.pre_research_state_path
+    if not state_path.exists():
+        return None
+    if not state_path.is_file():
+        raise LayoutError(f"Pre-research checkpoint is not a regular file: {state_path}")
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise LayoutError(
+            f"Pre-research checkpoint is unreadable: {state_path}: {exc}"
+        ) from exc
+    if not isinstance(state, dict):
+        raise LayoutError(
+            f"Pre-research checkpoint must contain an object: {state_path}"
+        )
+    if "phase" in state and (
+        not isinstance(state["phase"], str) or not state["phase"].strip()
+    ):
+        raise LayoutError(f"Pre-research checkpoint has an invalid phase: {state_path}")
+    if not checkpoint_workspace_matches(state, layout.workspace, layout.project_root):
+        raise LayoutError(
+            f"Pre-research checkpoint workspace does not match "
+            f"{layout.workspace}: {state_path}"
+        )
+    return state
+
+
 def _workspace_pre_findings_dir(workspace: Path) -> Path:
     d = ResearchLayout.resolve(workspace).pre_findings_dir
     d.mkdir(parents=True, exist_ok=True)
@@ -93,6 +122,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     """Initialize the pre-research loop with a broad search task."""
     workspace = Path(args.workspace)
     layout = ResearchLayout.resolve(workspace)
+    _load_pre_research_state(layout)
     workspace.mkdir(parents=True, exist_ok=True)
 
     query = args.query
@@ -177,6 +207,7 @@ def cmd_complete(args: argparse.Namespace) -> int:
     """Mark a pre-research task complete."""
     result = args.result if args.result else "Pre-research search completed"
     layout = ResearchLayout.resolve(args.workspace)
+    _load_pre_research_state(layout)
     _run_loop([
         sys.executable,
         str(LOOP_ENGINE),
@@ -193,12 +224,12 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     """Evaluate pre-research coverage and add tasks if needed."""
     workspace = Path(args.workspace)
     layout = ResearchLayout.resolve(workspace)
-    state_path = layout.pre_research_state_path
-    if not state_path.exists():
+    state = _load_pre_research_state(layout)
+    if state is None:
         print(json.dumps({"should_continue": False, "reason": "No pre-research state found"}))
         return 0
 
-    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state_path = layout.pre_research_state_path
     max_loops = state.get("max_pre_loops", DEFAULT_MAX_PRE_LOOPS)
 
     loop_status = _run_loop([
@@ -278,12 +309,8 @@ def cmd_finalize(args: argparse.Namespace) -> int:
     """Merge all pre-research findings into pre_research.json."""
     workspace = Path(args.workspace)
     layout = ResearchLayout.resolve(workspace)
+    state = _load_pre_research_state(layout) or {}
     findings = _load_pre_findings(workspace)
-
-    state_path = layout.pre_research_state_path
-    state = {}
-    if state_path.exists():
-        state = json.loads(state_path.read_text(encoding="utf-8"))
 
     all_candidates: list[dict[str, Any]] = []
     all_sources: list[str] = []

@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from layout import LayoutError, ResearchLayout
+from layout import LayoutError, ResearchLayout, checkpoint_workspace_matches
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = SKILL_DIR / "scripts"
@@ -104,14 +104,25 @@ def state_path(layout: ResearchLayout) -> Path:
 
 def load_state(layout: ResearchLayout) -> dict[str, Any] | None:
     path = state_path(layout)
-    if not path.exists():
+    if not path.exists() or not path.is_file():
         return None
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    if not isinstance(state, dict) or not isinstance(state.get("phase"), str):
+    if (
+        not isinstance(state, dict)
+        or not isinstance(state.get("phase"), str)
+        or not state["phase"].strip()
+    ):
         return None
+    if not checkpoint_workspace_matches(
+        state, layout.workspace, layout.project_root
+    ):
+        raise LayoutError(
+            f"Orchestration checkpoint workspace does not match "
+            f"{layout.workspace}: {path}"
+        )
     return state
 
 
@@ -544,7 +555,6 @@ def run_all(
         )
         return 1
 
-    layout.workspace.mkdir(parents=True, exist_ok=True)
     state = load_state(layout) if resume else None
     if resume and state is None:
         print(
@@ -552,6 +562,9 @@ def run_all(
             file=sys.stderr,
         )
         return 1
+
+    # Identity is validated before creating directories or mutating any state.
+    layout.workspace.mkdir(parents=True, exist_ok=True)
 
     # Phase 0: Pre-research (Landscape Scan)
     if state is None and not skip_pre_research:

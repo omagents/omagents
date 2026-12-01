@@ -57,12 +57,29 @@ function runPython(script, args, cwd, expectedStatus = 0, environment = {}) {
     encoding: "utf-8",
     env,
   })
-  assert.strictEqual(
-    result.status,
-    expectedStatus,
-    `Python command failed (${result.status}): ${result.stdout}\n${result.stderr}\n${result.error?.message || ""}`
-  )
+  if (expectedStatus !== null) {
+    assert.strictEqual(
+      result.status,
+      expectedStatus,
+      `Python command failed (${result.status}): ${result.stdout}\n${result.stderr}\n${result.error?.message || ""}`
+    )
+  }
+  assert.ifError(result.error)
   return result
+}
+
+function makeDirectorySymlink(t, target, link) {
+  fs.mkdirSync(path.dirname(link), { recursive: true })
+  try {
+    fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir")
+    return true
+  } catch (error) {
+    if (["EPERM", "EACCES", "ENOSYS", "EOPNOTSUPP"].includes(error.code)) {
+      t.skip(`Directory symlinks are unavailable: ${error.message}`)
+      return false
+    }
+    throw error
+  }
 }
 
 function runDir(project) {
@@ -698,6 +715,211 @@ for (const targetKind of ["run", "run-child", "loops", "loops-child"]) {
     ])
   })
 }
+
+const SYMLINK_OVERLAP_CASES = [
+  [".omagents", "run"],
+  [".omagents", "run-child"],
+  [".omagents", "loops"],
+  [".omagents", "loops-child"],
+  ["deep-research", "run"],
+  ["deep-research", "run-child"],
+  ["loops", "loops"],
+  ["loops", "loops-child"],
+]
+
+for (const [containerKind, targetKind] of SYMLINK_OVERLAP_CASES) {
+  test(`symlinked ${containerKind} rejects internal ${targetKind} workspace without mutation`, (t) => {
+    const project = makeProject(t)
+    const physical = makeProject(t)
+    const linkTarget = path.join(physical, `${containerKind.replaceAll(".", "")}-target`)
+    fs.mkdirSync(linkTarget, { recursive: true })
+    const link =
+      containerKind === ".omagents"
+        ? path.join(project, ".omagents")
+        : path.join(project, ".omagents", containerKind)
+    if (!makeDirectorySymlink(t, linkTarget, link)) return
+
+    runPython(
+      DEEP_RESEARCH,
+      ["run-all", "--query", "Protected plan", "--workspace", "topic", "--skip-pre-research"],
+      project
+    )
+    const internal = runDir(project)
+    const runId = path.basename(internal)
+    const originalPlanPath = path.join(internal, "plan.json")
+    const originalQueuePath = path.join(
+      project,
+      ".omagents",
+      "loops",
+      `deep-research-${runId}`,
+      "tasks.json"
+    )
+    const loopRoot = path.join(project, ".omagents", "loops")
+    const targets = {
+      run: internal,
+      "run-child": path.join(internal, "nested", "public"),
+      loops: loopRoot,
+      "loops-child": path.join(loopRoot, "deep-research-demo", "public"),
+    }
+    const target = targets[targetKind]
+    fs.mkdirSync(target, { recursive: true })
+    const targetPlanPath = path.join(target, "plan.json")
+    if (targetPlanPath !== originalPlanPath) {
+      fs.writeFileSync(targetPlanPath, '{"legacy":"symlink-target"}\n', "utf-8")
+    }
+    const protectedPaths = [...new Set([originalPlanPath, targetPlanPath, originalQueuePath])]
+    const originalBytes = new Map(protectedPaths.map((file) => [file, fs.readFileSync(file)]))
+
+    const result = runPython(
+      DEEP_RESEARCH,
+      ["plan", "--query", "Must not overwrite", "--workspace", target],
+      project,
+      null
+    )
+
+    for (const [file, bytes] of originalBytes) {
+      assert.deepStrictEqual(fs.readFileSync(file), bytes, `${file} was modified`)
+    }
+    assert.notStrictEqual(
+      result.status,
+      0,
+      `Internal symlink target was accepted:\n${result.stdout}\n${result.stderr}`
+    )
+    assert.match(
+      `${result.stdout}\n${result.stderr}`,
+      /internal run or loop storage|separate child workspace/
+    )
+  })
+}
+
+test("legitimate non-overlapping symlinked public workspace remains supported", (t) => {
+  const project = makeProject(t)
+  const physical = makeProject(t)
+  const publicTarget = path.join(physical, "public-target")
+  fs.mkdirSync(publicTarget)
+  const workspaceLink = path.join(project, "linked-workspace")
+  if (!makeDirectorySymlink(t, publicTarget, workspaceLink)) return
+
+  runPython(
+    DEEP_RESEARCH,
+    ["plan", "--query", "Legitimate linked workspace", "--workspace", workspaceLink],
+    project
+  )
+
+  const internal = runDir(project)
+  const plan = JSON.parse(fs.readFileSync(path.join(internal, "plan.json"), "utf-8"))
+  assert.strictEqual(plan.query, "Legitimate linked workspace")
+  assert.ok(!fs.existsSync(path.join(publicTarget, "plan.json")))
+})
+
+for (const origin of ["original-cwd", "nested-cwd"]) {
+  test(`valid plan cannot hide mismatched orchestration checkpoint during ${origin} resume`, (t) => {
+    const project = makeProject(t)
+    const workspace = path.join(project, "one", "topic")
+    const first = dispatchFrom(
+      runPython(
+        DEEP_RESEARCH,
+        [
+          "run-all",
+          "--query",
+          "Original protected query",
+          "--workspace",
+          workspace,
+          "--skip-pre-research",
+        ],
+        project
+      ).stdout
+    )
+    const internal = path.join(project, ".omagents", "deep-research", first.run_id)
+    const planPath = path.join(internal, "plan.json")
+    const checkpointPath = path.join(internal, "state", "orchestration_state.json")
+    const queuePath = path.join(
+      project,
+      ".omagents",
+      "loops",
+      `deep-research-${first.run_id}`,
+      "tasks.json"
+    )
+    writeJson(checkpointPath, {
+      phase: "planning",
+      loop: 0,
+      query: "Wrong workspace query",
+      template: "survey",
+      workspace: path.join(project, "two", "topic"),
+      run_id: first.run_id,
+      started_at: "2026-01-01T00:00:00+00:00",
+    })
+    const protectedPaths = [planPath, checkpointPath, queuePath]
+    const originalBytes = new Map(protectedPaths.map((file) => [file, fs.readFileSync(file)]))
+    const nested = path.join(project, "caller", "nested")
+    fs.mkdirSync(nested, { recursive: true })
+    const cwd = origin === "original-cwd" ? project : nested
+
+    const result = runPython(
+      DEEP_RESEARCH,
+      ["run-all", "--resume", "--workspace", workspace],
+      cwd,
+      null
+    )
+
+    for (const [file, bytes] of originalBytes) {
+      assert.deepStrictEqual(fs.readFileSync(file), bytes, `${file} was modified`)
+    }
+    assert.notStrictEqual(
+      result.status,
+      0,
+      `Mismatched checkpoint was resumed:\n${result.stdout}\n${result.stderr}`
+    )
+    assert.match(`${result.stdout}\n${result.stderr}`, /checkpoint|workspace|marker/i)
+    assert.ok(!fs.existsSync(path.join(nested, ".omagents")))
+  })
+}
+
+test("valid plan cannot hide mismatched pre-research state before evaluate mutations", (t) => {
+  const project = makeProject(t)
+  const workspace = path.join(project, "topic")
+  runPython(
+    DEEP_RESEARCH,
+    ["run-all", "--query", "Protected pre-research", "--workspace", workspace],
+    project
+  )
+  runPython(
+    DEEP_RESEARCH,
+    ["plan", "--query", "Protected pre-research", "--workspace", workspace],
+    project
+  )
+  const internal = runDir(project)
+  const runId = path.basename(internal)
+  const planPath = path.join(internal, "plan.json")
+  const orchestrationPath = path.join(internal, "state", "orchestration_state.json")
+  const preStatePath = path.join(internal, "state", "pre_research_state.json")
+  const queuePath = path.join(
+    project,
+    ".omagents",
+    "loops",
+    `deep-research-pre-${runId}`,
+    "tasks.json"
+  )
+  const preState = JSON.parse(fs.readFileSync(preStatePath, "utf-8"))
+  writeJson(preStatePath, { ...preState, workspace: path.join(project, "other") })
+  const protectedPaths = [planPath, orchestrationPath, preStatePath, queuePath]
+  const originalBytes = new Map(protectedPaths.map((file) => [file, fs.readFileSync(file)]))
+  const nested = path.join(project, "caller", "nested")
+  fs.mkdirSync(nested, { recursive: true })
+
+  const result = runPython(PRE_RESEARCH, ["evaluate", "--workspace", workspace], nested, null)
+
+  for (const [file, bytes] of originalBytes) {
+    assert.deepStrictEqual(fs.readFileSync(file), bytes, `${file} was modified`)
+  }
+  assert.notStrictEqual(
+    result.status,
+    0,
+    `Mismatched pre-research state was evaluated:\n${result.stdout}\n${result.stderr}`
+  )
+  assert.match(`${result.stdout}\n${result.stderr}`, /checkpoint|workspace|marker/i)
+  assert.ok(!fs.existsSync(path.join(nested, ".omagents")))
+})
 
 const AUTO_PROVIDER_CASES = [
   ["explicit auto", { OMAGENTS_SEARCH_PROVIDER: "auto" }],
@@ -1454,6 +1676,9 @@ test("test_malformed_required_json_fails_clearly", (t) => {
     1
   )
   const checkpointOutput = `${checkpoint.stdout}\n${checkpoint.stderr}`
-  assert.match(checkpointOutput, /could not read orchestration checkpoint/)
+  assert.match(
+    checkpointOutput,
+    /could not read orchestration checkpoint|invalid or conflicting markers/
+  )
   assert.ok(!checkpointOutput.includes("TypeError"))
 })

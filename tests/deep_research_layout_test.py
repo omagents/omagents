@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import argparse
+import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import chdir
+from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +18,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import deep_research  # noqa: E402
 import orchestrate  # noqa: E402
+import pre_research  # noqa: E402
 from layout import LayoutError, ResearchLayout  # noqa: E402
 from provenance import load_events, log_event  # noqa: E402
 
@@ -227,6 +232,163 @@ class ResearchLayoutTest(unittest.TestCase):
                         resolved.run_dir,
                         nested / ".omagents" / "deep-research" / resolved.run_id,
                     )
+
+    def test_valid_plan_does_not_hide_invalid_or_mismatched_checkpoints(self):
+        cases = (
+            ("state/orchestration_state.json", "{not-json"),
+            (
+                "state/orchestration_state.json",
+                json.dumps({"phase": "planning", "workspace": "elsewhere"}),
+            ),
+            ("state/pre_research_state.json", "{not-json"),
+            (
+                "state/pre_research_state.json",
+                json.dumps({"query": "Legacy phase-less", "workspace": "elsewhere"}),
+            ),
+        )
+        for marker_name, contents in cases:
+            with self.subTest(marker=marker_name, contents=contents):
+                with tempfile.TemporaryDirectory() as tmp:
+                    project = Path(tmp).resolve()
+                    workspace = project / "public" / "topic"
+                    original = ResearchLayout.resolve(workspace, project)
+                    original.run_dir.mkdir(parents=True)
+                    plan_path = original.run_dir / "plan.json"
+                    plan_path.write_text('{"query":"protected"}\n', encoding="utf-8")
+                    marker = original.run_dir / marker_name
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    marker.write_text(contents, encoding="utf-8")
+                    plan_bytes = plan_path.read_bytes()
+                    nested = project / "caller" / "nested"
+                    nested.mkdir(parents=True)
+
+                    with chdir(nested):
+                        with self.assertRaisesRegex(
+                            LayoutError, "invalid|conflicting|checkpoint"
+                        ):
+                            ResearchLayout.resolve(workspace)
+
+                    self.assertEqual(plan_path.read_bytes(), plan_bytes)
+                    self.assertEqual(marker.read_text(encoding="utf-8"), contents)
+
+    def test_directory_checkpoint_conflicts_with_valid_plan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            workspace = project / "public" / "topic"
+            original = ResearchLayout.resolve(workspace, project)
+            original.run_dir.mkdir(parents=True)
+            plan_path = original.run_dir / "plan.json"
+            plan_path.write_text('{"query":"protected"}\n', encoding="utf-8")
+            original.orchestration_state_path.mkdir(parents=True)
+            plan_bytes = plan_path.read_bytes()
+            nested = project / "caller" / "nested"
+            nested.mkdir(parents=True)
+
+            with chdir(nested):
+                with self.assertRaisesRegex(LayoutError, "invalid|conflicting"):
+                    ResearchLayout.resolve(workspace)
+
+            self.assertEqual(plan_path.read_bytes(), plan_bytes)
+
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "mkfifo"),
+        "FIFO marker regression requires POSIX FIFO support",
+    )
+    def test_fifo_marker_resolution_is_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            workspace = project / "public" / "topic"
+            original = ResearchLayout.resolve(workspace, project)
+            original.run_dir.mkdir(parents=True)
+            os.mkfifo(original.run_dir / "plan.json")
+            nested = project / "caller" / "nested"
+            nested.mkdir(parents=True)
+            source = """
+import os
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from layout import ResearchLayout
+os.chdir(sys.argv[3])
+layout = ResearchLayout.resolve(Path(sys.argv[2]))
+print(layout.project_root)
+"""
+            try:
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        source,
+                        str(SCRIPTS),
+                        str(workspace),
+                        str(nested),
+                    ],
+                    capture_output=True,
+                    encoding="utf-8",
+                    timeout=2,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                self.fail(f"FIFO marker blocked layout resolution: {exc}")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(result.stdout.strip()), nested)
+
+    def test_orchestration_load_enforces_workspace_with_explicit_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            layout = ResearchLayout.resolve(project / "topic", project)
+            state_path = layout.orchestration_state_path
+            state_path.parent.mkdir(parents=True)
+            mismatched = json.dumps(
+                {"phase": "planning", "workspace": str(project / "other")}
+            )
+            state_path.write_text(mismatched, encoding="utf-8")
+
+            with self.assertRaisesRegex(LayoutError, "workspace"):
+                orchestrate.load_state(layout)
+            self.assertEqual(state_path.read_text(encoding="utf-8"), mismatched)
+
+            state_path.write_text(json.dumps({"phase": "dispatch"}), encoding="utf-8")
+            legacy = orchestrate.load_state(layout)
+            self.assertIsNotNone(legacy)
+            self.assertEqual(legacy["phase"], "dispatch")
+
+    def test_pre_research_evaluate_enforces_identity_before_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            workspace = project / "topic"
+            layout = ResearchLayout.resolve(workspace, project)
+            with chdir(project), redirect_stdout(io.StringIO()):
+                pre_research.cmd_init(
+                    argparse.Namespace(
+                        workspace=str(workspace), query="Protected", max_loops=2
+                    )
+                )
+
+            state_path = layout.pre_research_state_path
+            mismatched = json.dumps(
+                {
+                    "phase": "pre_research",
+                    "query": "Protected",
+                    "max_pre_loops": 2,
+                    "workspace": str(project / "other"),
+                }
+            )
+            state_path.write_text(mismatched, encoding="utf-8")
+            queue_path = layout.loop_state_path(pre=True)
+            queue_bytes = queue_path.read_bytes()
+            args = argparse.Namespace(
+                workspace=str(workspace), min_candidates=0, min_sources=0
+            )
+
+            with patch.object(pre_research.ResearchLayout, "resolve", return_value=layout):
+                with self.assertRaisesRegex(LayoutError, "workspace"):
+                    with redirect_stdout(io.StringIO()):
+                        pre_research.cmd_evaluate(args)
+
+            self.assertEqual(state_path.read_text(encoding="utf-8"), mismatched)
+            self.assertEqual(queue_path.read_bytes(), queue_bytes)
 
     def test_ambiguous_candidate_roots_fail_but_explicit_root_is_deterministic(self):
         with tempfile.TemporaryDirectory() as tmp:

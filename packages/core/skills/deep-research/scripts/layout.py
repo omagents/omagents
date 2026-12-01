@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -35,11 +36,15 @@ class ResearchLayout:
         workspace_path = Path(workspace)
         if not workspace_path.is_absolute():
             workspace_path = caller_root / workspace_path
-        workspace_path = workspace_path.resolve()
+        workspace_anchor = Path(os.path.abspath(workspace_path))
+        workspace_path = workspace_anchor.resolve()
 
-        # Reject actual internal overlap before any new or legacy marker reads.
-        _reject_internal_workspace_anchor(workspace_path)
-        _reject_existing_storage_overlap(workspace_path, caller_root)
+        # Check both the spelled path and its physical identity before any new
+        # or legacy marker reads. Resolving first would erase internal anchors.
+        _reject_internal_workspace_anchor(workspace_anchor, workspace_path)
+        _reject_existing_storage_overlap(
+            workspace_anchor, workspace_path, caller_root
+        )
         if project_root is None:
             root = _recover_project_root(workspace_path, caller_root)
         else:
@@ -48,6 +53,8 @@ class ResearchLayout:
         run_id = _run_id(workspace_path, root)
         run_dir = root / ".omagents" / "deep-research" / run_id
         loop_dir = root / ".omagents" / "loops"
+        if project_root is not None:
+            _candidate_marker_matches(run_dir, workspace_path, root)
 
         new_markers = _new_marker_paths(run_dir)
         legacy_markers = (
@@ -60,9 +67,9 @@ class ResearchLayout:
         else:
             legacy = any(path.exists() for path in legacy_markers)
 
-        if not legacy and (
-            run_dir.is_relative_to(workspace_path)
-            or loop_dir.is_relative_to(workspace_path)
+        if not legacy and any(
+            _identities_overlap(storage, (workspace_anchor, workspace_path))
+            for storage in (run_dir, loop_dir)
         ):
             _raise_workspace_overlap(workspace_path)
 
@@ -189,10 +196,7 @@ def _recover_project_root(workspace: Path, caller_root: Path) -> Path:
             / "deep-research"
             / _run_id(workspace, candidate)
         )
-        if any(
-            _marker_matches(path, workspace, candidate)
-            for path in _new_marker_paths(run_dir)
-        ):
+        if _candidate_marker_matches(run_dir, workspace, candidate):
             matches.append(candidate)
 
     if len(matches) > 1:
@@ -204,9 +208,31 @@ def _recover_project_root(workspace: Path, caller_root: Path) -> Path:
     return matches[0] if matches else caller_root
 
 
+def _candidate_marker_matches(
+    run_dir: Path, workspace: Path, project_root: Path
+) -> bool:
+    """Evaluate every present marker before accepting an exact candidate run."""
+    present = [path for path in _new_marker_paths(run_dir) if path.exists()]
+    outcomes = [
+        (path, _marker_matches(path, workspace, project_root)) for path in present
+    ]
+    matches = [matched for _, matched in outcomes]
+    if any(matches) and not all(matches):
+        invalid = ", ".join(path.name for path, matched in outcomes if not matched)
+        raise LayoutError(
+            f"Exact deep-research run {run_dir} contains invalid or conflicting "
+            f"markers: {invalid}; a valid plan cannot hide a conflicting checkpoint"
+        )
+    return any(matches)
+
+
 def _marker_matches(path: Path, workspace: Path, project_root: Path) -> bool:
     """Validate one exact marker without enumerating sibling run directories."""
     try:
+        # is_file() follows symlinks, retaining symlink-to-regular-file support
+        # without ever opening directories, FIFOs, sockets, or device nodes.
+        if not path.is_file():
+            return False
         marker = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
@@ -223,42 +249,95 @@ def _marker_matches(path: Path, workspace: Path, project_root: Path) -> bool:
             or not marker["phase"].strip()
         ):
             return False
-        if "workspace" in marker:
-            identity = marker["workspace"]
-            if not isinstance(identity, str) or not identity.strip():
-                return False
-            try:
-                identity_path = Path(identity)
-                if not identity_path.is_absolute():
-                    identity_path = project_root / identity_path
-                if identity_path.resolve() != workspace:
-                    return False
-            except (OSError, RuntimeError, ValueError):
-                return False
+        if not checkpoint_workspace_matches(marker, workspace, project_root):
+            return False
     return True
 
 
-def _reject_internal_workspace_anchor(workspace: Path) -> None:
-    if internal_run_root(workspace) is not None or _internal_loop_root(workspace) is not None:
-        _raise_workspace_overlap(workspace)
+def checkpoint_workspace_matches(
+    marker: dict, workspace: Path, project_root: Path
+) -> bool:
+    """Check optional additive checkpoint identity, retaining legacy states."""
+    if "workspace" not in marker:
+        return True
+    identity = marker["workspace"]
+    if not isinstance(identity, str) or not identity.strip():
+        return False
+    try:
+        identity_path = Path(identity)
+        if not identity_path.is_absolute():
+            identity_path = project_root / identity_path
+        return identity_path.resolve() == workspace.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
-def _reject_existing_storage_overlap(workspace: Path, caller_root: Path) -> None:
+def _reject_internal_workspace_anchor(*workspaces: Path) -> None:
+    for workspace in workspaces:
+        if (
+            _internal_run_root_anchor(workspace) is not None
+            or _internal_loop_root(workspace) is not None
+        ):
+            _raise_workspace_overlap(workspace)
+
+
+def _reject_existing_storage_overlap(
+    workspace_anchor: Path, workspace: Path, caller_root: Path
+) -> None:
+    workspace_identities = (workspace_anchor, workspace)
     for candidate in (caller_root, *caller_root.parents):
         storage_roots = (
             candidate / ".omagents" / "deep-research",
             candidate / ".omagents" / "loops",
         )
         if any(
-            storage.exists() and storage.is_relative_to(workspace)
+            storage.exists()
+            and _identities_overlap(storage, workspace_identities)
             for storage in storage_roots
         ):
             _raise_workspace_overlap(workspace)
 
 
+def _identities_overlap(
+    storage: Path, workspace_identities: tuple[Path, ...]
+) -> bool:
+    """Compare lexical and canonical identities in both directions."""
+    storage_identities = _path_identities(storage)
+    return any(
+        _paths_overlap(workspace, storage_identity)
+        for workspace in workspace_identities
+        for storage_identity in storage_identities
+    )
+
+
+def _path_identities(path: Path) -> tuple[Path, Path]:
+    absolute = Path(os.path.abspath(path))
+    return absolute, absolute.resolve()
+
+
+def _paths_overlap(first: Path, second: Path) -> bool:
+    return (
+        first == second
+        or first.is_relative_to(second)
+        or second.is_relative_to(first)
+    )
+
+
 def _internal_loop_root(anchor: Path) -> Path | None:
-    for candidate in (anchor, *anchor.parents):
+    absolute = Path(os.path.abspath(anchor))
+    for candidate in (absolute, *absolute.parents):
         if candidate.name == "loops" and candidate.parent.name == ".omagents":
+            return candidate
+    return None
+
+
+def _internal_run_root_anchor(anchor: Path) -> Path | None:
+    absolute = Path(os.path.abspath(anchor))
+    for candidate in (absolute, *absolute.parents):
+        if (
+            candidate.parent.name == "deep-research"
+            and candidate.parent.parent.name == ".omagents"
+        ):
             return candidate
     return None
 
@@ -272,15 +351,9 @@ def _raise_workspace_overlap(workspace: Path) -> None:
 
 
 def internal_run_root(anchor: str | Path) -> Path | None:
-    """Return the internal run root containing anchor, if it has one."""
-    resolved = Path(anchor).resolve()
-    for candidate in (resolved, *resolved.parents):
-        if (
-            candidate.parent.name == "deep-research"
-            and candidate.parent.parent.name == ".omagents"
-        ):
-            return candidate
-    return None
+    """Return an internal run root by either lexical or physical identity."""
+    path = Path(anchor)
+    return _internal_run_root_anchor(path) or _internal_run_root_anchor(path.resolve())
 
 
 def _run_id(workspace: Path, project_root: Path) -> str:
