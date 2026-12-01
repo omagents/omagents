@@ -16,18 +16,35 @@ function useTempDir(t) {
   return cwd
 }
 
-function run(cwd, args, expectedStatus = 0, environment = {}) {
+function runResult(cwd, args, expectedStatus = 0, environment = {}, options = {}) {
   const result = spawnSync(resolvePythonCommand(), [ENGINE, ...args], {
     cwd,
     encoding: "utf-8",
     env: { ...process.env, ...environment },
+    ...options,
   })
   assert.strictEqual(
     result.status,
     expectedStatus,
     `Loop engine failed (${result.status}): ${result.stdout}\n${result.stderr}\n${result.error?.message || ""}`
   )
-  return result.stdout.trim()
+  return result
+}
+
+function run(cwd, args, expectedStatus = 0, environment = {}, options = {}) {
+  return runResult(cwd, args, expectedStatus, environment, options).stdout.trim()
+}
+
+function assertJsonError(result) {
+  const output = result.stdout.trim()
+  assert.ok(output.length > 0, `missing JSON error: ${result.stderr}`)
+  assert.ok(output.length <= 2000, `error output was not bounded: ${output.length} characters`)
+  const payload = JSON.parse(output)
+  assert.deepStrictEqual(Object.keys(payload), ["error"])
+  assert.ok(typeof payload.error === "string" && payload.error.length > 0)
+  assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /Traceback \(most recent call last\)/)
+  assert.strictEqual(result.stderr, "")
+  return payload
 }
 
 function runConcurrent(cwd, args) {
@@ -418,4 +435,338 @@ test("40 simultaneous completions persist every distinct row and result", async 
     fs.readdirSync(path.dirname(loopPath(cwd))).every((name) => !name.endsWith(".tmp")),
     "atomic writes must not leave temporary files"
   )
+})
+
+test("init rejects cross-row numeric id and task_id aliases without mutation", (t) => {
+  const cwd = useTempDir(t)
+  const collisions = [
+    [{ task_id: "2", description: "string alias first" }, { description: "numeric id second" }],
+    [
+      { description: "numeric id first" },
+      { description: "unrelated middle row" },
+      { task_id: "1", description: "string alias last" },
+    ],
+  ]
+
+  for (const [index, tasks] of collisions.entries()) {
+    const skill = `cross-row-init-${index}`
+    run(cwd, ["init", skill, JSON.stringify(tasks)], 1)
+    assert.ok(!fs.existsSync(loopPath(cwd, skill)), `${skill} must not be created`)
+  }
+
+  run(cwd, ["init", SKILL, JSON.stringify([{ description: "original queue" }])])
+  const before = fs.readFileSync(loopPath(cwd))
+  run(cwd, ["init", SKILL, JSON.stringify(collisions[0])], 1)
+  assert.ok(fs.readFileSync(loopPath(cwd)).equals(before), "existing init state must survive")
+})
+
+test("add rejects new cross-row aliases in either direction without mutation", (t) => {
+  const cwd = useTempDir(t)
+  const cases = [
+    {
+      skill: "add-string-to-numeric-collision",
+      initial: [{ description: "generic one" }, { description: "generic two" }],
+      added: { task_id: "2", description: "aliases existing numeric id" },
+    },
+    {
+      skill: "add-numeric-to-string-collision",
+      initial: [{ task_id: "3", description: "future alias" }, { description: "generic two" }],
+      added: { description: "auto id aliases existing task_id" },
+    },
+  ]
+
+  for (const { skill, initial, added } of cases) {
+    run(cwd, ["init", skill, JSON.stringify(initial)])
+    const before = fs.readFileSync(loopPath(cwd, skill))
+    const result = runResult(cwd, ["add", skill, JSON.stringify(added)], 1)
+    assert.match(assertJsonError(result).error, /alias|ambiguous|shared/i)
+    assert.ok(fs.readFileSync(loopPath(cwd, skill)).equals(before), `${skill} was mutated`)
+  }
+})
+
+function persistLegacyAliasCollision(cwd, skill, aliasOnFirstRow) {
+  run(cwd, [
+    "init",
+    skill,
+    JSON.stringify([{ description: "first row" }, { description: "second row" }]),
+  ])
+  const state = loadState(cwd, skill)
+  const identifier = aliasOnFirstRow ? "2" : "1"
+  state.tasks[aliasOnFirstRow ? 0 : 1].task_id = identifier
+  fs.writeFileSync(loopPath(cwd, skill), `${JSON.stringify(state, null, 2)}\n`, "utf-8")
+  return { identifier, before: fs.readFileSync(loopPath(cwd, skill)) }
+}
+
+test("legacy cross-row aliases make complete and fail ambiguous and non-mutating", (t) => {
+  const cwd = useTempDir(t)
+
+  for (const aliasOnFirstRow of [true, false]) {
+    for (const command of ["complete", "fail"]) {
+      const skill = `legacy-${command}-${aliasOnFirstRow ? "first" : "second"}-alias`
+      const { identifier, before } = persistLegacyAliasCollision(cwd, skill, aliasOnFirstRow)
+      const result = runResult(cwd, [command, skill, identifier, "must not be persisted"], 1)
+      const { error } = assertJsonError(result)
+      assert.match(error, /ambiguous/i)
+      assert.match(error, /2 tasks/i)
+      assert.ok(
+        fs.readFileSync(loopPath(cwd, skill)).equals(before),
+        `${command} mutated an ambiguous ${skill} queue`
+      )
+    }
+  }
+})
+
+test("same-row aliases and unambiguous mixed generic and canonical rows remain valid", (t) => {
+  const cwd = useTempDir(t)
+  run(cwd, [
+    "init",
+    SKILL,
+    JSON.stringify([
+      { task_id: "1", description: "same-row alias" },
+      { description: "generic numeric two" },
+      { task_id: "canonical-three", description: "canonical three" },
+    ]),
+  ])
+
+  run(cwd, ["complete", SKILL, "1", "same-row result"])
+  run(cwd, ["complete", SKILL, "2", "numeric result"])
+  run(cwd, ["complete", SKILL, "canonical-three", "canonical result"])
+  run(cwd, ["add", SKILL, JSON.stringify({ task_id: "4", description: "same-row added alias" })])
+  run(cwd, ["complete", SKILL, "4", "added alias result"])
+  run(cwd, ["add", SKILL, JSON.stringify({ description: "generic five" })])
+
+  const state = loadState(cwd)
+  assert.deepStrictEqual(
+    state.tasks.map((task) => task.id),
+    [1, 2, 3, 4, 5]
+  )
+  assert.deepStrictEqual(
+    state.tasks.map((task) => task.status),
+    ["completed", "completed", "completed", "completed", "pending"]
+  )
+  assert.strictEqual(state.tasks[0].result, "same-row result")
+  assert.strictEqual(state.tasks[1].result, "numeric result")
+  assert.strictEqual(state.tasks[3].result, "added alias result")
+})
+
+test("legacy alias collisions leave unambiguous reads and transitions usable", (t) => {
+  const cwd = useTempDir(t)
+  const { before } = persistLegacyAliasCollision(cwd, SKILL, true)
+
+  assert.strictEqual(JSON.parse(run(cwd, ["next", SKILL])).id, 1)
+  assert.match(run(cwd, ["status", SKILL]), /Total: 2/)
+  run(cwd, ["complete", SKILL, "1", "unambiguous numeric id"])
+  const state = loadState(cwd)
+  assert.strictEqual(state.tasks[0].status, "completed")
+  assert.strictEqual(state.tasks[0].result, "unambiguous numeric id")
+  assert.strictEqual(state.tasks[1].status, "pending")
+  assert.ok(!fs.readFileSync(loopPath(cwd)).equals(before))
+})
+
+test("malformed persisted status containers return bounded JSON errors without mutation", (t) => {
+  const cwd = useTempDir(t)
+  run(cwd, ["init", SKILL, JSON.stringify([{ description: "original" }])])
+  const validState = loadState(cwd)
+
+  for (const status of [[], {}]) {
+    const malformedState = structuredClone(validState)
+    malformedState.tasks[0].status = status
+    fs.writeFileSync(loopPath(cwd), JSON.stringify(malformedState), "utf-8")
+    const before = fs.readFileSync(loopPath(cwd))
+
+    const result = runResult(cwd, ["complete", SKILL, "1", "must not persist"], 1)
+    assert.match(assertJsonError(result).error, /status/i)
+    assert.ok(fs.readFileSync(loopPath(cwd)).equals(before))
+  }
+})
+
+test("malformed persisted UTF-8 returns a bounded JSON error without mutation", (t) => {
+  const cwd = useTempDir(t)
+  run(cwd, ["init", SKILL, JSON.stringify([{ description: "original" }])])
+  fs.writeFileSync(loopPath(cwd), Buffer.from([0x7b, 0x22, 0xff, 0x22, 0x7d]))
+  const before = fs.readFileSync(loopPath(cwd))
+
+  const result = runResult(cwd, ["complete", SKILL, "1", "must not persist"], 1)
+  assert.match(assertJsonError(result).error, /load|utf|decode/i)
+  assert.ok(fs.readFileSync(loopPath(cwd)).equals(before))
+})
+
+test("fsync and os.replace failures preserve state, clean up, release locks, and recover", (t) => {
+  const cwd = useTempDir(t)
+
+  for (const target of ["fsync", "replace"]) {
+    const skill = `injected-${target}-failure`
+    run(cwd, ["init", skill, JSON.stringify([{ description: "original" }])])
+    const before = fs.readFileSync(loopPath(cwd, skill))
+    const script = `
+import contextlib
+import importlib.util
+import io
+import json
+import sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("loop_engine_under_test", sys.argv[1])
+engine = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(engine)
+skill = sys.argv[2]
+target = sys.argv[3]
+queue = Path.cwd() / ".omagents" / "loops" / skill / "tasks.json"
+before = queue.read_bytes()
+original = getattr(engine.os, target)
+
+def injected_failure(*args, **kwargs):
+    raise OSError("injected " + target + " failure")
+
+setattr(engine.os, target, injected_failure)
+try:
+    with contextlib.redirect_stdout(io.StringIO()):
+        engine.cmd_complete(skill, "1", "failed mutation")
+except OSError as exc:
+    assert str(exc) == "injected " + target + " failure"
+else:
+    raise AssertionError("injected failure did not escape")
+
+assert queue.read_bytes() == before, "original queue bytes changed"
+assert list(queue.parent.glob("*.tmp")) == [], "temporary file survived failure"
+setattr(engine.os, target, original)
+with contextlib.redirect_stdout(io.StringIO()):
+    engine.cmd_complete(skill, "1", "subsequent mutation succeeded")
+print(json.dumps({"target": target, "result": "subsequent mutation succeeded"}))
+`
+    const injected = spawnSync(resolvePythonCommand(), ["-c", script, ENGINE, skill, target], {
+      cwd,
+      encoding: "utf-8",
+      env: process.env,
+      timeout: 20000,
+    })
+    assert.strictEqual(
+      injected.status,
+      0,
+      `${target} injection/recovery failed: ${injected.stdout}\n${injected.stderr}\n${injected.error?.message || ""}`
+    )
+    assert.deepStrictEqual(JSON.parse(injected.stdout), {
+      target,
+      result: "subsequent mutation succeeded",
+    })
+    assert.ok(!fs.readFileSync(loopPath(cwd, skill)).equals(before))
+    const recovered = loadState(cwd, skill)
+    assert.strictEqual(recovered.tasks[0].status, "completed")
+    assert.strictEqual(recovered.tasks[0].result, "subsequent mutation succeeded")
+    assert.ok(
+      fs.readdirSync(path.dirname(loopPath(cwd, skill))).every((name) => !name.endsWith(".tmp"))
+    )
+  }
+})
+
+test(
+  "POSIX abnormal termination leaves a lock pathname but not a stale logical lock",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const cwd = useTempDir(t)
+    run(cwd, ["init", SKILL, JSON.stringify([{ description: "survives crash" }])])
+    const before = fs.readFileSync(loopPath(cwd))
+    const script = `
+import importlib.util
+import os
+import signal
+import sys
+
+spec = importlib.util.spec_from_file_location("loop_engine_under_test", sys.argv[1])
+engine = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(engine)
+with engine._queue_lock(sys.argv[2]):
+    os.kill(os.getpid(), signal.SIGKILL)
+`
+    const crashed = spawnSync(resolvePythonCommand(), ["-c", script, ENGINE, SKILL], {
+      cwd,
+      encoding: "utf-8",
+      env: process.env,
+      timeout: 10000,
+    })
+    assert.strictEqual(crashed.status, null, crashed.stderr)
+    assert.strictEqual(crashed.signal, "SIGKILL")
+    assert.ok(fs.existsSync(`${loopPath(cwd)}.lock`), "crash fixture must leave the lock pathname")
+    assert.ok(fs.readFileSync(loopPath(cwd)).equals(before))
+
+    run(cwd, ["complete", SKILL, "1", "post-crash mutation"], 0, {}, { timeout: 10000 })
+    assert.strictEqual(loadState(cwd).tasks[0].result, "post-crash mutation")
+    assert.ok(fs.existsSync(`${loopPath(cwd)}.lock`))
+  }
+)
+
+test("Windows lock timeouts retry and lock release remains in finally", (t) => {
+  const cwd = useTempDir(t)
+  const script = `
+import errno
+import importlib.util
+import json
+import sys
+import types
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("loop_engine_under_test", sys.argv[1])
+engine = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(engine)
+queue = Path.cwd() / ".omagents" / "loops" / "windows-lock" / "tasks.json"
+engine._state_path = lambda skill: queue
+fake = types.ModuleType("msvcrt")
+fake.LK_LOCK = 1
+fake.LK_NBLCK = 2
+fake.LK_UNLCK = 3
+state = {"held": False, "attempts": 0, "unlocks": 0}
+modes = []
+
+def locking(fd, mode, nbytes):
+    modes.append(mode)
+    if mode in (fake.LK_LOCK, fake.LK_NBLCK):
+        if state["attempts"] < 2:
+            state["attempts"] += 1
+            raise OSError(errno.EACCES, "simulated ten-second lock timeout")
+        assert not state["held"], "acquired an already-held fake lock"
+        state["held"] = True
+        return
+    if mode == fake.LK_UNLCK:
+        assert state["held"], "released an unlocked fake lock"
+        state["held"] = False
+        state["unlocks"] += 1
+        return
+    raise AssertionError("unexpected locking mode")
+
+fake.locking = locking
+sys.modules["msvcrt"] = fake
+sleeps = []
+if hasattr(engine, "time"):
+    engine.time.sleep = lambda delay: sleeps.append(delay)
+engine.os.name = "nt"
+try:
+    with engine._queue_lock("windows-lock"):
+        assert state["held"]
+        raise RuntimeError("expected body failure")
+except RuntimeError as exc:
+    assert str(exc) == "expected body failure"
+else:
+    raise AssertionError("lock body did not run")
+assert not state["held"], "finally did not release after a body failure"
+assert state["unlocks"] == 1
+with engine._queue_lock("windows-lock"):
+    assert state["held"]
+assert not state["held"]
+assert state["attempts"] == 2
+assert state["unlocks"] == 2
+assert len(sleeps) == 2 and all(delay > 0 for delay in sleeps)
+print(json.dumps({"attempts": state["attempts"] + 1, "unlocks": state["unlocks"]}))
+`
+  const result = spawnSync(resolvePythonCommand(), ["-c", script, ENGINE], {
+    cwd,
+    encoding: "utf-8",
+    env: process.env,
+    timeout: 10000,
+  })
+  assert.strictEqual(
+    result.status,
+    0,
+    `mocked Windows locking failed: ${result.stdout}\n${result.stderr}\n${result.error?.message || ""}`
+  )
+  assert.deepStrictEqual(JSON.parse(result.stdout), { attempts: 3, unlocks: 2 })
 })

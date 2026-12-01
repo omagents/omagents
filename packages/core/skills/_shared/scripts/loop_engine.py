@@ -19,16 +19,27 @@ State machine per task:
     pending -> (execute) -> completed (success) or pending/retry (fail, attempts < 3) or blocked (fail, attempts >= 3)
 """
 
+import errno
 import json
 import os
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 MAX_ATTEMPTS = 3
 LOOP_BASE = Path(".omagents") / "loops"
+WINDOWS_LOCK_RETRY_DELAY = 0.05
+WINDOWS_LOCK_RETRY_ERRNOS = frozenset(
+    {
+        errno.EACCES,
+        errno.EAGAIN,
+        errno.EDEADLK,
+        getattr(errno, "EDEADLOCK", errno.EDEADLK),
+    }
+)
 TASK_RUNTIME_FIELDS = frozenset(
     {"id", "status", "attempts", "result", "completed_at", "last_error", "error"}
 )
@@ -86,6 +97,38 @@ def _validate_unique_ids(tasks):
         seen_ids.add(numeric_id)
 
 
+def _task_aliases(task):
+    aliases = {str(task["id"])}
+    if task.get("task_id") is not None:
+        aliases.add(task["task_id"])
+    return aliases
+
+
+def _validate_id_aliases(tasks):
+    owners = {}
+    for index, task in enumerate(tasks):
+        for alias in sorted(_task_aliases(task)):
+            previous = owners.get(alias)
+            if previous is not None and previous != index:
+                raise LoopEngineError(
+                    f"Identifier alias {alias!r} is shared by task rows "
+                    f"{previous} and {index}"
+                )
+            owners[alias] = index
+
+
+def _validate_new_id_aliases(tasks, task):
+    new_aliases = _task_aliases(task)
+    for index, existing in enumerate(tasks):
+        collisions = new_aliases & _task_aliases(existing)
+        if collisions:
+            alias = sorted(collisions)[0]
+            raise LoopEngineError(
+                f"Identifier alias {alias!r} would be shared by task rows "
+                f"{index} and {len(tasks)}"
+            )
+
+
 def _refresh_stats(state):
     tasks = state["tasks"]
     retried = state["stats"].get("retried", 0)
@@ -98,7 +141,7 @@ def _refresh_stats(state):
     }
 
 
-def _validate_state(state):
+def _validate_state(state, reject_id_aliases=False):
     if not isinstance(state, dict):
         raise LoopEngineError("Loop state must be an object")
     tasks = state.get("tasks")
@@ -111,11 +154,18 @@ def _validate_state(state):
         _validate_task_shape(task, index)
         if "id" not in task:
             raise LoopEngineError(f"Task row {index} requires a numeric id")
-        if task.get("status") not in {"pending", "completed", "blocked"}:
+        status = task.get("status")
+        if not isinstance(status, str) or status not in {
+            "pending",
+            "completed",
+            "blocked",
+        }:
             raise LoopEngineError(f"Task row {index} has an invalid status")
         if type(task.get("attempts")) is not int or task["attempts"] < 0:
             raise LoopEngineError(f"Task row {index} attempts must be a non-negative integer")
     _validate_unique_ids(tasks)
+    if reject_id_aliases:
+        _validate_id_aliases(tasks)
     if "retried" in stats and (type(stats["retried"]) is not int or stats["retried"] < 0):
         raise LoopEngineError("Loop stats retried must be a non-negative integer")
     _refresh_stats(state)
@@ -127,10 +177,24 @@ def _load(skill):
         raise LoopEngineError(f"No loop found for '{skill}'. Run 'init' first.")
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise LoopEngineError(f"Unable to load loop '{skill}': {exc}") from exc
     _validate_state(state)
     return state
+
+
+def _acquire_windows_lock(lock_file, msvcrt):
+    while True:
+        try:
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            return
+        except OSError as exc:
+            if exc.errno not in WINDOWS_LOCK_RETRY_ERRNOS:
+                raise
+            # LK_LOCK gives up after about ten seconds; contention must not
+            # turn a valid queued mutation into a permanent failure.
+            time.sleep(WINDOWS_LOCK_RETRY_DELAY)
 
 
 @contextmanager
@@ -146,8 +210,7 @@ def _queue_lock(skill):
             if lock_file.tell() == 0:
                 lock_file.write(b"\0")
                 lock_file.flush()
-            lock_file.seek(0)
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            _acquire_windows_lock(lock_file, msvcrt)
         else:
             import fcntl
 
@@ -215,7 +278,7 @@ def cmd_init(skill, tasks_json):
                 "retried": 0,
             },
         }
-        _validate_state(state)
+        _validate_state(state, reject_id_aliases=True)
         _save(skill, state)
         print(f"Initialized {len(tasks)} tasks for '{skill}' at {_state_path(skill)}")
 
@@ -230,14 +293,21 @@ def cmd_next(skill):
 
 
 def _find_task_by_id(state, task_id):
-    """Find a task by its integer id or string task_id."""
+    """Find one task by numeric id or task_id, rejecting legacy ambiguity."""
     task_id_str = str(task_id)
-    for task in state["tasks"]:
-        if str(task.get("id", "")) == task_id_str:
-            return task
-        if task.get("task_id") == task_id:
-            return task
-    return None
+    matches = [
+        (index, task)
+        for index, task in enumerate(state["tasks"])
+        if str(task.get("id", "")) == task_id_str
+        or task.get("task_id") == task_id_str
+    ]
+    if len(matches) > 1:
+        rows = ", ".join(str(index) for index, _ in matches)
+        raise LoopEngineError(
+            f"Task {task_id_str!r} is ambiguous; matches {len(matches)} tasks "
+            f"at rows {rows}"
+        )
+    return matches[0][1] if matches else None
 
 
 def cmd_complete(skill, task_id, result=""):
@@ -354,6 +424,7 @@ def cmd_add(skill, task_json):
         task["id"] = max_id + 1
         task["status"] = "pending"
         task["attempts"] = 0
+        _validate_new_id_aliases(state["tasks"], task)
         state["tasks"].append(task)
         state["updated_at"] = datetime.now().isoformat()
         _save(skill, state)
