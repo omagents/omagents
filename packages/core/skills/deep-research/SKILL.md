@@ -67,7 +67,7 @@ Under the hood these commands map to:
 deep_research.py <subcommand> --workspace <workspace>
 ```
 
-New subcommands: `audit`, `package`, `provenance`, `status`, `polish`, `run-all`, `scan`, `scan-next`, `scan-complete`, `scan-evaluate`, `scan-finalize`.
+New subcommands: `audit`, `package`, `provenance`, `status`, `polish`, `run-all`, `complete`, `scan`, `scan-next`, `scan-complete`, `scan-evaluate`, `scan-finalize`.
 
 ## Storage Layout
 
@@ -94,9 +94,10 @@ The pre-research phase uses the loop engine (skill key: `deep-research-pre-<run-
 
 1. **Initialize**: `pre_research.py init --query "..." --workspace <dir>` creates a broad search task. Task description includes the current date (e.g., "Current date: July 2026").
 2. **Search**: Agent does web search (must include current year in queries), extracts candidates, writes to the exact `output_path` supplied by the orchestrator, using `output_path_quoted` in shell commands.
-3. **Evaluate**: `pre_research.py evaluate` checks if enough candidates/sources found. If not, adds targeted search tasks (also date-injected).
-4. **Loop**: Repeat steps 2-3 until coverage is sufficient or `max_pre_research_loops` (default 2) is reached.
-5. **Finalize**: `pre_research.py finalize` merges all pre-findings into `<run-dir>/pre_research.json`.
+3. **Complete**: Run the orchestrator's embedded `deep_research.py scan-complete <task-id> --workspace <workspace>` command. It validates the findings object and matching task ID before changing the queue; empty `candidates` and `sources` arrays are valid.
+4. **Evaluate**: `pre_research.py evaluate` checks if enough candidates/sources found. If not, adds targeted search tasks (also date-injected).
+5. **Loop**: Repeat steps 2-4 until coverage is sufficient or `max_pre_research_loops` (default 2) is reached.
+6. **Finalize**: `pre_research.py finalize` merges all pre-findings into `<run-dir>/pre_research.json`.
 
 `pre_research.json` format:
 ```json
@@ -260,15 +261,17 @@ Instructions:
 
 GitHub and codebase subagents follow the same structure but use their respective tools.
 
-**Step 3: Mark task complete**
+**Step 3: Validate and mark task complete**
 
-When a subagent finishes and its findings are written and validated:
+Each structured dispatch embeds an absolute, shell-quoted completion command. The child runs that command after writing and validating its findings, and returns only after both succeed:
 
 ```bash
-loop_engine.py complete deep-research-<run-id> <id> "Found 5 sources, coverage: high"
+deep_research.py complete <id> --workspace <workspace>
 ```
 
-If the subagent fails (no findings, validation error):
+The command validates the canonical findings against the selected task identity before completing its run-scoped queue row. The parent resumes after all children finish; it must not repeat raw loop-engine completion for a child that already completed its own task.
+
+If the subagent fails (no findings, validation error, or completion error):
 
 ```bash
 loop_engine.py fail deep-research-<run-id> <id> "No web sources found for this item"

@@ -230,6 +230,12 @@ test("pre-research loop commands reuse the recovered project root from a nested 
   assert.strictEqual(first.task_id, "pre-1")
   assert.match(runPython(PRE_RESEARCH, ["status", "-w", workspace], nested).stdout, /Total: 1/)
 
+  writeJson(path.join(internal, "pre_findings", "pre-1.json"), {
+    task_id: "pre-1",
+    candidates: [],
+    sources: [],
+    summary: "",
+  })
   runPython(PRE_RESEARCH, ["complete", "pre-1", "-w", workspace], nested)
   let queue = JSON.parse(fs.readFileSync(queuePath, "utf-8"))
   assert.strictEqual(queue.tasks[0].status, "completed")

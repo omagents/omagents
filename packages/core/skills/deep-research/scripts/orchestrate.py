@@ -23,6 +23,7 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -86,8 +87,17 @@ def run_script(script_name: str, extra_args: list[str]) -> int:
     return subprocess.run(cmd, check=False).returncode
 
 
+def _check_result(result: subprocess.CompletedProcess[str], action: str) -> None:
+    """Raise a visible error instead of treating helper stdout as success."""
+    if result.returncode == 0:
+        return
+    detail = (result.stderr or result.stdout or "").strip()
+    suffix = f": {detail}" if detail else ""
+    raise LayoutError(f"{action} failed with exit code {result.returncode}{suffix}")
+
+
 def _run_capture(cmd: list[str], layout: ResearchLayout) -> str:
-    """Run a command from the canonical project root and return stdout."""
+    """Run a checked command from the canonical project root and return stdout."""
     result = subprocess.run(
         cmd,
         capture_output=True,
@@ -95,7 +105,32 @@ def _run_capture(cmd: list[str], layout: ResearchLayout) -> str:
         check=False,
         cwd=layout.project_root,
     )
-    return result.stdout.strip()
+    _check_result(result, "Pre-research helper")
+    return (result.stdout or "").strip()
+
+
+def _atomic_write_json(path: Path, value: dict[str, Any]) -> None:
+    """Atomically replace JSON using a temporary file in the same directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            json.dump(value, temporary, indent=2, ensure_ascii=False)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary_path, path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def state_path(layout: ResearchLayout) -> Path:
@@ -127,9 +162,7 @@ def load_state(layout: ResearchLayout) -> dict[str, Any] | None:
 
 
 def save_state(layout: ResearchLayout, state: dict[str, Any]) -> None:
-    path = state_path(layout)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_json(state_path(layout), state)
 
 
 # ---------------------------------------------------------------------------
@@ -183,11 +216,12 @@ def init_loop_engine(tasks: list[dict[str, Any]], layout: ResearchLayout) -> Non
         }
         for t in tasks
     ]
-    subprocess.run(
+    result = subprocess.run(
         [sys.executable, str(LOOP_ENGINE), "init", layout.loop_skill(), json.dumps(task_list)],
         check=False,
         cwd=layout.project_root,
     )
+    _check_result(result, "Research loop initialization")
 
 
 def add_gap_tasks(new_tasks: list[dict[str, Any]], layout: ResearchLayout) -> None:
@@ -201,11 +235,12 @@ def add_gap_tasks(new_tasks: list[dict[str, Any]], layout: ResearchLayout) -> No
             "focus": task.get("focus", ""),
             "description": task.get("focus", ""),
         })
-        subprocess.run(
+        result = subprocess.run(
             [sys.executable, str(LOOP_ENGINE), "add", layout.loop_skill(), task_json],
             check=False,
             cwd=layout.project_root,
         )
+        _check_result(result, f"Adding research task {task['id']}")
 
 
 # ---------------------------------------------------------------------------
@@ -215,70 +250,106 @@ def add_gap_tasks(new_tasks: list[dict[str, Any]], layout: ResearchLayout) -> No
 def pre_research_next(
     workspace: Path, layout: ResearchLayout
 ) -> dict[str, Any] | None:
-    """Get next pending pre-research task."""
+    """Get the next pending pre-research task, failing on bad helper output."""
     output = _run_capture(
         [sys.executable, str(PRE_RESEARCH_SCRIPT), "next", "-w", str(layout.workspace)],
         layout,
     )
-    if not output or output == "null":
+    if output == "null":
         return None
     try:
-        return json.loads(output)
-    except json.JSONDecodeError:
-        return None
+        task = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise LayoutError(f"Pre-research next returned malformed JSON: {exc}") from exc
+    if (
+        not isinstance(task, dict)
+        or not isinstance(task.get("task_id"), str)
+        or not task["task_id"].strip()
+    ):
+        raise LayoutError("Pre-research next returned an invalid task object")
+    return task
 
 
 def pre_research_init(
     workspace: Path, query: str, layout: ResearchLayout, max_loops: int = 2
 ) -> None:
     """Initialize pre-research loop."""
-    subprocess.run([
+    result = subprocess.run([
         sys.executable, str(PRE_RESEARCH_SCRIPT), "init",
         "-q", query, "-w", str(layout.workspace),
         "--max-loops", str(max_loops),
     ], check=False, cwd=layout.project_root)
+    _check_result(result, "Pre-research initialization")
 
 
 def pre_research_complete(
     workspace: Path, task_id: str, layout: ResearchLayout
 ) -> None:
     """Complete a pre-research task."""
-    subprocess.run([
+    result = subprocess.run([
         sys.executable, str(PRE_RESEARCH_SCRIPT), "complete",
         task_id, "-w", str(layout.workspace),
     ], check=False, cwd=layout.project_root)
+    _check_result(result, f"Pre-research completion for {task_id}")
 
 
 def pre_research_evaluate(
     workspace: Path, layout: ResearchLayout
 ) -> dict[str, Any]:
-    """Evaluate pre-research coverage."""
+    """Evaluate pre-research coverage, rejecting malformed helper responses."""
     output = _run_capture(
         [sys.executable, str(PRE_RESEARCH_SCRIPT), "evaluate", "-w", str(layout.workspace)],
         layout,
     )
     try:
-        return json.loads(output)
-    except json.JSONDecodeError:
-        return {"should_continue": False}
+        evaluation = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise LayoutError(f"Pre-research evaluate returned malformed JSON: {exc}") from exc
+    if not isinstance(evaluation, dict) or not isinstance(
+        evaluation.get("should_continue"), bool
+    ):
+        raise LayoutError("Pre-research evaluate returned an invalid result object")
+    return evaluation
 
 
 def pre_research_finalize(workspace: Path, layout: ResearchLayout) -> None:
     """Finalize pre-research into pre_research.json."""
-    subprocess.run([
+    result = subprocess.run([
         sys.executable, str(PRE_RESEARCH_SCRIPT), "finalize", "-w", str(layout.workspace),
     ], check=False, cwd=layout.project_root)
+    _check_result(result, "Pre-research finalization")
 
 
 # ---------------------------------------------------------------------------
 # Dispatch helpers
 # ---------------------------------------------------------------------------
 
+def _deep_research_invocation(layout: ResearchLayout, *args: str) -> str:
+    """Return an absolute, shell-quoted invocation for the current shell."""
+    invocation = " ".join(
+        command_arg(value)
+        for value in (
+            sys.executable,
+            SCRIPTS_DIR / "deep_research.py",
+            *args,
+        )
+    )
+    return f"& {invocation}" if os.name == "nt" else invocation
+
+
 def _resume_invocation(layout: ResearchLayout) -> str:
     """Return a resume command that does not depend on PATH injection."""
-    return (
-        f"{command_arg(sys.executable)} {command_arg(SCRIPTS_DIR / 'deep_research.py')} "
-        f"run-all --resume --workspace {command_arg(layout.workspace)}"
+    return _deep_research_invocation(
+        layout, "run-all", "--resume", "--workspace", str(layout.workspace)
+    )
+
+
+def _completion_invocation(
+    layout: ResearchLayout, task_id: str, *, pre: bool = False
+) -> str:
+    command = "scan-complete" if pre else "complete"
+    return _deep_research_invocation(
+        layout, command, task_id, "--workspace", str(layout.workspace)
     )
 
 
@@ -361,10 +432,10 @@ def _subagent_dispatch(
     provider = _search_provider()
     task_id = task["task_id"]
     output_path = Path(task["output_path"])
-    validate_invocation = (
-        f"{command_arg(sys.executable)} {command_arg(SCRIPTS_DIR / 'deep_research.py')} "
-        f"validate --task-id {command_arg(task_id)} --workspace {command_arg(layout.workspace)}"
+    validate_invocation = _deep_research_invocation(
+        layout, "validate", "--task-id", task_id, "--workspace", str(layout.workspace)
     )
+    completion_invocation = _completion_invocation(layout, task_id)
     field_ids = task.get("field_ids", [])
     item_id = task.get("item_id", "")
     items = plan.get("items", [])
@@ -423,7 +494,9 @@ def _subagent_dispatch(
         }, indent=2, ensure_ascii=False),
         "Create the parent directory if needed. Use the supplied absolute output path and shell-safe quoted value when writing through a shell.",
         f"Validate the findings with: {validate_invocation}",
-        "Return a concise evidence summary to the parent agent. The parent will resume the orchestrator after all delegated findings are complete.",
+        "If validation succeeds, complete this task's durable queue row before returning.",
+        f"Complete the validated task with: {completion_invocation}",
+        "Do not report success if validation or completion fails. Return a concise evidence summary to the parent agent only after both succeed. The parent will resume the orchestrator after all delegated children finish and complete their own tasks.",
     ])
     return {
         "action": "dispatch_subagent",
@@ -439,9 +512,12 @@ def output_dispatch_instructions(
     tasks: list[dict[str, Any]], workspace: Path, layout: ResearchLayout
 ) -> None:
     """Output structured, host-neutral instructions for native subagent dispatch."""
+    # Reuse the completion command's canonical path validation.
+    from deep_research import _findings_path
+
     tasks_with_paths = []
     for task in tasks:
-        output_path = layout.findings_dir / f"{task['task_id']}.json"
+        output_path = _findings_path(layout, task["task_id"])
         tasks_with_paths.append({
             **task,
             "output_path": str(output_path),
@@ -474,7 +550,7 @@ def output_dispatch_instructions(
             "task": tasks_with_paths[0],
             "instruction": (
                 "Translate dispatch_subagent into the current host's native asynchronous subagent mechanism. "
-                f"After the child completes and its findings are validated, resume with: {_resume_invocation(layout)}"
+                f"After the child finishes, validates its findings, and successfully completes its own queue task, resume with: {_resume_invocation(layout)}"
             ),
         }, indent=2, ensure_ascii=True))
     else:
@@ -485,7 +561,7 @@ def output_dispatch_instructions(
             "dispatches": dispatches,
             "instruction": (
                 "Translate every dispatch_subagent entry into the current host's native asynchronous subagent mechanism and start independent entries concurrently. "
-                f"After all children complete and their findings are validated, resume with: {_resume_invocation(layout)}"
+                f"After all children finish, validate their findings, and successfully complete their own queue tasks, resume with: {_resume_invocation(layout)}"
             ),
         }, indent=2, ensure_ascii=True))
 
@@ -497,8 +573,12 @@ def output_pre_research_instructions(
     provider = _search_provider()
     date_str = _current_date_string()
     year_str = _current_year()
-    task_id = task_data.get("task_id", "pre-1")
-    output_path = layout.pre_findings_dir / f"{task_id}.json"
+    # Reuse scan-complete's canonical path validation before emitting a dispatch.
+    from pre_research import _pre_findings_path
+
+    task_id = task_data.get("task_id")
+    output_path = _pre_findings_path(layout, task_id)
+    completion_invocation = _completion_invocation(layout, task_id, pre=True)
     print(json.dumps({
         "action": "pre_research_search",
         "search_provider": provider,
@@ -522,8 +602,10 @@ def output_pre_research_instructions(
             "Extract key entities (models, frameworks, projects, etc.) with their latest versions, "
             "vendors, and source URLs. "
             f"Write findings to {command_arg(output_path)} using a {shell_name()} shell command. "
-            "The same value is available as output_path and output_path_quoted. "
-            f"After writing findings, run: {_resume_invocation(layout)}"
+            "The same value is available as output_path and output_path_quoted.\n"
+            f"Complete the scan with: {completion_invocation}\n"
+            "The scan-complete command validates the canonical pre-findings object before changing the queue. "
+            f"After scan-complete succeeds, resume with: {_resume_invocation(layout)}"
         ),
         "output_schema": {
             "task_id": task_id,
@@ -540,6 +622,21 @@ def output_pre_research_instructions(
 # ---------------------------------------------------------------------------
 
 def run_all(
+    query: str,
+    workspace: Path,
+    template: str,
+    resume: bool = False,
+    skip_pre_research: bool = False,
+) -> int:
+    """Return a nonzero status for checked helper and layout failures."""
+    try:
+        return _run_all(query, workspace, template, resume, skip_pre_research)
+    except LayoutError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run_all(
     query: str,
     workspace: Path,
     template: str,
@@ -657,11 +754,13 @@ def run_all(
     # Phase 3: Gap Analysis
     if state["phase"] == "gap_analysis":
         print("Phase 3: Running gap analysis...")
-        run_script("gap_analysis.py", [
+        rc = run_script("gap_analysis.py", [
             "--plan", str(layout.plan_path),
             "--findings-dir", str(layout.findings_dir),
             "--output", str(layout.gap_path),
         ])
+        if rc != 0:
+            return rc
 
         gap_path = layout.gap_path
         if layout.legacy and not gap_path.exists():
@@ -686,21 +785,25 @@ def run_all(
     if state["phase"] == "merging":
         print("Phase 4: Merging findings...")
         layout.artifacts_dir.mkdir(parents=True, exist_ok=True)
-        run_script("merge.py", [
+        rc = run_script("merge.py", [
             "--input-dir", str(layout.findings_dir),
             "--output", str(layout.merged_path),
         ])
+        if rc != 0:
+            return rc
         state["phase"] = "reporting"
         save_state(layout, state)
 
     # Phase 5: Report
     if state["phase"] == "reporting":
         print("Phase 5: Generating report...")
-        run_script("synthesize.py", [
+        rc = run_script("synthesize.py", [
             "--plan", str(layout.plan_path),
             "--findings-dir", str(layout.findings_dir),
             "--output", str(layout.report_path),
         ])
+        if rc != 0:
+            return rc
         state["phase"] = "polishing"
         save_state(layout, state)
 
@@ -753,18 +856,22 @@ def run_all(
     if state["phase"] == "auditing":
         print("Phase 6: Running integrity audit...")
         layout.artifacts_dir.mkdir(parents=True, exist_ok=True)
-        run_script("audit.py", [
+        rc = run_script("audit.py", [
             "--plan", str(layout.plan_path),
             "--findings-dir", str(layout.findings_dir),
             "--output", str(layout.audit_path),
         ])
+        if rc != 0:
+            return rc
         state["phase"] = "packaging"
         save_state(layout, state)
 
     # Phase 7: Package
     if state["phase"] == "packaging":
         print("Phase 7: Generating artifact package...")
-        run_script("package.py", ["--workspace", str(layout.workspace)])
+        rc = run_script("package.py", ["--workspace", str(layout.workspace)])
+        if rc != 0:
+            return rc
         state["phase"] = "done"
         save_state(layout, state)
         print(f"\n{'=' * 50}")

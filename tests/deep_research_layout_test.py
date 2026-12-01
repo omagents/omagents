@@ -594,6 +594,7 @@ print(layout.project_root)
             task = {"id": "task-1", "type": "web", "focus": "Coverage"}
 
             with chdir(nested), patch.object(orchestrate.subprocess, "run") as run:
+                run.return_value.returncode = 0
                 orchestrate.init_loop_engine([task], layout)
                 orchestrate.add_gap_tasks([task], layout)
 

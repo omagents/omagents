@@ -92,8 +92,9 @@ Pre-research is mandatory by default.
 1. The orchestrator initializes the run-scoped pre-research queue and emits `pre_research_search` JSON.
 2. Follow the actual instruction's provider route: with auto, use `mcp__websearch__search` and then `mcp__websearch__fetch`; with explicit Exa, use `web_search` and then `web_fetch`; with explicit Keenable, use `mcp__keenable__search_web_pages` and then `mcp__keenable__fetch_page_content`; with explicit You.com, use `mcp__youdotcom__you-search` and then `mcp__youdotcom__you-extract`. Include the supplied current year/date and extract current real candidates, vendors, source URLs, and a landscape summary. In auto, the Proxy—not the model—owns any fallback.
 3. Write the requested schema to the exact `output_path`; use `output_path_quoted` in shell commands.
-4. Resume. Evaluation can add targeted searches until coverage is sufficient or `max_pre_research_loops` is reached.
-5. Finalization writes internal `pre_research.json` and planning begins.
+4. Run the embedded absolute `scan-complete` command. It validates the object and matching task identity before completing the queue row; empty `candidates` and `sources` arrays are valid.
+5. Resume only after `scan-complete` succeeds. Evaluation can add targeted searches until coverage is sufficient or `max_pre_research_loops` is reached.
+6. Finalization writes internal `pre_research.json` and planning begins.
 
 The pre-research schema is:
 
@@ -148,7 +149,7 @@ A batch pause has `action: "dispatch_subagents_batch"` and a `dispatches` array 
 3. Treat `name` as the research/loop correlation hint, not as a native tool argument.
 4. Continue useful work while children run. Do not poll; native completion and the OmAgents Job Board deliver outcomes.
 
-The prompt is self-contained because a child has its own context. It includes the research query, complete item details, every requested field's name/description/requirements, the absolute plan path, current date, task type, item and field IDs, run ID, absolute output path, findings schema, and absolute validation command. The structured `resume_command` uses absolute Python and CLI paths; `legacy_resume_command` is only backward-compatibility metadata. Each child must read current sources, cite URLs/repositories/files and dates, collect every field, mark uncertainty, write its JSON, validate it, and return a concise result.
+The prompt is self-contained because a child has its own context. It includes the research query, complete item details, every requested field's name/description/requirements, the absolute plan path, current date, task type, item and field IDs, run ID, absolute output path, findings schema, and absolute validation and completion commands. The structured `resume_command` uses absolute Python and CLI paths; `legacy_resume_command` is only backward-compatibility metadata. Each child must read current sources, cite URLs/repositories/files and dates, collect every field, mark uncertainty, write its JSON, validate it, complete its own queue task, and return a concise result only after both commands succeed.
 
 Findings use this shape:
 
@@ -176,11 +177,13 @@ Findings use this shape:
 }
 ```
 
-After a child finishes, inspect its actual outcome and output. Do not infer success from inactivity. Only after findings exist and validation succeeds, record the loop result:
+After a child finishes, inspect its actual outcome and output. Do not infer success from inactivity. The embedded completion command revalidates the canonical findings before recording the loop result:
 
 ```bash
-<python> <skill-dir>/../_shared/scripts/loop_engine.py complete deep-research-<run-id> task-1 "Sources found and validated"
+<python> <skill-dir>/scripts/deep_research.py complete task-1 --workspace research/topic
 ```
+
+Do not repeat raw loop-engine completion after the child has completed its own task. The parent resumes only after every child has finished and its queue result is recorded.
 
 On failure:
 

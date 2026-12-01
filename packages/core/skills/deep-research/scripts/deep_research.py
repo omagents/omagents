@@ -32,6 +32,7 @@ from layout import LayoutError, ResearchLayout
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = SKILL_DIR / "scripts"
+LOOP_ENGINE = SKILL_DIR.parent / "_shared" / "scripts" / "loop_engine.py"
 
 
 def resolve_workspace(args: argparse.Namespace) -> Path:
@@ -141,10 +142,40 @@ def run_gaps(args: argparse.Namespace) -> int:
     ])
 
 
+def _findings_path(layout: ResearchLayout, task_id: str) -> Path:
+    """Resolve one direct child of the canonical findings directory."""
+    if (
+        not isinstance(task_id, str)
+        or not task_id.strip()
+        or task_id in {".", ".."}
+        or "/" in task_id
+        or "\\" in task_id
+        or Path(task_id).drive
+        or Path(task_id).is_absolute()
+    ):
+        raise LayoutError(f"Invalid research task ID for findings path: {task_id!r}")
+    directory = layout.findings_dir
+    candidate = directory / f"{task_id}.json"
+    try:
+        resolved_directory = directory.resolve()
+        resolved_candidate = candidate.resolve()
+        if resolved_candidate.parent != resolved_directory:
+            raise LayoutError(
+                f"Research findings path escapes its canonical directory: {candidate}"
+            )
+    except LayoutError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise LayoutError(
+            f"Invalid research findings path for task {task_id!r}: {exc}"
+        ) from exc
+    return candidate
+
+
 def run_validate(args: argparse.Namespace) -> int:
     layout = resolve_layout(args)
     plan_path = layout.plan_path
-    findings_path = layout.findings_dir / f"{args.task_id}.json"
+    findings_path = _findings_path(layout, args.task_id)
 
     if not plan_path.exists():
         print(f"Error: no plan.json found in {layout.workspace}", file=sys.stderr)
@@ -156,7 +187,70 @@ def run_validate(args: argparse.Namespace) -> int:
     return run_script("validate.py", [
         "--plan", str(plan_path),
         "--findings", str(findings_path),
+        "--task-id", args.task_id,
     ])
+
+
+def _relay_output(result: subprocess.CompletedProcess[str]) -> None:
+    if result.stdout:
+        sys.stdout.write(result.stdout)
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+
+
+def run_complete(args: argparse.Namespace) -> int:
+    """Validate canonical evidence, then confirm its durable queue completion."""
+    layout = resolve_layout(args)
+    plan_path = layout.plan_path
+    findings_path = _findings_path(layout, args.task_id)
+    if not plan_path.exists():
+        print(f"Error: no plan.json found in {layout.workspace}", file=sys.stderr)
+        return 1
+    if not findings_path.exists():
+        print(f"Error: findings not found: {findings_path}", file=sys.stderr)
+        return 1
+
+    validation = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "validate.py"),
+            "--plan",
+            str(plan_path),
+            "--findings",
+            str(findings_path),
+            "--task-id",
+            args.task_id,
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        cwd=layout.project_root,
+    )
+    if validation.returncode != 0:
+        _relay_output(validation)
+        return validation.returncode
+
+    completion = subprocess.run(
+        [
+            sys.executable,
+            str(LOOP_ENGINE),
+            "complete",
+            layout.loop_skill(),
+            args.task_id,
+            "Validated findings completed",
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        cwd=layout.project_root,
+    )
+    if completion.returncode != 0:
+        _relay_output(completion)
+        return completion.returncode
+
+    _relay_output(validation)
+    _relay_output(completion)
+    return 0
 
 
 def run_report(args: argparse.Namespace) -> int:
@@ -407,6 +501,14 @@ def main() -> int:
     gaps_parser = subparsers.add_parser("gaps", help="Detect coverage gaps and propose new tasks")
     gaps_parser.add_argument("--workspace", "-w", help="Working directory")
     gaps_parser.set_defaults(func=run_gaps)
+
+    # complete
+    complete_parser = subparsers.add_parser(
+        "complete", help="Validate findings and complete a durable research task"
+    )
+    complete_parser.add_argument("task_id", help="Task ID to complete")
+    complete_parser.add_argument("--workspace", "-w", help="Working directory")
+    complete_parser.set_defaults(func=run_complete)
 
     # validate
     validate_parser = subparsers.add_parser("validate", help="Validate a findings file against the plan")

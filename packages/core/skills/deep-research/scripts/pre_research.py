@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -58,7 +59,7 @@ def _search_context() -> str:
 
 
 def _run_loop(cmd: list[str], layout: ResearchLayout) -> str:
-    """Run loop_engine.py from the canonical project root and return stdout."""
+    """Run a checked loop command from the canonical project root."""
     result = subprocess.run(
         cmd,
         capture_output=True,
@@ -66,7 +67,98 @@ def _run_loop(cmd: list[str], layout: ResearchLayout) -> str:
         check=False,
         cwd=layout.project_root,
     )
-    return result.stdout.strip()
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        suffix = f": {detail}" if detail else ""
+        raise LayoutError(
+            f"Pre-research loop command failed with exit code "
+            f"{result.returncode}{suffix}"
+        )
+    return (result.stdout or "").strip()
+
+
+def _atomic_write_json(path: Path, value: dict[str, Any]) -> None:
+    """Atomically replace JSON using a temporary file in the same directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            json.dump(value, temporary, indent=2, ensure_ascii=False)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary_path, path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+def save_state(layout: ResearchLayout, state: dict[str, Any]) -> None:
+    _atomic_write_json(layout.pre_research_state_path, state)
+
+
+def _pre_findings_path(layout: ResearchLayout, task_id: str) -> Path:
+    """Resolve one direct child of the canonical pre-findings directory."""
+    if (
+        not isinstance(task_id, str)
+        or not task_id.strip()
+        or task_id in {".", ".."}
+        or "/" in task_id
+        or "\\" in task_id
+        or Path(task_id).drive
+        or Path(task_id).is_absolute()
+    ):
+        raise LayoutError(f"Invalid pre-research task ID for findings path: {task_id!r}")
+    directory = layout.pre_findings_dir
+    candidate = directory / f"{task_id}.json"
+    try:
+        resolved_directory = directory.resolve()
+        resolved_candidate = candidate.resolve()
+        if resolved_candidate.parent != resolved_directory:
+            raise LayoutError(
+                f"Pre-research findings path escapes its canonical directory: {candidate}"
+            )
+    except (OSError, ValueError) as exc:
+        raise LayoutError(
+            f"Invalid pre-research findings path for task {task_id!r}: {exc}"
+        ) from exc
+    return candidate
+
+
+def _load_validated_pre_findings(layout: ResearchLayout, task_id: str) -> dict[str, Any]:
+    """Require a schema-valid, explicitly matching pre-findings object."""
+    path = _pre_findings_path(layout, task_id)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise LayoutError(f"Pre-research findings not found: {path}") from exc
+    except (OSError, json.JSONDecodeError) as exc:
+        raise LayoutError(f"Pre-research findings are unreadable: {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise LayoutError(f"Pre-research findings must be a JSON object: {path}")
+    if not isinstance(data.get("task_id"), str) or data["task_id"] != task_id:
+        raise LayoutError(
+            f"Pre-research findings task_id must equal {task_id!r}: {path}"
+        )
+    if not isinstance(data.get("candidates"), list) or any(
+        not isinstance(candidate, dict) for candidate in data["candidates"]
+    ):
+        raise LayoutError("Pre-research candidates must be an array of objects")
+    if not isinstance(data.get("sources"), list) or any(
+        not isinstance(source, str) for source in data["sources"]
+    ):
+        raise LayoutError("Pre-research sources must be an array of strings")
+    if not isinstance(data.get("summary"), str):
+        raise LayoutError("Pre-research summary must be a string")
+    return data
 
 
 def _load_pre_research_state(layout: ResearchLayout) -> dict[str, Any] | None:
@@ -161,11 +253,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "workspace": str(layout.workspace),
         "started_at": datetime.now(timezone.utc).isoformat(),
     }
-    state_path = layout.pre_research_state_path
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    state_path.write_text(
-        json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    save_state(layout, state)
 
     print(json.dumps({
         "action": "pre_research_initialized",
@@ -189,11 +277,20 @@ def cmd_next(args: argparse.Namespace) -> int:
         "next",
         layout.loop_skill(pre=True),
     ], layout)
-    if not output or output == "null":
+    if output == "null":
         print("null")
         return 0
 
-    task = json.loads(output)
+    try:
+        task = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise LayoutError(f"Pre-research loop returned malformed task JSON: {exc}") from exc
+    if (
+        not isinstance(task, dict)
+        or not isinstance(task.get("task_id"), str)
+        or not task["task_id"].strip()
+    ):
+        raise LayoutError("Pre-research loop returned an invalid task object")
     # Clean up loop_engine internal fields
     task.pop("id", None)
     task.pop("status", None)
@@ -208,6 +305,7 @@ def cmd_complete(args: argparse.Namespace) -> int:
     result = args.result if args.result else "Pre-research search completed"
     layout = ResearchLayout.resolve(args.workspace)
     _load_pre_research_state(layout)
+    _load_validated_pre_findings(layout, args.task_id)
     _run_loop([
         sys.executable,
         str(LOOP_ENGINE),
@@ -229,7 +327,6 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         print(json.dumps({"should_continue": False, "reason": "No pre-research state found"}))
         return 0
 
-    state_path = layout.pre_research_state_path
     max_loops = state.get("max_pre_loops", DEFAULT_MAX_PRE_LOOPS)
 
     loop_status = _run_loop([
@@ -291,7 +388,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             json.dumps(new_task, ensure_ascii=False),
         ], layout)
         state["loops_completed"] = next_loop
-        state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+        save_state(layout, state)
         reasons.append(f"Added targeted search task pre-{next_loop + 1}")
 
     print(json.dumps({
