@@ -170,11 +170,23 @@ def save_state(layout: ResearchLayout, state: dict[str, Any]) -> None:
 # Loop engine helpers
 # ---------------------------------------------------------------------------
 
-def get_pending_tasks(batch_size: int, layout: ResearchLayout) -> list[dict[str, Any]]:
-    """Read a distinct pending batch from the durable loop queue.
+def _research_batch_size(plan: dict[str, Any]) -> int:
+    """Require a usable dispatch batch size before queue decisions."""
+    batch_size = plan.get("config", {}).get("batch_size", 3)
+    if type(batch_size) is not int or batch_size < 1:
+        raise LayoutError(
+            "Research plan config batch_size must be a positive non-Boolean integer"
+        )
+    return batch_size
+
+
+def get_pending_tasks(layout: ResearchLayout) -> list[dict[str, Any]]:
+    """Read the complete pending set from the durable loop queue.
 
     `loop_engine.py next` is a read-only single-task view, so invoking it
     repeatedly without completing a task would return the same row repeatedly.
+    Batch selection is deliberately separate: an empty batch must never be
+    interpreted as proof that this complete pending set has drained.
     """
     queue_path = layout.loop_state_path()
     try:
@@ -201,7 +213,7 @@ def get_pending_tasks(batch_size: int, layout: ResearchLayout) -> list[dict[str,
             raise LayoutError(
                 f"Research loop queue is invalid: {queue_path}: task row {index} requires a non-empty string status"
             )
-    return [task for task in tasks if task["status"] == "pending"][:batch_size]
+    return [task for task in tasks if task["status"] == "pending"]
 
 
 def init_loop_engine(tasks: list[dict[str, Any]], layout: ResearchLayout) -> None:
@@ -1354,11 +1366,11 @@ def _run_all(
     # Phase 2: Dispatch / Research (batch-aware)
     if state["phase"] == "dispatch":
         plan = json.loads(layout.plan_path.read_text(encoding="utf-8"))
-        batch_size = plan.get("config", {}).get("batch_size", 3)
+        batch_size = _research_batch_size(plan)
 
-        pending = get_pending_tasks(batch_size, layout)
+        pending = get_pending_tasks(layout)
         if pending:
-            output_dispatch_instructions(pending, workspace, layout)
+            output_dispatch_instructions(pending[:batch_size], workspace, layout)
             return 0  # Pause - agent needs to dispatch subagents
 
         state["phase"] = "gap_analysis"
@@ -1371,9 +1383,9 @@ def _run_all(
         plan = _research_plan(layout) if layout.plan_path.exists() else None
         scheduled = _scheduled_gap_round(plan) if plan is not None else None
         if scheduled is not None:
+            _research_batch_size(plan)
             scheduled = _reconcile_scheduled_gap_round(plan, layout)
-            batch_size = plan.get("config", {}).get("batch_size", 3)
-            pending = get_pending_tasks(batch_size, layout)
+            pending = get_pending_tasks(layout)
             if pending:
                 state["phase"] = "dispatch"
                 state["loop"] = scheduled["round"]

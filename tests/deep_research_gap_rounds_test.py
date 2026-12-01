@@ -758,6 +758,197 @@ class ScheduledRoundTest(unittest.TestCase):
             self.assertEqual(selected, gap)
 
 
+class ScheduledRoundBatchSizeTest(unittest.TestCase):
+    """Exercise batch boundaries through the real CLI and durable queue engine."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.project = Path(self.temporary.name).resolve()
+
+    def run_cli(self, fixture: RoundFixture) -> subprocess.CompletedProcess:
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["OMAGENTS_SEARCH_PROVIDER"] = "auto"
+        return subprocess.run(
+            [
+                sys.executable,
+                str(DEEP_RESEARCH),
+                "run-all",
+                "--resume",
+                "--workspace",
+                str(fixture.workspace),
+            ],
+            cwd=fixture.project,
+            capture_output=True,
+            encoding="utf-8",
+            env=env,
+            check=False,
+        )
+
+    def scheduled_fixture(self, batch_size, completed: int = 0) -> RoundFixture:
+        fixture = RoundFixture(self.project, max_loops=1)
+        tasks = [
+            canonical_gap("task-r1-2", "field-2"),
+            canonical_gap("task-r1-3", "field-3"),
+        ]
+        fixture.record_round(tasks)
+        for task in tasks[:completed]:
+            run_loop(
+                fixture.project,
+                "complete",
+                fixture.layout.loop_skill(),
+                task["id"],
+                "done",
+            )
+        fixture.plan = fixture.read_plan()
+        fixture.plan["config"]["batch_size"] = batch_size
+        fixture.write_plan()
+        fixture.save_checkpoint(loop=91)
+        fixture.layout.gap_path.parent.mkdir(parents=True, exist_ok=True)
+        fixture.layout.gap_path.write_bytes(
+            b'{"sentinel":"scheduled recovery must not regenerate analysis"}\n'
+        )
+        return fixture
+
+    def assert_pending_schedule(self, fixture: RoundFixture, expected: list[dict]):
+        plan = fixture.read_plan()
+        self.assertEqual(plan["metadata"]["research_loops_completed"], 0)
+        scheduled = plan["metadata"]["scheduled_gap_round"]
+        self.assertEqual(scheduled["round"], 1)
+        self.assertEqual(scheduled["tasks"], fixture.plan["metadata"]["scheduled_gap_round"]["tasks"])
+        queue = fixture.read_queue()
+        pending = [
+            row["task_id"]
+            for row in queue["tasks"]
+            if row["status"] == "pending"
+        ]
+        self.assertEqual(pending, [task["id"] for task in expected])
+        return scheduled
+
+    def test_invalid_batch_sizes_fail_closed_and_positive_correction_recovers(self):
+        cases = (
+            ("zero", 0, 0),
+            ("negative-empty-initial-slice", -2, 0),
+            ("negative-one-with-final-pending-row", -1, 1),
+            ("boolean-true", True, 0),
+            ("boolean-false", False, 0),
+        )
+        for name, batch_size, completed in cases:
+            with self.subTest(case=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    self.project = Path(tmp).resolve()
+                    fixture = self.scheduled_fixture(batch_size, completed)
+                    tasks = fixture.plan["metadata"]["scheduled_gap_round"]["tasks"]
+                    expected_pending = tasks[completed:]
+                    self.assert_pending_schedule(fixture, expected_pending)
+                    plan_bytes = fixture.layout.plan_path.read_bytes()
+                    queue_bytes = fixture.queue_path.read_bytes()
+                    gap_bytes = fixture.layout.gap_path.read_bytes()
+
+                    invalid = self.run_cli(fixture)
+                    detail = (
+                        f"stdout:\n{invalid.stdout}\nstderr:\n{invalid.stderr}"
+                    )
+                    self.assertNotEqual(
+                        invalid.returncode,
+                        0,
+                        f"Invalid batch_size {batch_size!r} must fail closed\n{detail}",
+                    )
+                    self.assertIn("batch_size", invalid.stderr)
+                    self.assertIn("positive", invalid.stderr.lower())
+                    combined = invalid.stdout + invalid.stderr
+                    for unexpected in (
+                        "dispatch_subagent",
+                        "dispatch_subagents_batch",
+                        "polish_report",
+                        "Research complete",
+                        "Phase 3: Running gap analysis",
+                        "Phase 4:",
+                        "Phase 5:",
+                    ):
+                        self.assertNotIn(unexpected, combined)
+                    self.assertEqual(fixture.layout.plan_path.read_bytes(), plan_bytes)
+                    self.assertEqual(fixture.queue_path.read_bytes(), queue_bytes)
+                    self.assertEqual(fixture.layout.gap_path.read_bytes(), gap_bytes)
+                    self.assert_pending_schedule(fixture, expected_pending)
+                    checkpoint = json.loads(
+                        fixture.layout.orchestration_state_path.read_text(encoding="utf-8")
+                    )
+                    self.assertEqual(checkpoint["phase"], "gap_analysis")
+                    self.assertEqual(checkpoint["loop"], 91)
+                    for artifact in (
+                        fixture.layout.merged_path,
+                        fixture.layout.report_path,
+                        fixture.layout.raw_report_path,
+                        fixture.layout.audit_path,
+                        fixture.layout.package_path,
+                    ):
+                        self.assertFalse(artifact.exists(), artifact)
+
+                    # Correcting only the configuration must recover the same run,
+                    # definitions, queue rows, and pre-existing analysis sentinel.
+                    fixture.plan = fixture.read_plan()
+                    fixture.plan["config"]["batch_size"] = 10
+                    fixture.write_plan()
+                    corrected_plan_bytes = fixture.layout.plan_path.read_bytes()
+                    recovered = self.run_cli(fixture)
+                    self.assertEqual(
+                        recovered.returncode,
+                        0,
+                        f"stdout:\n{recovered.stdout}\nstderr:\n{recovered.stderr}",
+                    )
+                    self.assertNotIn("Phase 3: Running gap analysis", recovered.stdout)
+                    self.assertNotIn("polish_report", recovered.stdout)
+                    self.assertNotIn("Research complete", recovered.stdout + recovered.stderr)
+                    envelope = dispatch_from(recovered.stdout)
+                    self.assertEqual(
+                        [task["task_id"] for task in envelope_tasks(envelope)],
+                        [task["id"] for task in expected_pending],
+                    )
+                    self.assertEqual(
+                        [dispatch["name"] for dispatch in envelope_dispatches(envelope)],
+                        [task["id"] for task in expected_pending],
+                    )
+                    self.assertEqual(fixture.layout.plan_path.read_bytes(), corrected_plan_bytes)
+                    self.assertEqual(fixture.queue_path.read_bytes(), queue_bytes)
+                    self.assertEqual(fixture.layout.gap_path.read_bytes(), gap_bytes)
+                    self.assert_pending_schedule(fixture, expected_pending)
+                    checkpoint = json.loads(
+                        fixture.layout.orchestration_state_path.read_text(encoding="utf-8")
+                    )
+                    self.assertEqual(checkpoint["phase"], "dispatch")
+                    self.assertEqual(checkpoint["loop"], 1)
+
+    def test_positive_batch_size_limits_dispatch_without_retiring_schedule(self):
+        fixture = self.scheduled_fixture(1)
+        tasks = fixture.plan["metadata"]["scheduled_gap_round"]["tasks"]
+
+        first = self.run_cli(fixture)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(
+            [task["task_id"] for task in envelope_tasks(dispatch_from(first.stdout))],
+            [tasks[0]["id"]],
+        )
+        self.assert_pending_schedule(fixture, tasks)
+
+        run_loop(
+            fixture.project,
+            "complete",
+            fixture.layout.loop_skill(),
+            tasks[0]["id"],
+            "done",
+        )
+        second = self.run_cli(fixture)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(
+            [task["task_id"] for task in envelope_tasks(dispatch_from(second.stdout))],
+            [tasks[1]["id"]],
+        )
+        self.assert_pending_schedule(fixture, tasks[1:])
+        self.assertNotIn("Phase 3: Running gap analysis", first.stdout + second.stdout)
+
+
 class GapRoundIntegrationTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
