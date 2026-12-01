@@ -1625,6 +1625,129 @@ raise SystemExit(0)
             self.assertNotIn("Research complete", combined_output)
             self.assertNotIn('"action": "dispatch_subagent"', combined_output)
 
+    def test_legacy_missing_gap_output_after_successful_refresh_fails_closed(self):
+        for should_continue in (False, True):
+            with self.subTest(should_continue=should_continue):
+                with tempfile.TemporaryDirectory() as tmp:
+                    project = Path(tmp).resolve()
+                    workspace = project / "topic"
+                    workspace.mkdir()
+                    # A workspace plan marker makes this a genuine legacy layout.
+                    (workspace / "plan.json").write_text(
+                        json.dumps(
+                            {
+                                "version": 2,
+                                "query": "Legacy missing gap output",
+                                "items": [{"id": "item-1", "name": "Item"}],
+                                "fields": [{"id": "field-1", "name": "Field"}],
+                                "tasks": [],
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    layout = ResearchLayout.resolve(workspace, project)
+                    self.assertTrue(layout.legacy)
+                    orchestrate.save_state(
+                        layout,
+                        {
+                            "phase": "gap_analysis",
+                            "loop": 0,
+                            "query": "Legacy missing gap output",
+                            "template": "survey",
+                            "workspace": str(workspace),
+                            "run_id": layout.run_id,
+                        },
+                    )
+                    stale_report = {
+                        "should_continue": should_continue,
+                        "new_tasks": [
+                            {
+                                "id": "task-r1-2",
+                                "type": "web",
+                                "item_id": "item-1",
+                                "field_ids": ["field-1"],
+                                "focus": "Stale gap task",
+                            }
+                        ]
+                        if should_continue
+                        else [],
+                    }
+                    # This old checkpoint is not output from the current refresh.
+                    (workspace / "gap_report.json").write_text(
+                        json.dumps(stale_report), encoding="utf-8"
+                    )
+                    queue_path = layout.loop_state_path()
+                    queue_path.parent.mkdir(parents=True, exist_ok=True)
+                    original_queue = json.dumps(
+                        {
+                            "skill": layout.loop_skill(),
+                            "tasks": [
+                                {
+                                    "id": 1,
+                                    "task_id": "task-existing",
+                                    "type": "web",
+                                    "item_id": "item-1",
+                                    "field_ids": ["field-1"],
+                                    "focus": "Existing work",
+                                    "description": "Existing work",
+                                    "status": "pending",
+                                    "attempts": 0,
+                                }
+                            ],
+                        },
+                        indent=2,
+                    ).encode("utf-8")
+                    queue_path.write_bytes(original_queue)
+
+                    stdout = io.StringIO()
+                    stderr = io.StringIO()
+                    return_codes = []
+                    with chdir(project), patch.object(
+                        orchestrate, "run_script", return_value=0
+                    ) as run_script, patch.object(
+                        orchestrate, "add_gap_tasks"
+                    ) as add:
+                        with redirect_stdout(stdout), redirect_stderr(stderr):
+                            for _ in range(2):
+                                return_codes.append(
+                                    orchestrate.run_all(
+                                        "",
+                                        workspace,
+                                        "survey",
+                                        resume=True,
+                                        skip_pre_research=True,
+                                    )
+                                )
+
+                    checkpoint = json.loads(
+                        layout.orchestration_state_path.read_text(encoding="utf-8")
+                    )
+                    details = (
+                        f"return_codes={return_codes}, phase={checkpoint['phase']}, "
+                        f"queue_handoffs={add.call_count}\n"
+                        f"stdout:\n{stdout.getvalue()}\nstderr:\n{stderr.getvalue()}"
+                    )
+                    self.assertTrue(
+                        all(rc != 0 for rc in return_codes),
+                        f"Stale legacy output was accepted: {details}",
+                    )
+                    add.assert_not_called()
+                    self.assertEqual(checkpoint["phase"], "gap_analysis")
+                    self.assertFalse(layout.gap_path.exists())
+                    self.assertEqual(queue_path.read_bytes(), original_queue)
+                    first_gap_call = run_script.call_args_list[0]
+                    self.assertEqual(first_gap_call.args[0], "gap_analysis.py")
+                    output_args = first_gap_call.args[1]
+                    self.assertEqual(
+                        output_args[output_args.index("--output") + 1],
+                        str(layout.gap_path),
+                    )
+                    combined_output = stdout.getvalue() + stderr.getvalue()
+                    self.assertIn("gap analysis output", stderr.getvalue().lower())
+                    self.assertIn("missing", stderr.getvalue().lower())
+                    self.assertNotIn("Research complete", combined_output)
+                    self.assertNotIn('"action": "dispatch_subagent"', combined_output)
+
     def test_pre_initialization_transient_failure_retries_once_on_resume(self):
         original_init = orchestrate.pre_research_init
         calls = []

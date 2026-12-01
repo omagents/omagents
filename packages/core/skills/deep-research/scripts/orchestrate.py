@@ -590,11 +590,8 @@ def _research_plan(layout: ResearchLayout) -> dict[str, Any]:
     return plan
 
 
-def _load_gap_report(layout: ResearchLayout) -> dict[str, Any]:
-    """Require the selected canonical/legacy report to be readable JSON."""
-    gap_path = layout.gap_path
-    if layout.legacy and not gap_path.exists():
-        gap_path = layout.storage_dir / "gap_report.json"
+def _read_gap_report(gap_path: Path) -> dict[str, Any]:
+    """Require one selected gap report to be a readable JSON object."""
     if not gap_path.exists() or not gap_path.is_file():
         raise LayoutError(
             "Gap analysis output is missing or not a readable regular file: "
@@ -611,6 +608,19 @@ def _load_gap_report(layout: ResearchLayout) -> dict[str, Any]:
             f"Gap analysis output is malformed: {gap_path}: expected an object"
         )
     return gap_report
+
+
+def _load_gap_report(layout: ResearchLayout) -> dict[str, Any]:
+    """Validate only the exact output instructed for the current refresh."""
+    return _read_gap_report(layout.gap_path)
+
+
+def _load_legacy_gap_checkpoint(layout: ResearchLayout) -> dict[str, Any]:
+    """Recover an old pending dispatch from its canonical or root checkpoint."""
+    gap_path = layout.gap_path
+    if layout.legacy and not gap_path.exists():
+        gap_path = layout.storage_dir / "gap_report.json"
+    return _read_gap_report(gap_path)
 
 
 def _reconcile_pending_gap_identities(
@@ -649,7 +659,7 @@ def _reconcile_pending_gap_identities(
         # gap checkpoint. Adopt those recorded fields instead of inventing a
         # partial identity from queue/runtime aliases.
         if gap_report is None:
-            gap_report = _load_gap_report(layout)
+            gap_report = _load_legacy_gap_checkpoint(layout)
         checkpoint_tasks = gap_report.get("new_tasks", [])
         if not isinstance(checkpoint_tasks, list) or any(
             not isinstance(task, dict) for task in checkpoint_tasks
