@@ -224,8 +224,51 @@ def init_loop_engine(tasks: list[dict[str, Any]], layout: ResearchLayout) -> Non
     _check_result(result, "Research loop initialization")
 
 
+def _gap_plan_definition(task: dict[str, Any]) -> str:
+    """Compare stable plan definitions, excluding queue/runtime aliases."""
+    definition = {
+        key: value
+        for key, value in task.items()
+        if key not in {"status", "task_id"}
+    }
+    return json.dumps(definition, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 def add_gap_tasks(new_tasks: list[dict[str, Any]], layout: ResearchLayout) -> None:
-    """Add gap-fill tasks to the loop engine."""
+    """Persist gap identities in the plan before reconciling their queue rows."""
+    if not new_tasks:
+        return
+
+    plan = _research_plan(layout)
+    existing_tasks = plan.get("tasks", [])
+    if not isinstance(existing_tasks, list) or any(
+        not isinstance(task, dict) for task in existing_tasks
+    ):
+        raise LayoutError("Research plan tasks must be an array of objects")
+
+    planned_tasks = list(existing_tasks)
+    for task in new_tasks:
+        if not isinstance(task, dict):
+            raise LayoutError("Gap task definitions must be objects")
+        task_id = task.get("id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise LayoutError("Gap task definitions require a non-empty string id")
+        candidate = {key: value for key, value in task.items() if key != "task_id"}
+        matches = [task for task in planned_tasks if task.get("id") == task_id]
+        if len(matches) > 1:
+            raise LayoutError(f"Gap task {task_id!r} is ambiguous in the research plan")
+        if matches:
+            if _gap_plan_definition(matches[0]) != _gap_plan_definition(candidate):
+                raise LayoutError(
+                    f"Gap task {task_id!r} conflicts with an existing plan task "
+                    "with a different definition"
+                )
+            continue
+        planned_tasks.append(candidate)
+
+    if len(planned_tasks) != len(existing_tasks):
+        _atomic_write_json(layout.plan_path, {**plan, "tasks": planned_tasks})
+
     for task in new_tasks:
         task_json = json.dumps({
             "task_id": task["id"],
@@ -676,9 +719,6 @@ def _run_all(
         }
         save_state(layout, state)
 
-        pre_research_init(workspace, query, layout)
-        print("Phase 0: Pre-research (landscape scan) initialized.")
-
     if state is None and skip_pre_research:
         state = {
             "phase": "planning",
@@ -696,6 +736,11 @@ def _run_all(
 
     # Phase 0: Pre-research
     if state["phase"] == "pre_research":
+        from pre_research import initialization_required
+
+        if initialization_required(layout, state.get("query", query) or query):
+            pre_research_init(workspace, state.get("query", query) or query, layout)
+            print("Phase 0: Pre-research (landscape scan) initialized.")
         pre_task = pre_research_next(workspace, layout)
         if pre_task:
             output_pre_research_instructions(pre_task, workspace, layout)
@@ -768,15 +813,21 @@ def _run_all(
         if gap_path.exists():
             try:
                 gap_report = json.loads(gap_path.read_text(encoding="utf-8"))
-                if gap_report.get("should_continue"):
-                    add_gap_tasks(gap_report.get("new_tasks", []), layout)
-                    state["phase"] = "dispatch"
-                    state["loop"] += 1
-                    save_state(layout, state)
-                    plan_template = state.get("template", template)
-                    return run_all(query, workspace, plan_template, resume=True, skip_pre_research=True)
-            except json.JSONDecodeError:
-                pass
+            except (OSError, json.JSONDecodeError) as exc:
+                raise LayoutError(
+                    f"Gap analysis output is malformed or unreadable: {gap_path}: {exc}"
+                ) from exc
+            if not isinstance(gap_report, dict):
+                raise LayoutError(
+                    f"Gap analysis output is malformed: {gap_path}: expected an object"
+                )
+            if gap_report.get("should_continue"):
+                add_gap_tasks(gap_report.get("new_tasks", []), layout)
+                state["phase"] = "dispatch"
+                state["loop"] += 1
+                save_state(layout, state)
+                plan_template = state.get("template", template)
+                return run_all(query, workspace, plan_template, resume=True, skip_pre_research=True)
 
         state["phase"] = "merging"
         save_state(layout, state)

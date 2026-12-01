@@ -182,12 +182,47 @@ def _load_pre_research_state(layout: ResearchLayout) -> dict[str, Any] | None:
         not isinstance(state["phase"], str) or not state["phase"].strip()
     ):
         raise LayoutError(f"Pre-research checkpoint has an invalid phase: {state_path}")
+    for marker in ("initialized", "finalized"):
+        if marker in state and type(state[marker]) is not bool:
+            raise LayoutError(
+                f"Pre-research checkpoint {marker} marker must be a boolean: {state_path}"
+            )
     if not checkpoint_workspace_matches(state, layout.workspace, layout.project_root):
         raise LayoutError(
             f"Pre-research checkpoint workspace does not match "
             f"{layout.workspace}: {state_path}"
         )
     return state
+
+
+def initialization_required(layout: ResearchLayout, query: str) -> bool:
+    """Retry absent initialization, or adopt a validated legacy queue safely."""
+    state = _load_pre_research_state(layout)
+    if state and (state.get("initialized") or state.get("finalized")):
+        return False
+
+    queue_path = layout.loop_state_path(pre=True)
+    if not os.path.lexists(queue_path):
+        return True
+
+    # A valid pre-marker queue is legacy work, not permission to reset it.
+    # The checked status read rejects missing, corrupt, and malformed queues.
+    _run_loop([
+        sys.executable,
+        str(LOOP_ENGINE),
+        "status",
+        layout.loop_skill(pre=True),
+    ], layout)
+    recovered = dict(state) if state is not None else {}
+    recovered.setdefault("phase", "pre_research")
+    recovered.setdefault("query", query)
+    recovered.setdefault("max_pre_loops", DEFAULT_MAX_PRE_LOOPS)
+    recovered.setdefault("workspace", str(layout.workspace))
+    recovered.setdefault("started_at", datetime.now(timezone.utc).isoformat())
+    recovered["initialized"] = True
+    recovered.setdefault("finalized", False)
+    save_state(layout, recovered)
+    return False
 
 
 def _workspace_pre_findings_dir(workspace: Path) -> Path:
@@ -252,6 +287,8 @@ def cmd_init(args: argparse.Namespace) -> int:
         "max_pre_loops": max_loops,
         "workspace": str(layout.workspace),
         "started_at": datetime.now(timezone.utc).isoformat(),
+        "initialized": True,
+        "finalized": False,
     }
     save_state(layout, state)
 
@@ -271,6 +308,10 @@ def cmd_next(args: argparse.Namespace) -> int:
     The orchestrator wraps it with instructions.
     """
     layout = ResearchLayout.resolve(args.workspace)
+    state = _load_pre_research_state(layout)
+    if state and state.get("finalized"):
+        print("null")
+        return 0
     output = _run_loop([
         sys.executable,
         str(LOOP_ENGINE),
@@ -325,6 +366,13 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     state = _load_pre_research_state(layout)
     if state is None:
         print(json.dumps({"should_continue": False, "reason": "No pre-research state found"}))
+        return 0
+    if state.get("finalized"):
+        print(json.dumps({
+            "should_continue": False,
+            "finalized": True,
+            "reason": "Pre-research is already finalized",
+        }))
         return 0
 
     max_loops = state.get("max_pre_loops", DEFAULT_MAX_PRE_LOOPS)
@@ -403,43 +451,62 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
 
 def cmd_finalize(args: argparse.Namespace) -> int:
-    """Merge all pre-research findings into pre_research.json."""
+    """Write output, durable finalization state, then retryably reset the queue."""
     workspace = Path(args.workspace)
     layout = ResearchLayout.resolve(workspace)
     state = _load_pre_research_state(layout) or {}
-    findings = _load_pre_findings(workspace)
-
-    all_candidates: list[dict[str, Any]] = []
-    all_sources: list[str] = []
-    summaries: list[str] = []
-
-    seen_names: set[str] = set()
-    for f in findings:
-        for c in f.get("candidates", []):
-            name = c.get("name", "").strip()
-            if name and name.lower() not in seen_names:
-                seen_names.add(name.lower())
-                all_candidates.append(c)
-        for s in f.get("sources", []):
-            if s not in all_sources:
-                all_sources.append(s)
-        summary = f.get("summary", "")
-        if summary:
-            summaries.append(summary)
-
-    pre_research = {
-        "query": state.get("query", ""),
-        "scanned_at": datetime.now(timezone.utc).isoformat(),
-        "summary": " ".join(summaries) if summaries else "",
-        "candidates": all_candidates,
-        "sources": all_sources,
-        "loops_completed": state.get("loops_completed", 0),
-        "finding_count": len(findings),
-    }
-
+    already_finalized = state.get("finalized", False)
     output_path = layout.pre_research_path
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(pre_research, indent=2, ensure_ascii=False), encoding="utf-8")
+    pre_research: dict[str, Any] | None = None
+
+    if already_finalized:
+        try:
+            existing = json.loads(output_path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                pre_research = existing
+        except (OSError, json.JSONDecodeError):
+            # The explicit marker, not output-file existence, owns the phase.
+            # Rebuild a missing or damaged payload before retrying the reset.
+            pre_research = None
+
+    if pre_research is None:
+        findings = _load_pre_findings(workspace)
+        all_candidates: list[dict[str, Any]] = []
+        all_sources: list[str] = []
+        summaries: list[str] = []
+
+        seen_names: set[str] = set()
+        for f in findings:
+            for c in f.get("candidates", []):
+                name = c.get("name", "").strip()
+                if name and name.lower() not in seen_names:
+                    seen_names.add(name.lower())
+                    all_candidates.append(c)
+            for s in f.get("sources", []):
+                if s not in all_sources:
+                    all_sources.append(s)
+            summary = f.get("summary", "")
+            if summary:
+                summaries.append(summary)
+
+        pre_research = {
+            "query": state.get("query", ""),
+            "scanned_at": datetime.now(timezone.utc).isoformat(),
+            "summary": " ".join(summaries) if summaries else "",
+            "candidates": all_candidates,
+            "sources": all_sources,
+            "loops_completed": state.get("loops_completed", 0),
+            "finding_count": len(findings),
+        }
+        _atomic_write_json(output_path, pre_research)
+
+    if not already_finalized:
+        # This atomic marker is the durable handoff boundary. The queue remains
+        # available until both the output and marker have been committed.
+        state["initialized"] = True
+        state["finalized"] = True
+        state["finalized_at"] = datetime.now(timezone.utc).isoformat()
+        save_state(layout, state)
 
     _run_loop([
         sys.executable,
@@ -448,12 +515,14 @@ def cmd_finalize(args: argparse.Namespace) -> int:
         layout.loop_skill(pre=True),
     ], layout)
 
+    candidates = pre_research.get("candidates", [])
+    sources = pre_research.get("sources", [])
     print(json.dumps({
         "action": "pre_research_finalized",
         "output": str(output_path),
-        "candidate_count": len(all_candidates),
-        "source_count": len(all_sources),
-        "candidates": [c.get("name", "") for c in all_candidates],
+        "candidate_count": len(candidates),
+        "source_count": len(sources),
+        "candidates": [c.get("name", "") for c in candidates],
     }, indent=2, ensure_ascii=False))
     return 0
 

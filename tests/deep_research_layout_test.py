@@ -592,6 +592,10 @@ print(layout.project_root)
             nested.mkdir(parents=True)
             layout = ResearchLayout.resolve(project / "topic", project)
             task = {"id": "task-1", "type": "web", "focus": "Coverage"}
+            layout.plan_path.parent.mkdir(parents=True, exist_ok=True)
+            layout.plan_path.write_text(
+                json.dumps({"version": 2, "tasks": []}), encoding="utf-8"
+            )
 
             with chdir(nested), patch.object(orchestrate.subprocess, "run") as run:
                 run.return_value.returncode = 0
