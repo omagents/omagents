@@ -16,8 +16,10 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,6 +31,14 @@ from layout import LayoutError, ResearchLayout, checkpoint_workspace_matches
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 LOOP_ENGINE = SKILL_DIR.parent / "_shared" / "scripts" / "loop_engine.py"
+
+_LOOP_ENGINE_SPEC = importlib.util.spec_from_file_location(
+    "omagents_pre_research_loop_engine", LOOP_ENGINE
+)
+_LOOP_ENGINE_MODULE = importlib.util.module_from_spec(_LOOP_ENGINE_SPEC)
+_LOOP_ENGINE_SPEC.loader.exec_module(_LOOP_ENGINE_MODULE)
+LoopEngineError = _LOOP_ENGINE_MODULE.LoopEngineError
+validate_loop_state = _LOOP_ENGINE_MODULE.validate_state
 
 DEFAULT_MAX_PRE_LOOPS = 2
 DEFAULT_MIN_CANDIDATES = 5
@@ -407,6 +417,60 @@ def cmd_complete(args: argparse.Namespace) -> int:
     return 0
 
 
+_PRE_TASK_ID = re.compile(r"pre-([1-9][0-9]*)")
+
+
+def _durable_pre_loop_count(layout: ResearchLayout) -> int:
+    """Derive the scheduled supplemental round from canonical durable rows."""
+    queue_path = layout.loop_state_path(pre=True)
+    try:
+        queue = json.loads(queue_path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise LayoutError(f"Pre-research loop queue is missing: {queue_path}") from exc
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise LayoutError(
+            f"Pre-research loop queue is unreadable: {queue_path}: {exc}"
+        ) from exc
+    try:
+        validate_loop_state(queue)
+    except LoopEngineError as exc:
+        raise LayoutError(
+            f"Pre-research loop queue is invalid: {queue_path}: {exc}"
+        ) from exc
+
+    scheduled_numbers: set[int] = set()
+    for index, row in enumerate(queue["tasks"]):
+        task_id = row.get("task_id")
+        if not isinstance(task_id, str):
+            continue
+        match = _PRE_TASK_ID.fullmatch(task_id)
+        if match is None:
+            continue
+        number = int(match.group(1))
+        expected_iteration = number - 1
+        # Old rows always carry iteration, but deriving it from an unambiguous
+        # canonical ID keeps markerless legacy queues readable.
+        iteration = row.get("iteration", expected_iteration)
+        if type(iteration) is not int or iteration != expected_iteration:
+            raise LayoutError(
+                f"Pre-research task {task_id!r} at queue row {index} has "
+                f"conflicting iteration {iteration!r}; expected {expected_iteration}"
+            )
+        scheduled_numbers.add(number)
+
+    if scheduled_numbers:
+        highest = max(scheduled_numbers)
+        expected_numbers = set(range(1, highest + 1))
+        if scheduled_numbers != expected_numbers:
+            missing = sorted(expected_numbers - scheduled_numbers)
+            raise LayoutError(
+                "Pre-research queue has a non-contiguous scan schedule; "
+                f"missing task numbers: {missing}"
+            )
+        return highest - 1
+    return 0
+
+
 def cmd_evaluate(args: argparse.Namespace) -> int:
     """Evaluate pre-research coverage and add tasks if needed."""
     workspace = Path(args.workspace)
@@ -425,12 +489,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
     max_loops = state.get("max_pre_loops", DEFAULT_MAX_PRE_LOOPS)
 
-    loop_status = _run_loop([
-        sys.executable,
-        str(LOOP_ENGINE),
-        "status",
-        layout.loop_skill(pre=True),
-    ], layout)
+    durable_loop_count = _durable_pre_loop_count(layout)
     findings = _load_pre_findings(workspace)
 
     all_candidates: list[dict[str, Any]] = []
@@ -441,7 +500,23 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             if s not in all_sources:
                 all_sources.append(s)
 
-    loop_count = state.get("loops_completed", 0)
+    persisted_loop_count = state.get("loops_completed", 0)
+    if type(persisted_loop_count) is not int or persisted_loop_count < 0:
+        raise LayoutError("Pre-research loops_completed must be a non-negative integer")
+    if durable_loop_count < persisted_loop_count:
+        raise LayoutError(
+            "Pre-research checkpoint loops_completed "
+            f"{persisted_loop_count} is ahead of the durable queue schedule "
+            f"{durable_loop_count}; refusing to regenerate or skip scans"
+        )
+    loop_count = durable_loop_count
+    if loop_count > persisted_loop_count:
+        # The old writer could commit a supplemental row and crash before its
+        # counter replacement. Reconcile from queue identity/iteration rather
+        # than adding that same terminal row again or treating null next as done.
+        state["loops_completed"] = loop_count
+        save_state(layout, state)
+
     min_candidates = args.min_candidates or DEFAULT_MIN_CANDIDATES
     min_sources = args.min_sources or DEFAULT_MIN_SOURCES
 

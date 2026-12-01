@@ -1352,6 +1352,10 @@ def _run_all(
             if pre_task:
                 output_pre_research_instructions(pre_task, workspace, layout)
                 return 0
+            raise LayoutError(
+                "Pre-research evaluation requested continuation, but the durable "
+                "queue has no pending scan; refusing to finalize"
+            )
 
         # Pre-research complete, finalize
         pre_research_finalize(workspace, layout)
