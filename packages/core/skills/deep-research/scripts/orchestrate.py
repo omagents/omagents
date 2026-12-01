@@ -242,8 +242,8 @@ _GAP_QUEUE_RUNTIME_FIELDS = frozenset(
 
 
 def _gap_queue_task(task: dict[str, Any]) -> dict[str, Any]:
-    """Build the exact canonical queue definition used by the shared engine."""
-    return {
+    """Build a queue definition without replacing the engine's numeric id."""
+    candidate = {
         "task_id": task["id"],
         "type": task.get("type", "web"),
         "item_id": task.get("item_id", ""),
@@ -251,6 +251,9 @@ def _gap_queue_task(task: dict[str, Any]) -> dict[str, Any]:
         "focus": task.get("focus", ""),
         "description": task.get("focus", ""),
     }
+    if "iteration" in task:
+        candidate["iteration"] = task["iteration"]
+    return candidate
 
 
 def _gap_queue_definition(task: dict[str, Any]) -> str:
@@ -289,8 +292,14 @@ def _gap_queue_snapshot(layout: ResearchLayout) -> list[dict[str, Any]] | None:
     return state["tasks"]
 
 
-def _preflight_gap_queue(new_tasks: list[dict[str, Any]], layout: ResearchLayout) -> None:
-    """Reject current queue conflicts before the plan's atomic replacement.
+def _preflight_gap_queue(
+    new_tasks: list[dict[str, Any]],
+    layout: ResearchLayout,
+    *,
+    strict_iteration: bool = False,
+    require_existing: bool = False,
+) -> set[str]:
+    """Validate queue identity, returning legacy rows whose add can be skipped.
 
     This is a non-mutating snapshot check, not cross-file atomicity. Every actual
     handoff still uses Task 1's `add`, which locks, reloads, validates, and
@@ -299,10 +308,13 @@ def _preflight_gap_queue(new_tasks: list[dict[str, Any]], layout: ResearchLayout
     """
     queue_tasks = _gap_queue_snapshot(layout)
     if queue_tasks is None:
-        return
+        if require_existing and new_tasks:
+            raise LayoutError("Scheduled gap tasks require an existing research queue")
+        return set()
 
     owners: dict[str, int] = {}
     numeric_owners: dict[int, int] = {}
+    alias_owners: dict[str, int] = {}
     for index, task in enumerate(queue_tasks):
         numeric_id = task.get("id")
         if type(numeric_id) is not int or numeric_id < 1:
@@ -314,22 +326,32 @@ def _preflight_gap_queue(new_tasks: list[dict[str, Any]], layout: ResearchLayout
                 f"Research queue numeric id {numeric_id!r} is ambiguous at row {index}"
             )
         numeric_owners[numeric_id] = index
-        if "task_id" not in task:
-            continue
-        task_id = task["task_id"]
-        if not isinstance(task_id, str) or not task_id.strip():
-            raise LayoutError(
-                f"Research loop queue task row {index} requires a non-empty string task_id"
-            )
-        if task_id in owners:
-            raise LayoutError(
-                f"Gap task {task_id!r} is ambiguous in the research queue"
-            )
-        owners[task_id] = index
+        aliases = {str(numeric_id)}
+        if "task_id" in task:
+            task_id = task["task_id"]
+            if not isinstance(task_id, str) or not task_id.strip():
+                raise LayoutError(
+                    f"Research loop queue task row {index} requires a non-empty string task_id"
+                )
+            if task_id in owners:
+                raise LayoutError(
+                    f"Gap task {task_id!r} is ambiguous in the research queue"
+                )
+            owners[task_id] = index
+            aliases.add(task_id)
+        for alias in aliases:
+            previous = alias_owners.get(alias)
+            if previous is not None and previous != index:
+                raise LayoutError(
+                    f"Research queue identifier alias {alias!r} is ambiguous "
+                    f"between rows {previous} and {index}"
+                )
+            alias_owners[alias] = index
 
     # Simulate only the engine's identifier assignments in memory. This catches
     # both string/numeric aliases and aliases created by a later task in the batch.
     simulated_tasks = list(queue_tasks)
+    legacy_equal: set[str] = set()
     next_numeric_id = max(numeric_owners, default=0) + 1
     for task in new_tasks:
         candidate = _gap_queue_task(task)
@@ -338,12 +360,27 @@ def _preflight_gap_queue(new_tasks: list[dict[str, Any]], layout: ResearchLayout
         if match_index is not None:
             existing = simulated_tasks[match_index]
             if _gap_queue_definition(existing) != _gap_queue_definition(candidate):
-                raise LayoutError(
-                    f"Gap task {task_id!r} conflicts with an existing queue task "
-                    "with a different definition"
-                )
+                legacy_candidate = dict(candidate)
+                legacy_candidate.pop("iteration", None)
+                if (
+                    strict_iteration
+                    or "iteration" in existing
+                    or _gap_queue_definition(existing)
+                    != _gap_queue_definition(legacy_candidate)
+                ):
+                    raise LayoutError(
+                        f"Gap task {task_id!r} conflicts with an existing queue task "
+                        "with a different definition"
+                    )
+                # Pre-Task-4 rows omitted iteration. Their complete plan identity
+                # is still recoverable, but the old queue bytes remain authoritative.
+                legacy_equal.add(task_id)
             continue
 
+        if require_existing:
+            raise LayoutError(
+                f"Scheduled gap task {task_id!r} is missing from the research queue"
+            )
         numeric_id = next_numeric_id
         next_numeric_id += 1
         new_aliases = {str(numeric_id), task_id}
@@ -361,13 +398,13 @@ def _preflight_gap_queue(new_tasks: list[dict[str, Any]], layout: ResearchLayout
         simulated_tasks.append({**candidate, "id": numeric_id})
         owners[task_id] = len(simulated_tasks) - 1
 
+    return legacy_equal
 
-def add_gap_tasks(new_tasks: list[dict[str, Any]], layout: ResearchLayout) -> None:
-    """Persist gap identities in the plan before reconciling their queue rows."""
-    if not new_tasks:
-        return
 
-    plan = _research_plan(layout)
+def _merge_gap_plan_tasks(
+    plan: dict[str, Any], new_tasks: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Return plan tasks extended only by unique, equivalent definitions."""
     existing_tasks = plan.get("tasks", [])
     if not isinstance(existing_tasks, list) or any(
         not isinstance(task, dict) for task in existing_tasks
@@ -393,13 +430,33 @@ def add_gap_tasks(new_tasks: list[dict[str, Any]], layout: ResearchLayout) -> No
                 )
             continue
         planned_tasks.append(candidate)
+    return planned_tasks
+
+
+def add_gap_tasks(
+    new_tasks: list[dict[str, Any]],
+    layout: ResearchLayout,
+    *,
+    strict_iteration: bool = False,
+) -> None:
+    """Persist gap identities in the plan before reconciling their queue rows."""
+    if not new_tasks:
+        return
+
+    plan = _research_plan(layout)
+    existing_tasks = plan.get("tasks", [])
+    planned_tasks = _merge_gap_plan_tasks(plan, new_tasks)
 
     # Validate both sides of the current handoff before committing either one.
-    _preflight_gap_queue(new_tasks, layout)
+    legacy_equal = _preflight_gap_queue(
+        new_tasks, layout, strict_iteration=strict_iteration
+    )
     if len(planned_tasks) != len(existing_tasks):
         _atomic_write_json(layout.plan_path, {**plan, "tasks": planned_tasks})
 
     for task in new_tasks:
+        if task["id"] in legacy_equal:
+            continue
         task_json = json.dumps(_gap_queue_task(task))
         result = subprocess.run(
             [sys.executable, str(LOOP_ENGINE), "add", layout.loop_skill(), task_json],
@@ -407,6 +464,297 @@ def add_gap_tasks(new_tasks: list[dict[str, Any]], layout: ResearchLayout) -> No
             cwd=layout.project_root,
         )
         _check_result(result, f"Adding research task {task['id']}")
+
+
+def _plan_metadata(plan: dict[str, Any]) -> dict[str, Any]:
+    metadata = plan.get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise LayoutError("Research plan metadata must be an object")
+    return metadata
+
+
+def _research_loops_completed(plan: dict[str, Any]) -> int:
+    completed = _plan_metadata(plan).get("research_loops_completed", 0)
+    if type(completed) is not int or completed < 0:
+        raise LayoutError(
+            "Research plan metadata research_loops_completed must be a "
+            "non-negative integer"
+        )
+    return completed
+
+
+def _validate_gap_task_definition(
+    task: dict[str, Any], plan: dict[str, Any], round_number: int
+) -> None:
+    """Validate one complete plan-side definition for a scheduled gap round."""
+    if not isinstance(task, dict):
+        raise LayoutError("Gap task definitions must be objects")
+    task_id = task.get("id")
+    if not isinstance(task_id, str) or re.fullmatch(
+        rf"task-r{round_number}-[1-9][0-9]*", task_id
+    ) is None:
+        raise LayoutError(
+            f"Gap task id {task_id!r} does not belong to scheduled round "
+            f"{round_number}"
+        )
+    if task.get("type") not in {"web", "github", "codebase"}:
+        raise LayoutError(f"Gap task {task_id!r} has an invalid type")
+    item_id = task.get("item_id")
+    items = plan.get("items", [])
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        raise LayoutError("Research plan items must be an array of objects")
+    if not isinstance(item_id, str) or not item_id or not any(
+        item.get("id") == item_id for item in items
+    ):
+        raise LayoutError(f"Gap task {task_id!r} references an unknown item_id")
+    field_ids = task.get("field_ids")
+    if (
+        not isinstance(field_ids, list)
+        or not field_ids
+        or any(not isinstance(field_id, str) or not field_id for field_id in field_ids)
+        or len(set(field_ids)) != len(field_ids)
+    ):
+        raise LayoutError(
+            f"Gap task {task_id!r} field_ids must be a non-empty array of unique strings"
+        )
+    fields = plan.get("fields", [])
+    if not isinstance(fields, list) or any(
+        not isinstance(field, dict) for field in fields
+    ):
+        raise LayoutError("Research plan fields must be an array of objects")
+    known_fields = {field.get("id") for field in fields}
+    if any(field_id not in known_fields for field_id in field_ids):
+        raise LayoutError(f"Gap task {task_id!r} references an unknown field_id")
+    if not isinstance(task.get("focus"), str):
+        raise LayoutError(f"Gap task {task_id!r} requires a string focus")
+    if task.get("status", "pending") != "pending":
+        raise LayoutError(f"Gap task {task_id!r} must have pending plan status")
+    if type(task.get("iteration")) is not int or task["iteration"] != round_number:
+        raise LayoutError(
+            f"Gap task {task_id!r} iteration must equal scheduled round {round_number}"
+        )
+
+
+def _scheduled_gap_round(plan: dict[str, Any]) -> dict[str, Any] | None:
+    """Read and validate the sole durable authority for an unfinished gap round."""
+    metadata = _plan_metadata(plan)
+    if "scheduled_gap_round" not in metadata:
+        return None
+    scheduled = metadata["scheduled_gap_round"]
+    if not isinstance(scheduled, dict):
+        raise LayoutError("Plan metadata scheduled_gap_round must be an object")
+    round_number = scheduled.get("round")
+    if type(round_number) is not int or round_number < 1:
+        raise LayoutError("Scheduled gap round must be a positive integer")
+    expected_round = _research_loops_completed(plan) + 1
+    if round_number != expected_round:
+        raise LayoutError(
+            f"Scheduled gap round {round_number} does not match canonical plan "
+            f"round {expected_round}"
+        )
+    tasks = scheduled.get("tasks")
+    if not isinstance(tasks, list) or not tasks:
+        raise LayoutError("Scheduled gap round tasks must be a non-empty array")
+    seen: set[str] = set()
+    for task in tasks:
+        _validate_gap_task_definition(task, plan, round_number)
+        task_id = task["id"]
+        if task_id in seen:
+            raise LayoutError(
+                f"Scheduled gap task {task_id!r} is duplicated in the recovery record"
+            )
+        seen.add(task_id)
+    return scheduled
+
+
+def _assert_scheduled_plan_tasks(
+    plan: dict[str, Any], scheduled: dict[str, Any]
+) -> None:
+    """Require the recovery record and canonical plan to contain the same tasks."""
+    plan_tasks = plan.get("tasks", [])
+    if not isinstance(plan_tasks, list) or any(
+        not isinstance(task, dict) for task in plan_tasks
+    ):
+        raise LayoutError("Research plan tasks must be an array of objects")
+    for scheduled_task in scheduled["tasks"]:
+        task_id = scheduled_task["id"]
+        candidate = {
+            key: value for key, value in scheduled_task.items() if key != "task_id"
+        }
+        matches = [task for task in plan_tasks if task.get("id") == task_id]
+        if len(matches) != 1:
+            raise LayoutError(
+                f"Scheduled gap task {task_id!r} must have exactly one plan definition"
+            )
+        if _gap_plan_definition(matches[0]) != _gap_plan_definition(candidate):
+            raise LayoutError(
+                f"Scheduled gap task {task_id!r} conflicts with its plan definition"
+            )
+
+
+def schedule_gap_round(
+    new_tasks: list[dict[str, Any]], round_number: int, layout: ResearchLayout
+) -> None:
+    """Atomically commit the complete round record before any queue handoff."""
+    plan = _research_plan(layout)
+    if _scheduled_gap_round(plan) is not None:
+        raise LayoutError("Cannot schedule a gap round while another is recoverable")
+    expected_round = _research_loops_completed(plan) + 1
+    if type(round_number) is not int or round_number != expected_round:
+        raise LayoutError(
+            f"Gap round {round_number!r} does not match canonical plan round "
+            f"{expected_round}"
+        )
+    if not isinstance(new_tasks, list) or not new_tasks:
+        raise LayoutError("A scheduled gap round requires new task definitions")
+    seen: set[str] = set()
+    for task in new_tasks:
+        _validate_gap_task_definition(task, plan, round_number)
+        if task["id"] in seen:
+            raise LayoutError(f"Gap task {task['id']!r} is duplicated in the report")
+        seen.add(task["id"])
+
+    planned_tasks = _merge_gap_plan_tasks(plan, new_tasks)
+    canonical_tasks = []
+    for task in new_tasks:
+        matches = [row for row in planned_tasks if row.get("id") == task["id"]]
+        if len(matches) != 1:
+            raise LayoutError(
+                f"Gap task {task['id']!r} is ambiguous in the scheduled plan"
+            )
+        canonical_tasks.append(matches[0])
+    scheduled = {"round": round_number, "tasks": canonical_tasks}
+    updated_plan = {
+        **plan,
+        "tasks": planned_tasks,
+        "metadata": {**_plan_metadata(plan), "scheduled_gap_round": scheduled},
+    }
+
+    _preflight_gap_queue(canonical_tasks, layout, strict_iteration=True)
+    _atomic_write_json(layout.plan_path, updated_plan)
+    add_gap_tasks(canonical_tasks, layout, strict_iteration=True)
+    _preflight_gap_queue(
+        canonical_tasks,
+        layout,
+        strict_iteration=True,
+        require_existing=True,
+    )
+
+
+def _reconcile_scheduled_gap_round(
+    plan: dict[str, Any], layout: ResearchLayout
+) -> dict[str, Any]:
+    """Reconcile exactly the recorded round and verify every resulting queue row."""
+    scheduled = _scheduled_gap_round(plan)
+    if scheduled is None:
+        raise LayoutError("No scheduled gap round is recorded")
+    _assert_scheduled_plan_tasks(plan, scheduled)
+    tasks = scheduled["tasks"]
+    add_gap_tasks(tasks, layout, strict_iteration=True)
+    _preflight_gap_queue(
+        tasks, layout, strict_iteration=True, require_existing=True
+    )
+    return scheduled
+
+
+def _retire_scheduled_gap_round(
+    plan: dict[str, Any], scheduled: dict[str, Any], layout: ResearchLayout
+) -> None:
+    """Retire a drained round and advance its counter in one atomic plan write."""
+    metadata = dict(_plan_metadata(plan))
+    if metadata.get("scheduled_gap_round") != scheduled:
+        raise LayoutError("Scheduled gap round changed during reconciliation")
+    del metadata["scheduled_gap_round"]
+    metadata["research_loops_completed"] = scheduled["round"]
+    _atomic_write_json(layout.plan_path, {**plan, "metadata": metadata})
+
+
+def _validate_gap_report_shape(gap_report: dict[str, Any]) -> None:
+    """Validate report containers before consulting plan-specific round identity."""
+    if type(gap_report.get("loop")) is not int or gap_report["loop"] < 1:
+        raise LayoutError("Gap analysis output loop must be a positive integer")
+    if not isinstance(gap_report.get("coverage_matrix"), dict):
+        raise LayoutError("Gap analysis output coverage_matrix must be an object")
+    if type(gap_report.get("overall_coverage")) not in {int, float}:
+        raise LayoutError("Gap analysis output overall_coverage must be numeric")
+    gaps = gap_report.get("gaps")
+    if not isinstance(gaps, list) or any(not isinstance(gap, dict) for gap in gaps):
+        raise LayoutError("Gap analysis output gaps must be an array of objects")
+    for gap in gaps:
+        if not isinstance(gap.get("item_id"), str) or not isinstance(
+            gap.get("field_id"), str
+        ):
+            raise LayoutError("Gap analysis output gap rows require item_id and field_id")
+    new_tasks = gap_report.get("new_tasks")
+    if not isinstance(new_tasks, list) or any(
+        not isinstance(task, dict) for task in new_tasks
+    ):
+        raise LayoutError("Gap analysis output new_tasks must be an array of objects")
+    should_continue = gap_report.get("should_continue")
+    if type(should_continue) is not bool:
+        raise LayoutError("Gap analysis output should_continue must be a boolean")
+    if should_continue != bool(new_tasks):
+        raise LayoutError(
+            "Gap analysis output should_continue must agree with new_tasks"
+        )
+    metadata = gap_report.get("metadata")
+    if not isinstance(metadata, dict):
+        raise LayoutError("Gap analysis output metadata must be an object")
+    for key in ("findings_loaded", "max_loops", "current_loop"):
+        value = metadata.get(key)
+        if type(value) is not int or value < 0:
+            raise LayoutError(
+                f"Gap analysis output metadata {key} must be a non-negative integer"
+            )
+
+
+def _validate_gap_report_round(
+    gap_report: dict[str, Any], plan: dict[str, Any]
+) -> int:
+    """Bind a fresh report to canonical plan metadata and validate every new task."""
+    completed = _research_loops_completed(plan)
+    round_number = completed + 1
+    metadata = gap_report["metadata"]
+    if metadata["current_loop"] != completed or gap_report["loop"] != round_number:
+        raise LayoutError(
+            "Gap analysis output round identity does not match canonical plan metadata"
+        )
+    config = plan.get("config", {})
+    if not isinstance(config, dict):
+        raise LayoutError("Research plan config must be an object")
+    max_loops = config.get("max_research_loops", 2)
+    if type(max_loops) is not int or max_loops < 0:
+        raise LayoutError("Research plan max_research_loops must be non-negative")
+    if metadata["max_loops"] != max_loops:
+        raise LayoutError("Gap analysis output max_loops does not match the plan")
+    seen: set[str] = set()
+    for task in gap_report["new_tasks"]:
+        _validate_gap_task_definition(task, plan, round_number)
+        if task["id"] in seen:
+            raise LayoutError(f"Gap task {task['id']!r} is duplicated in the report")
+        seen.add(task["id"])
+    if gap_report["should_continue"] and completed >= max_loops:
+        raise LayoutError("Gap analysis output exceeds max_research_loops")
+    if gap_report["gaps"] and not gap_report["new_tasks"] and completed < max_loops:
+        raise LayoutError("Gap analysis output stopped before max_research_loops")
+    return round_number
+
+
+def _gap_output_signature(path: Path) -> tuple[int, int, int, int, int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise LayoutError(f"Gap analysis output cannot be inspected: {path}: {exc}") from exc
+    return (
+        stat.st_dev,
+        stat.st_ino,
+        stat.st_size,
+        stat.st_mtime_ns,
+        stat.st_ctime_ns,
+        stat.st_mode,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -678,7 +1026,11 @@ def _reconcile_pending_gap_identities(
             )
         definitions.extend(checkpoint_matches)
 
-    add_gap_tasks(definitions, layout)
+    add_gap_tasks(
+        definitions,
+        layout,
+        strict_iteration=_scheduled_gap_round(plan) is not None,
+    )
 
 
 def _subagent_dispatch(
@@ -1014,7 +1366,30 @@ def _run_all(
 
     # Phase 3: Gap Analysis
     if state["phase"] == "gap_analysis":
+        # A committed schedule always wins over the checkpoint's display-only loop
+        # value and must be reconciled before another analysis can generate IDs.
+        plan = _research_plan(layout) if layout.plan_path.exists() else None
+        scheduled = _scheduled_gap_round(plan) if plan is not None else None
+        if scheduled is not None:
+            scheduled = _reconcile_scheduled_gap_round(plan, layout)
+            batch_size = plan.get("config", {}).get("batch_size", 3)
+            pending = get_pending_tasks(batch_size, layout)
+            if pending:
+                state["phase"] = "dispatch"
+                state["loop"] = scheduled["round"]
+                save_state(layout, state)
+                plan_template = state.get("template", template)
+                return run_all(
+                    query,
+                    workspace,
+                    plan_template,
+                    resume=True,
+                    skip_pre_research=True,
+                )
+            _retire_scheduled_gap_round(plan, scheduled, layout)
+
         print("Phase 3: Running gap analysis...")
+        previous_gap_output = _gap_output_signature(layout.gap_path)
         rc = run_script("gap_analysis.py", [
             "--plan", str(layout.plan_path),
             "--findings-dir", str(layout.findings_dir),
@@ -1024,10 +1399,20 @@ def _run_all(
             return rc
 
         gap_report = _load_gap_report(layout)
-        if gap_report.get("should_continue"):
-            add_gap_tasks(gap_report.get("new_tasks", []), layout)
+        if previous_gap_output is not None and previous_gap_output == (
+            _gap_output_signature(layout.gap_path)
+        ):
+            raise LayoutError(
+                "Gap analysis output is stale; fresh output is missing: "
+                f"{layout.gap_path}"
+            )
+        _validate_gap_report_shape(gap_report)
+        plan = _research_plan(layout)
+        round_number = _validate_gap_report_round(gap_report, plan)
+        if gap_report["should_continue"]:
+            schedule_gap_round(gap_report["new_tasks"], round_number, layout)
             state["phase"] = "dispatch"
-            state["loop"] += 1
+            state["loop"] = round_number
             save_state(layout, state)
             plan_template = state.get("template", template)
             return run_all(query, workspace, plan_template, resume=True, skip_pre_research=True)
