@@ -317,6 +317,126 @@ class CompletionIntegrationTest(unittest.TestCase):
             {item.get("name") for item in envelope_dispatches(next_envelope)},
         )
 
+    def test_pre_remediation_pending_gap_dispatch_is_upgraded_before_completion(self):
+        workspace, envelope, queue_path = self.start_main("legacy pending gap upgrade")
+        initial_tasks = envelope_tasks(envelope)
+        run_dir = Path(initial_tasks[0]["output_path"]).parent.parent
+        plan_path = run_dir / "plan.json"
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        plan["fields"].append(
+            {
+                "id": "field-gap",
+                "name": "Missing dimension",
+                "category": "General",
+                "description": "A required field with no initial research task",
+                "required": True,
+            }
+        )
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+
+        gap_dispatch = None
+        for _ in range(6):
+            dispatches = envelope_dispatches(envelope)
+            gap_dispatch = next(
+                (
+                    dispatch
+                    for dispatch in dispatches
+                    if dispatch.get("name", "").startswith("task-r1-")
+                ),
+                None,
+            )
+            if gap_dispatch is not None:
+                break
+            for task in envelope_tasks(envelope):
+                dispatch = next(
+                    item
+                    for item in dispatches
+                    if item.get("name") == task["task_id"]
+                )
+                output_path = Path(task["output_path"])
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_path.write_text(
+                    json.dumps(finding_for(task)), encoding="utf-8"
+                )
+                command = embedded_command(dispatch["prompt"], MAIN_COMPLETE_MARKER)
+                completed = self.run_shell(command)
+                self.assertEqual(
+                    completed.returncode,
+                    0,
+                    f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}",
+                )
+            resumed = self.run_cli(
+                "run-all", "--resume", "--workspace", str(workspace), expected=0
+            )
+            envelope = dispatch_from(resumed.stdout)
+
+        self.assertIsNotNone(gap_dispatch, "A real round-1 gap dispatch was not reached")
+        gap_id = gap_dispatch["name"]
+
+        # Reconstruct the legal pre-Task-3 byte shape: the old writer committed
+        # the pending queue row and gap checkpoint but never wrote plan identity.
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        self.assertTrue(any(task.get("id") == gap_id for task in plan["tasks"]))
+        plan["tasks"] = [task for task in plan["tasks"] if task.get("id") != gap_id]
+        plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+        with chdir(self.project):
+            layout = ResearchLayout.resolve(workspace)
+        gap_checkpoint = json.loads(layout.gap_path.read_text(encoding="utf-8"))
+        checkpoint_definitions = [
+            task
+            for task in gap_checkpoint["new_tasks"]
+            if task.get("id") == gap_id
+        ]
+        self.assertEqual(len(checkpoint_definitions), 1)
+        queue = json.loads(queue_path.read_text(encoding="utf-8"))
+        legacy_row = next(row for row in queue["tasks"] if row.get("task_id") == gap_id)
+        self.assertEqual(legacy_row["status"], "pending")
+        self.assertFalse(any(task.get("id") == gap_id for task in plan["tasks"]))
+
+        upgraded = self.run_cli(
+            "run-all", "--resume", "--workspace", str(workspace), expected=0
+        )
+        upgraded_envelope = dispatch_from(upgraded.stdout)
+        upgraded_dispatch = next(
+            dispatch
+            for dispatch in envelope_dispatches(upgraded_envelope)
+            if dispatch.get("name") == gap_id
+        )
+        gap_task = next(
+            task
+            for task in envelope_tasks(upgraded_envelope)
+            if task["task_id"] == gap_id
+        )
+        output_path = Path(gap_task["output_path"])
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(json.dumps(finding_for(gap_task)), encoding="utf-8")
+
+        # Execute the literal command emitted by the upgraded old checkpoint.
+        command = embedded_command(upgraded_dispatch["prompt"], MAIN_COMPLETE_MARKER)
+        completed = self.run_shell(command)
+        self.assertEqual(
+            completed.returncode,
+            0,
+            "The upgraded legacy gap command must know its canonical plan identity:"
+            f"\nstdout:\n{completed.stdout}\nstderr:\n{completed.stderr}",
+        )
+        queue = json.loads(queue_path.read_text(encoding="utf-8"))
+        row = next(row for row in queue["tasks"] if row.get("task_id") == gap_id)
+        self.assertEqual(row["status"], "completed")
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        selected = next(task for task in plan["tasks"] if task.get("id") == gap_id)
+        for key in ("item_id", "type", "field_ids", "focus", "iteration"):
+            self.assertEqual(selected[key], checkpoint_definitions[0][key])
+
+        resumed = self.run_cli(
+            "run-all", "--resume", "--workspace", str(workspace), expected=0
+        )
+        next_envelope = dispatch_from(resumed.stdout)
+        self.assertNotIn(
+            gap_id,
+            {item.get("name") for item in envelope_dispatches(next_envelope)},
+        )
+
     def test_empty_pre_findings_complete_and_resume_without_pre1_redispatch(self):
         workspace, instruction, queue_path = self.start_pre("pre stall's & workspace")
         self.assertEqual(instruction["task"]["task_id"], "pre-1")
@@ -503,6 +623,132 @@ class CompletionIntegrationTest(unittest.TestCase):
             layout.pre_research_state_path.read_text(encoding="utf-8")
         )
         self.assertTrue(pre_state["finalized"])
+
+    def test_markerless_finalized_pre_research_handoff_is_adopted(self):
+        for layout_mode in ("new-layout", "legacy-workspace"):
+            with self.subTest(layout=layout_mode):
+                with tempfile.TemporaryDirectory() as tmp:
+                    original_project = self.project
+                    self.project = Path(tmp).resolve()
+                    try:
+                        if layout_mode == "new-layout":
+                            workspace, instruction, queue_path = self.start_pre(
+                                "pre-markerless-finalized"
+                            )
+                        else:
+                            workspace = self.project / "legacy-finalized"
+                            workspace.mkdir(parents=True)
+                            # A real legacy marker selects the original public
+                            # workspace and unnamespaced queue before startup.
+                            (workspace / "pre_research_state.json").write_text(
+                                json.dumps(
+                                    {
+                                        "phase": "pre_research",
+                                        "query": "Pre-completion integration",
+                                        "workspace": str(workspace),
+                                    }
+                                ),
+                                encoding="utf-8",
+                            )
+                            started = self.run_cli(
+                                "run-all",
+                                "--query",
+                                "Pre-completion integration",
+                                "--workspace",
+                                str(workspace),
+                                expected=0,
+                            )
+                            instruction = dispatch_from(started.stdout)
+                            with chdir(self.project):
+                                initial_layout = ResearchLayout.resolve(workspace)
+                            self.assertTrue(initial_layout.legacy)
+                            queue_path = initial_layout.loop_state_path(pre=True)
+
+                        output_path = Path(instruction["output_path"])
+                        output_path.parent.mkdir(parents=True, exist_ok=True)
+                        output_path.write_text(
+                            json.dumps(sufficient_pre_finding()), encoding="utf-8"
+                        )
+                        self.run_cli(
+                            "scan-complete",
+                            "pre-1",
+                            "--workspace",
+                            str(workspace),
+                            expected=0,
+                        )
+                        with chdir(self.project):
+                            layout = ResearchLayout.resolve(workspace)
+                        self.assertEqual(
+                            layout.legacy, layout_mode == "legacy-workspace"
+                        )
+
+                        # Run finalization, then remove only the markers that the
+                        # original writer did not have. The resulting bytes are
+                        # the old committed handoff: consolidated output exists,
+                        # finalization reset the queue, and planning never began.
+                        pre_state = json.loads(
+                            layout.pre_research_state_path.read_text(encoding="utf-8")
+                        )
+                        for marker in ("initialized", "finalized", "finalized_at"):
+                            pre_state.pop(marker, None)
+                        layout.pre_research_state_path.write_text(
+                            json.dumps(pre_state, indent=2), encoding="utf-8"
+                        )
+                        args = type("Args", (), {"workspace": str(workspace)})()
+                        with chdir(self.project), redirect_stdout(io.StringIO()):
+                            self.assertEqual(pre_research.cmd_finalize(args), 0)
+                        pre_state = json.loads(
+                            layout.pre_research_state_path.read_text(encoding="utf-8")
+                        )
+                        for marker in ("initialized", "finalized", "finalized_at"):
+                            pre_state.pop(marker, None)
+                        layout.pre_research_state_path.write_text(
+                            json.dumps(pre_state, indent=2), encoding="utf-8"
+                        )
+                        consolidated_before = layout.pre_research_path.read_bytes()
+                        self.assertFalse(queue_path.exists())
+                        checkpoint = json.loads(
+                            layout.orchestration_state_path.read_text(encoding="utf-8")
+                        )
+                        self.assertEqual(checkpoint["phase"], "pre_research")
+                        self.assertNotIn("finalized", pre_state)
+
+                        stdout = io.StringIO()
+                        stderr = io.StringIO()
+                        with chdir(self.project), patch.object(
+                            orchestrate,
+                            "pre_research_init",
+                            wraps=orchestrate.pre_research_init,
+                        ) as initialize:
+                            with redirect_stdout(stdout), redirect_stderr(stderr):
+                                rc = orchestrate.run_all(
+                                    "", workspace, "survey", resume=True
+                                )
+                        self.assertEqual(
+                            rc,
+                            0,
+                            f"stdout:\n{stdout.getvalue()}\nstderr:\n{stderr.getvalue()}",
+                        )
+                        dispatch = dispatch_from(stdout.getvalue())
+                        self.assertIn(
+                            dispatch["action"],
+                            {"dispatch_subagent", "dispatch_subagents_batch"},
+                            "The old finalized handoff was reinitialized into pre-1:"
+                            f"\n{stdout.getvalue()}",
+                        )
+                        initialize.assert_not_called()
+                        self.assertNotIn("pre_research_search", stdout.getvalue())
+                        self.assertFalse(queue_path.exists())
+                        self.assertEqual(
+                            layout.pre_research_path.read_bytes(), consolidated_before
+                        )
+                        adopted = json.loads(
+                            layout.pre_research_state_path.read_text(encoding="utf-8")
+                        )
+                        self.assertIs(adopted.get("initialized"), True)
+                        self.assertIs(adopted.get("finalized"), True)
+                    finally:
+                        self.project = original_project
 
     def test_pre_finalized_marker_survives_reset_failure_and_retries_idempotently(self):
         workspace, instruction, queue_path = self.start_pre("pre-reset-recovery")
@@ -984,6 +1230,33 @@ class CheckedHelperTest(unittest.TestCase):
         self.layout.plan_path.write_bytes(contents)
         return contents
 
+    def write_queue(self, tasks: list[dict]) -> bytes:
+        queue_path = self.layout.loop_state_path()
+        queue_path.parent.mkdir(parents=True, exist_ok=True)
+        rows = []
+        for index, task in enumerate(tasks):
+            row = dict(task)
+            row.setdefault("id", index + 1)
+            row.setdefault("status", "pending")
+            row.setdefault("attempts", 0)
+            rows.append(row)
+        state = {
+            "skill": self.layout.loop_skill(),
+            "created_at": "2026-01-01T00:00:00",
+            "updated_at": "2026-01-01T00:00:00",
+            "tasks": rows,
+            "stats": {
+                "total": len(rows),
+                "pending": sum(row["status"] == "pending" for row in rows),
+                "completed": sum(row["status"] == "completed" for row in rows),
+                "blocked": sum(row["status"] == "blocked" for row in rows),
+                "retried": 0,
+            },
+        }
+        contents = json.dumps(state, indent=2).encode("utf-8")
+        queue_path.write_bytes(contents)
+        return contents
+
     def test_pre_run_loop_rejects_nonzero_status(self):
         result = subprocess.CompletedProcess(
             ["loop"], 7, stdout='{"error":"missing queue"}', stderr=""
@@ -1083,6 +1356,156 @@ class CheckedHelperTest(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual(self.layout.plan_path.read_bytes(), original_plan)
 
+    def test_pending_gap_dispatch_conflicts_fail_before_output_or_mutation(self):
+        gap = {
+            "id": "task-r1-2",
+            "type": "web",
+            "item_id": "item-1",
+            "field_ids": ["field-2"],
+            "focus": "Original definition",
+            "status": "pending",
+            "iteration": 1,
+        }
+        queue_task = {
+            "task_id": gap["id"],
+            "type": gap["type"],
+            "item_id": gap["item_id"],
+            "field_ids": gap["field_ids"],
+            "focus": gap["focus"],
+            "description": gap["focus"],
+        }
+        self.layout.gap_path.parent.mkdir(parents=True, exist_ok=True)
+        self.layout.gap_path.write_text(
+            json.dumps({"should_continue": True, "new_tasks": [gap]}),
+            encoding="utf-8",
+        )
+        for mode in ("conflicting-plan", "ambiguous-plan"):
+            with self.subTest(mode=mode):
+                planned = (
+                    [{**gap, "field_ids": ["field-1"]}]
+                    if mode == "conflicting-plan"
+                    else [gap, gap]
+                )
+                original_plan = self.write_plan(planned)
+                original_queue = self.write_queue([queue_task])
+                pending = json.loads(original_queue)["tasks"][0]
+                stdout = io.StringIO()
+                with patch.dict(
+                    os.environ, {"OMAGENTS_SEARCH_PROVIDER": "auto"}
+                ), redirect_stdout(stdout):
+                    with self.assertRaisesRegex(
+                        LayoutError, "conflict|different|ambiguous"
+                    ):
+                        orchestrate.output_dispatch_instructions(
+                            [pending], self.layout.workspace, self.layout
+                        )
+                self.assertNotIn('"action": "dispatch_subagent"', stdout.getvalue())
+                self.assertEqual(self.layout.plan_path.read_bytes(), original_plan)
+                self.assertEqual(
+                    self.layout.loop_state_path().read_bytes(), original_queue
+                )
+
+    def test_gap_queue_conflicts_preserve_plan_and_queue(self):
+        gap = {
+            "id": "task-r1-2",
+            "type": "web",
+            "item_id": "item-1",
+            "field_ids": ["field-2"],
+            "focus": "Original definition",
+            "status": "pending",
+            "iteration": 1,
+        }
+        queue_task = {
+            "task_id": gap["id"],
+            "type": gap["type"],
+            "item_id": gap["item_id"],
+            "field_ids": gap["field_ids"],
+            "focus": gap["focus"],
+            "description": gap["focus"],
+        }
+        cases = {
+            "field-identity": [{**queue_task, "field_ids": ["field-1"]}],
+            "type-identity": [{**queue_task, "type": "github"}],
+            "item-identity": [{**queue_task, "item_id": "item-2"}],
+            "ambiguous-queue": [queue_task, queue_task],
+            # The shared engine would assign numeric id 3 to the new gap row,
+            # colliding with the existing string task_id "3" alias.
+            "numeric-alias": [
+                {**queue_task, "task_id": "task-1"},
+                {**queue_task, "task_id": "3"},
+            ],
+        }
+        for mode, queue_tasks in cases.items():
+            with self.subTest(mode=mode):
+                original_plan = self.write_plan([])
+                original_queue = self.write_queue(queue_tasks)
+                program = f"""
+import json
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(SCRIPTS)!r})
+import orchestrate
+from layout import LayoutError, ResearchLayout
+layout = ResearchLayout.resolve(Path({str(self.layout.workspace)!r}), Path({str(self.project)!r}))
+try:
+    orchestrate.add_gap_tasks([json.loads({json.dumps(gap)!r})], layout)
+except LayoutError as exc:
+    print(f"Error: {{exc}}", file=sys.stderr)
+    raise SystemExit(1)
+raise SystemExit(0)
+"""
+                result = subprocess.run(
+                    [sys.executable, "-c", program],
+                    cwd=self.project,
+                    capture_output=True,
+                    encoding="utf-8",
+                    check=False,
+                )
+                combined = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, combined)
+                self.assertRegex(
+                    combined,
+                    "different definition|conflict|ambiguous|Duplicate task_id|Identifier alias",
+                )
+                self.assertNotIn("Added task #", combined)
+                self.assertNotIn("already exists; no changes", combined)
+                self.assertEqual(self.layout.plan_path.read_bytes(), original_plan)
+                self.assertEqual(
+                    self.layout.loop_state_path().read_bytes(), original_queue
+                )
+
+    def test_gap_equal_plan_and_queue_duplicates_are_idempotent(self):
+        gap = {
+            "id": "task-r1-2",
+            "type": "web",
+            "item_id": "item-1",
+            "field_ids": ["field-2"],
+            "focus": "Original definition",
+            "status": "pending",
+            "iteration": 1,
+        }
+        queue_task = {
+            "task_id": gap["id"],
+            "type": gap["type"],
+            "item_id": gap["item_id"],
+            "field_ids": gap["field_ids"],
+            "focus": gap["focus"],
+            "description": gap["focus"],
+            "status": "completed",
+            "result": "Already researched",
+            "completed_at": "2026-01-01T00:00:00",
+        }
+        original_plan = self.write_plan([gap])
+        original_queue = self.write_queue([queue_task])
+
+        with chdir(self.project):
+            orchestrate.add_gap_tasks([gap, gap], self.layout)
+
+        self.assertEqual(self.layout.plan_path.read_bytes(), original_plan)
+        self.assertEqual(self.layout.loop_state_path().read_bytes(), original_queue)
+        queue = json.loads(original_queue)
+        self.assertEqual(queue["tasks"][0]["status"], "completed")
+
     def test_malformed_gap_output_and_stale_failed_refresh_fail_closed(self):
         stale_report = {
             "should_continue": True,
@@ -1153,6 +1576,54 @@ class CheckedHelperTest(unittest.TestCase):
                     self.assertNotIn('"action": "dispatch_subagent"', combined_output)
                     if mode == "malformed":
                         self.assertIn("malformed", stderr.getvalue().lower())
+
+    def test_missing_gap_output_after_successful_refresh_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            workspace = project / "topic"
+            layout = ResearchLayout.resolve(workspace, project)
+            orchestrate.save_state(
+                layout,
+                {
+                    "phase": "gap_analysis",
+                    "loop": 0,
+                    "query": "Missing gap output",
+                    "template": "survey",
+                    "workspace": str(workspace),
+                    "run_id": layout.run_id,
+                },
+            )
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            return_codes = []
+            with chdir(project), patch.object(
+                orchestrate, "run_script", return_value=0
+            ), patch.object(orchestrate, "add_gap_tasks") as add:
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    # On the broken implementation these two resumes advance
+                    # through auditing and then emit a false done/completion.
+                    for _ in range(2):
+                        return_codes.append(
+                            orchestrate.run_all(
+                                "",
+                                workspace,
+                                "survey",
+                                resume=True,
+                                skip_pre_research=True,
+                            )
+                        )
+            self.assertNotEqual(return_codes[0], 0, stdout.getvalue())
+            self.assertNotEqual(return_codes[1], 0, stdout.getvalue())
+            add.assert_not_called()
+            checkpoint = json.loads(
+                layout.orchestration_state_path.read_text(encoding="utf-8")
+            )
+            self.assertEqual(checkpoint["phase"], "gap_analysis")
+            combined_output = stdout.getvalue() + stderr.getvalue()
+            self.assertIn("gap analysis output", stderr.getvalue().lower())
+            self.assertIn("missing", stderr.getvalue().lower())
+            self.assertNotIn("Research complete", combined_output)
+            self.assertNotIn('"action": "dispatch_subagent"', combined_output)
 
     def test_pre_initialization_transient_failure_retries_once_on_resume(self):
         original_init = orchestrate.pre_research_init

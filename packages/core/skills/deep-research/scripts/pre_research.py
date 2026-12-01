@@ -195,13 +195,61 @@ def _load_pre_research_state(layout: ResearchLayout) -> dict[str, Any] | None:
     return state
 
 
+def _valid_consolidated_handoff(layout: ResearchLayout) -> dict[str, Any] | None:
+    """Recognize only the old writer's complete consolidated output shape."""
+    output_path = layout.pre_research_path
+    if not output_path.exists() or not output_path.is_file():
+        return None
+    try:
+        output = json.loads(output_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(output, dict):
+        return None
+    if not isinstance(output.get("candidates"), list) or any(
+        not isinstance(candidate, dict) for candidate in output["candidates"]
+    ):
+        return None
+    if not isinstance(output.get("sources"), list) or any(
+        not isinstance(source, str) for source in output["sources"]
+    ):
+        return None
+    if not isinstance(output.get("summary"), str):
+        return None
+    return output
+
+
 def initialization_required(layout: ResearchLayout, query: str) -> bool:
-    """Retry absent initialization, or adopt a validated legacy queue safely."""
+    """Retry absent initialization, or adopt a validated legacy handoff safely."""
     state = _load_pre_research_state(layout)
+    queue_path = layout.loop_state_path(pre=True)
+
+    if (
+        state is not None
+        and not state.get("finalized")
+        and not os.path.lexists(queue_path)
+        and _valid_consolidated_handoff(layout) is not None
+    ):
+        # The original writer committed output and reset the queue but had no
+        # finalized marker. Its interrupted planning checkpoint is already a
+        # durable handoff, so adopt it rather than repeating pre-1.
+        recovered = dict(state)
+        recovered.setdefault("phase", "pre_research")
+        recovered.setdefault("query", query)
+        recovered.setdefault("max_pre_loops", DEFAULT_MAX_PRE_LOOPS)
+        recovered.setdefault("workspace", str(layout.workspace))
+        recovered.setdefault("started_at", datetime.now(timezone.utc).isoformat())
+        recovered["initialized"] = True
+        recovered["finalized"] = True
+        recovered.setdefault(
+            "finalized_at", datetime.now(timezone.utc).isoformat()
+        )
+        save_state(layout, recovered)
+        return False
+
     if state and (state.get("initialized") or state.get("finalized")):
         return False
 
-    queue_path = layout.loop_state_path(pre=True)
     if not os.path.lexists(queue_path):
         return True
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -234,6 +235,133 @@ def _gap_plan_definition(task: dict[str, Any]) -> str:
     return json.dumps(definition, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+_GAP_TASK_ID = re.compile(r"task-r[0-9]+-[0-9]+")
+_GAP_QUEUE_RUNTIME_FIELDS = frozenset(
+    {"id", "status", "attempts", "result", "completed_at", "last_error", "error"}
+)
+
+
+def _gap_queue_task(task: dict[str, Any]) -> dict[str, Any]:
+    """Build the exact canonical queue definition used by the shared engine."""
+    return {
+        "task_id": task["id"],
+        "type": task.get("type", "web"),
+        "item_id": task.get("item_id", ""),
+        "field_ids": task.get("field_ids", []),
+        "focus": task.get("focus", ""),
+        "description": task.get("focus", ""),
+    }
+
+
+def _gap_queue_definition(task: dict[str, Any]) -> str:
+    """Apply Task 1's stable-definition comparison without changing its engine."""
+    definition = {
+        key: value
+        for key, value in task.items()
+        if key not in _GAP_QUEUE_RUNTIME_FIELDS
+    }
+    return json.dumps(definition, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _gap_queue_snapshot(layout: ResearchLayout) -> list[dict[str, Any]] | None:
+    """Read an existing queue for preflight; the checked add remains authoritative."""
+    queue_path = layout.loop_state_path()
+    if not queue_path.exists():
+        # Retain the existing checked-add behavior for absent queues. There is no
+        # queue definition to preflight; the shared engine reports a missing loop.
+        return None
+    if not queue_path.is_file():
+        raise LayoutError(f"Research loop queue is not a regular file: {queue_path}")
+    try:
+        state = json.loads(queue_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise LayoutError(
+            f"Research loop queue is unreadable: {queue_path}: {exc}"
+        ) from exc
+    if not isinstance(state, dict) or not isinstance(state.get("tasks"), list):
+        raise LayoutError(
+            f"Research loop queue is invalid: {queue_path}: expected a tasks array"
+        )
+    if any(not isinstance(task, dict) for task in state["tasks"]):
+        raise LayoutError(
+            f"Research loop queue is invalid: {queue_path}: task rows must be objects"
+        )
+    return state["tasks"]
+
+
+def _preflight_gap_queue(new_tasks: list[dict[str, Any]], layout: ResearchLayout) -> None:
+    """Reject current queue conflicts before the plan's atomic replacement.
+
+    This is a non-mutating snapshot check, not cross-file atomicity. Every actual
+    handoff still uses Task 1's `add`, which locks, reloads, validates, and
+    atomically writes the queue. A concurrent change after this preflight can
+    therefore still make that checked add fail after the additive plan commit.
+    """
+    queue_tasks = _gap_queue_snapshot(layout)
+    if queue_tasks is None:
+        return
+
+    owners: dict[str, int] = {}
+    numeric_owners: dict[int, int] = {}
+    for index, task in enumerate(queue_tasks):
+        numeric_id = task.get("id")
+        if type(numeric_id) is not int or numeric_id < 1:
+            raise LayoutError(
+                f"Research loop queue task row {index} requires a positive integer id"
+            )
+        if numeric_id in numeric_owners:
+            raise LayoutError(
+                f"Research queue numeric id {numeric_id!r} is ambiguous at row {index}"
+            )
+        numeric_owners[numeric_id] = index
+        if "task_id" not in task:
+            continue
+        task_id = task["task_id"]
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise LayoutError(
+                f"Research loop queue task row {index} requires a non-empty string task_id"
+            )
+        if task_id in owners:
+            raise LayoutError(
+                f"Gap task {task_id!r} is ambiguous in the research queue"
+            )
+        owners[task_id] = index
+
+    # Simulate only the engine's identifier assignments in memory. This catches
+    # both string/numeric aliases and aliases created by a later task in the batch.
+    simulated_tasks = list(queue_tasks)
+    next_numeric_id = max(numeric_owners, default=0) + 1
+    for task in new_tasks:
+        candidate = _gap_queue_task(task)
+        task_id = candidate["task_id"]
+        match_index = owners.get(task_id)
+        if match_index is not None:
+            existing = simulated_tasks[match_index]
+            if _gap_queue_definition(existing) != _gap_queue_definition(candidate):
+                raise LayoutError(
+                    f"Gap task {task_id!r} conflicts with an existing queue task "
+                    "with a different definition"
+                )
+            continue
+
+        numeric_id = next_numeric_id
+        next_numeric_id += 1
+        new_aliases = {str(numeric_id), task_id}
+        for index, existing in enumerate(simulated_tasks):
+            existing_aliases = {str(existing["id"])}
+            if existing.get("task_id") is not None:
+                existing_aliases.add(existing["task_id"])
+            collisions = new_aliases & existing_aliases
+            if collisions:
+                alias = sorted(collisions)[0]
+                raise LayoutError(
+                    f"Gap task {task_id!r} is ambiguous: identifier alias {alias!r} "
+                    f"would be shared with research queue row {index}"
+                )
+        simulated_tasks.append({**candidate, "id": numeric_id})
+        owners[task_id] = len(simulated_tasks) - 1
+
+
 def add_gap_tasks(new_tasks: list[dict[str, Any]], layout: ResearchLayout) -> None:
     """Persist gap identities in the plan before reconciling their queue rows."""
     if not new_tasks:
@@ -266,18 +394,13 @@ def add_gap_tasks(new_tasks: list[dict[str, Any]], layout: ResearchLayout) -> No
             continue
         planned_tasks.append(candidate)
 
+    # Validate both sides of the current handoff before committing either one.
+    _preflight_gap_queue(new_tasks, layout)
     if len(planned_tasks) != len(existing_tasks):
         _atomic_write_json(layout.plan_path, {**plan, "tasks": planned_tasks})
 
     for task in new_tasks:
-        task_json = json.dumps({
-            "task_id": task["id"],
-            "type": task.get("type", "web"),
-            "item_id": task.get("item_id", ""),
-            "field_ids": task.get("field_ids", []),
-            "focus": task.get("focus", ""),
-            "description": task.get("focus", ""),
-        })
+        task_json = json.dumps(_gap_queue_task(task))
         result = subprocess.run(
             [sys.executable, str(LOOP_ENGINE), "add", layout.loop_skill(), task_json],
             check=False,
@@ -467,6 +590,87 @@ def _research_plan(layout: ResearchLayout) -> dict[str, Any]:
     return plan
 
 
+def _load_gap_report(layout: ResearchLayout) -> dict[str, Any]:
+    """Require the selected canonical/legacy report to be readable JSON."""
+    gap_path = layout.gap_path
+    if layout.legacy and not gap_path.exists():
+        gap_path = layout.storage_dir / "gap_report.json"
+    if not gap_path.exists() or not gap_path.is_file():
+        raise LayoutError(
+            "Gap analysis output is missing or not a readable regular file: "
+            f"{gap_path}"
+        )
+    try:
+        gap_report = json.loads(gap_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise LayoutError(
+            f"Gap analysis output is malformed or unreadable: {gap_path}: {exc}"
+        ) from exc
+    if not isinstance(gap_report, dict):
+        raise LayoutError(
+            f"Gap analysis output is malformed: {gap_path}: expected an object"
+        )
+    return gap_report
+
+
+def _reconcile_pending_gap_identities(
+    tasks: list[dict[str, Any]], layout: ResearchLayout
+) -> None:
+    """Upgrade pending legacy gap rows before any completion command is emitted."""
+    gap_rows = [
+        task
+        for task in tasks
+        if isinstance(task.get("task_id"), str)
+        and _GAP_TASK_ID.fullmatch(task["task_id"])
+    ]
+    if not gap_rows:
+        return
+
+    plan = _research_plan(layout)
+    plan_tasks = plan.get("tasks", [])
+    if not isinstance(plan_tasks, list) or any(
+        not isinstance(task, dict) for task in plan_tasks
+    ):
+        raise LayoutError("Research plan tasks must be an array of objects")
+
+    definitions: list[dict[str, Any]] = []
+    gap_report: dict[str, Any] | None = None
+    for queue_task in gap_rows:
+        task_id = queue_task["task_id"]
+        matches = [task for task in plan_tasks if task.get("id") == task_id]
+        if len(matches) > 1:
+            raise LayoutError(f"Gap task {task_id!r} is ambiguous in the research plan")
+        if matches:
+            # Reconcile the queue against the already-canonical identity too.
+            definitions.append(matches[0])
+            continue
+
+        # Pre-remediation writers persisted the complete definition only in the
+        # gap checkpoint. Adopt those recorded fields instead of inventing a
+        # partial identity from queue/runtime aliases.
+        if gap_report is None:
+            gap_report = _load_gap_report(layout)
+        checkpoint_tasks = gap_report.get("new_tasks", [])
+        if not isinstance(checkpoint_tasks, list) or any(
+            not isinstance(task, dict) for task in checkpoint_tasks
+        ):
+            raise LayoutError(
+                "Gap analysis output new_tasks must be an array of objects to "
+                f"reconcile legacy task {task_id!r}"
+            )
+        checkpoint_matches = [
+            task for task in checkpoint_tasks if task.get("id") == task_id
+        ]
+        if not checkpoint_matches:
+            raise LayoutError(
+                f"Cannot reconcile legacy gap task {task_id!r}: its complete "
+                "definition is absent from the gap checkpoint"
+            )
+        definitions.extend(checkpoint_matches)
+
+    add_gap_tasks(definitions, layout)
+
+
 def _subagent_dispatch(
     task: dict[str, Any], layout: ResearchLayout, date_str: str, year_str: str,
     plan: dict[str, Any],
@@ -555,6 +759,8 @@ def output_dispatch_instructions(
     tasks: list[dict[str, Any]], workspace: Path, layout: ResearchLayout
 ) -> None:
     """Output structured, host-neutral instructions for native subagent dispatch."""
+    _reconcile_pending_gap_identities(tasks, layout)
+
     # Reuse the completion command's canonical path validation.
     from deep_research import _findings_path
 
@@ -807,27 +1013,14 @@ def _run_all(
         if rc != 0:
             return rc
 
-        gap_path = layout.gap_path
-        if layout.legacy and not gap_path.exists():
-            gap_path = layout.storage_dir / "gap_report.json"
-        if gap_path.exists():
-            try:
-                gap_report = json.loads(gap_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                raise LayoutError(
-                    f"Gap analysis output is malformed or unreadable: {gap_path}: {exc}"
-                ) from exc
-            if not isinstance(gap_report, dict):
-                raise LayoutError(
-                    f"Gap analysis output is malformed: {gap_path}: expected an object"
-                )
-            if gap_report.get("should_continue"):
-                add_gap_tasks(gap_report.get("new_tasks", []), layout)
-                state["phase"] = "dispatch"
-                state["loop"] += 1
-                save_state(layout, state)
-                plan_template = state.get("template", template)
-                return run_all(query, workspace, plan_template, resume=True, skip_pre_research=True)
+        gap_report = _load_gap_report(layout)
+        if gap_report.get("should_continue"):
+            add_gap_tasks(gap_report.get("new_tasks", []), layout)
+            state["phase"] = "dispatch"
+            state["loop"] += 1
+            save_state(layout, state)
+            plan_template = state.get("template", template)
+            return run_all(query, workspace, plan_template, resume=True, skip_pre_research=True)
 
         state["phase"] = "merging"
         save_state(layout, state)
