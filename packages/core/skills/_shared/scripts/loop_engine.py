@@ -22,52 +22,202 @@ State machine per task:
 import json
 import os
 import sys
+import tempfile
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 MAX_ATTEMPTS = 3
 LOOP_BASE = Path(".omagents") / "loops"
+TASK_RUNTIME_FIELDS = frozenset(
+    {"id", "status", "attempts", "result", "completed_at", "last_error", "error"}
+)
+
+
+class LoopEngineError(Exception):
+    """A user-facing queue validation or transition error."""
 
 
 def _state_path(skill):
-    return LOOP_BASE / skill / "tasks.json"
+    if not isinstance(skill, str) or not skill.strip():
+        raise LoopEngineError("Skill must be a non-empty string")
+    skill_path = Path(skill)
+    if not skill_path.parts or skill_path.is_absolute() or ".." in skill_path.parts:
+        raise LoopEngineError(f"Invalid skill path: {skill!r}")
+    path = LOOP_BASE / skill_path / "tasks.json"
+    base = LOOP_BASE.resolve()
+    try:
+        path.resolve().relative_to(base)
+    except (OSError, ValueError) as exc:
+        raise LoopEngineError(f"Skill path escapes the loop store: {skill!r}") from exc
+    return path
+
+
+def _parse_json(value, label):
+    try:
+        return json.loads(value)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise LoopEngineError(f"Invalid {label} JSON: {exc}") from exc
+
+
+def _validate_task_shape(task, index):
+    if not isinstance(task, dict):
+        raise LoopEngineError(f"Task row {index} must be an object")
+    if "id" in task and (type(task["id"]) is not int or task["id"] < 1):
+        raise LoopEngineError(f"Task row {index} id must be a positive integer")
+    if "task_id" in task and (
+        not isinstance(task["task_id"], str) or not task["task_id"].strip()
+    ):
+        raise LoopEngineError(f"Task row {index} task_id must be a non-empty string")
+
+
+def _validate_unique_ids(tasks):
+    seen_ids = set()
+    seen_task_ids = set()
+    for index, task in enumerate(tasks):
+        task_id = task.get("task_id")
+        if task_id is not None:
+            if task_id in seen_task_ids:
+                raise LoopEngineError(f"Duplicate task_id {task_id!r} at row {index}")
+            seen_task_ids.add(task_id)
+        numeric_id = task["id"]
+        if numeric_id in seen_ids:
+            raise LoopEngineError(f"Duplicate numeric id {numeric_id} at row {index}")
+        seen_ids.add(numeric_id)
+
+
+def _refresh_stats(state):
+    tasks = state["tasks"]
+    retried = state["stats"].get("retried", 0)
+    state["stats"] = {
+        "total": len(tasks),
+        "pending": sum(task["status"] == "pending" for task in tasks),
+        "completed": sum(task["status"] == "completed" for task in tasks),
+        "blocked": sum(task["status"] == "blocked" for task in tasks),
+        "retried": retried,
+    }
+
+
+def _validate_state(state):
+    if not isinstance(state, dict):
+        raise LoopEngineError("Loop state must be an object")
+    tasks = state.get("tasks")
+    stats = state.get("stats")
+    if not isinstance(tasks, list):
+        raise LoopEngineError("Loop state tasks must be a list")
+    if not isinstance(stats, dict):
+        raise LoopEngineError("Loop state stats must be an object")
+    for index, task in enumerate(tasks):
+        _validate_task_shape(task, index)
+        if "id" not in task:
+            raise LoopEngineError(f"Task row {index} requires a numeric id")
+        if task.get("status") not in {"pending", "completed", "blocked"}:
+            raise LoopEngineError(f"Task row {index} has an invalid status")
+        if type(task.get("attempts")) is not int or task["attempts"] < 0:
+            raise LoopEngineError(f"Task row {index} attempts must be a non-negative integer")
+    _validate_unique_ids(tasks)
+    if "retried" in stats and (type(stats["retried"]) is not int or stats["retried"] < 0):
+        raise LoopEngineError("Loop stats retried must be a non-negative integer")
+    _refresh_stats(state)
 
 
 def _load(skill):
     path = _state_path(skill)
     if not path.exists():
-        print(json.dumps({"error": f"No loop found for '{skill}'. Run 'init' first."}))
-        sys.exit(1)
-    return json.loads(path.read_text(encoding="utf-8"))
+        raise LoopEngineError(f"No loop found for '{skill}'. Run 'init' first.")
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise LoopEngineError(f"Unable to load loop '{skill}': {exc}") from exc
+    _validate_state(state)
+    return state
+
+
+@contextmanager
+def _queue_lock(skill):
+    path = _state_path(skill)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(path.name + ".lock")
+    with open(lock_path, "a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+
+            lock_file.seek(0, os.SEEK_END)
+            if lock_file.tell() == 0:
+                lock_file.write(b"\0")
+                lock_file.flush()
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def _save(skill, state):
     path = _state_path(skill)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+    _refresh_stats(state)
+    temp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temp_file:
+            temp_name = temp_file.name
+            json.dump(state, temp_file, indent=2, ensure_ascii=False)
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+        os.replace(temp_name, path)
+        temp_name = None
+    finally:
+        if temp_name is not None:
+            try:
+                os.unlink(temp_name)
+            except FileNotFoundError:
+                pass
 
 
 def cmd_init(skill, tasks_json):
-    tasks = json.loads(tasks_json)
-    for i, t in enumerate(tasks):
-        t.setdefault("id", i + 1)
-        t["status"] = "pending"
-        t["attempts"] = 0
-    state = {
-        "skill": skill,
-        "created_at": datetime.now().isoformat(),
-        "updated_at": datetime.now().isoformat(),
-        "tasks": tasks,
-        "stats": {
-            "total": len(tasks),
-            "pending": len(tasks),
-            "completed": 0,
-            "blocked": 0,
-            "retried": 0,
-        },
-    }
-    _save(skill, state)
-    print(f"Initialized {len(tasks)} tasks for '{skill}' at {_state_path(skill)}")
+    with _queue_lock(skill):
+        tasks = _parse_json(tasks_json, "task list")
+        if not isinstance(tasks, list):
+            raise LoopEngineError("Task list must be a JSON array")
+        for index, task in enumerate(tasks):
+            _validate_task_shape(task, index)
+        for index, task in enumerate(tasks):
+            task.setdefault("id", index + 1)
+            task["status"] = "pending"
+            task["attempts"] = 0
+        now = datetime.now().isoformat()
+        state = {
+            "skill": skill,
+            "created_at": now,
+            "updated_at": now,
+            "tasks": tasks,
+            "stats": {
+                "total": len(tasks),
+                "pending": len(tasks),
+                "completed": 0,
+                "blocked": 0,
+                "retried": 0,
+            },
+        }
+        _validate_state(state)
+        _save(skill, state)
+        print(f"Initialized {len(tasks)} tasks for '{skill}' at {_state_path(skill)}")
 
 
 def cmd_next(skill):
@@ -91,54 +241,55 @@ def _find_task_by_id(state, task_id):
 
 
 def cmd_complete(skill, task_id, result=""):
-    state = _load(skill)
-    task = _find_task_by_id(state, task_id)
-    if task:
+    with _queue_lock(skill):
+        state = _load(skill)
+        task = _find_task_by_id(state, task_id)
+        if task is None:
+            raise LoopEngineError(f"Task {task_id} not found")
+        if task["status"] == "completed":
+            print(f"Task {task_id} already completed; no changes")
+            return
+        if task["status"] != "pending":
+            raise LoopEngineError(f"Task {task_id} is {task['status']}; cannot complete")
         task["status"] = "completed"
         task["result"] = result
         task["completed_at"] = datetime.now().isoformat()
-        state["stats"]["completed"] += 1
-        state["stats"]["pending"] -= 1
         state["updated_at"] = datetime.now().isoformat()
         _save(skill, state)
         print(f"Task {task_id} completed: {result}")
-        return
-    print(f"Task {task_id} not found")
 
 
 def cmd_fail(skill, task_id, error=""):
-    state = _load(skill)
-    task = _find_task_by_id(state, task_id)
-    if task:
+    with _queue_lock(skill):
+        state = _load(skill)
+        task = _find_task_by_id(state, task_id)
+        if task is None:
+            raise LoopEngineError(f"Task {task_id} not found")
+        if task["status"] != "pending":
+            raise LoopEngineError(f"Task {task_id} is {task['status']}; cannot fail")
         task["attempts"] += 1
         task["last_error"] = error
         if task["attempts"] >= MAX_ATTEMPTS:
             task["status"] = "blocked"
             task["error"] = error
-            state["stats"]["blocked"] += 1
-            state["stats"]["pending"] -= 1
             print(f"Task {task_id} BLOCKED after {MAX_ATTEMPTS} attempts: {error}")
         else:
             task["status"] = "pending"
             state["stats"]["retried"] += 1
-            print(
-                f"Task {task_id} retry {task['attempts']}/{MAX_ATTEMPTS}: {error}"
-            )
+            print(f"Task {task_id} retry {task['attempts']}/{MAX_ATTEMPTS}: {error}")
         state["updated_at"] = datetime.now().isoformat()
         _save(skill, state)
-        return
-    print(f"Task {task_id} not found")
 
 
 def cmd_status(skill):
     state = _load(skill)
-    s = state["stats"]
+    stats = state["stats"]
     print(
-        f"Total: {s['total']} | "
-        f"Completed: {s['completed']} | "
-        f"Pending: {s['pending']} | "
-        f"Blocked: {s['blocked']} | "
-        f"Retried: {s['retried']}"
+        f"Total: {stats['total']} | "
+        f"Completed: {stats['completed']} | "
+        f"Pending: {stats['pending']} | "
+        f"Blocked: {stats['blocked']} | "
+        f"Retried: {stats['retried']}"
     )
 
 
@@ -156,32 +307,57 @@ def cmd_summary(skill):
         elif task.get("attempts", 0) > 0:
             extra = f"  (attempts: {task['attempts']})"
         print(f"{icon} #{task['id']} {desc}{extra}")
-    s = state["stats"]
-    print(f"\nCompleted: {s['completed']}/{s['total']} | Blocked: {s['blocked']} | Pending: {s['pending']}")
+    stats = state["stats"]
+    print(
+        f"\nCompleted: {stats['completed']}/{stats['total']} | "
+        f"Blocked: {stats['blocked']} | Pending: {stats['pending']}"
+    )
 
 
 def cmd_reset(skill):
-    path = _state_path(skill)
-    if path.exists():
-        path.unlink()
-        print(f"Reset loop for '{skill}'")
-    else:
-        print(f"No loop found for '{skill}'")
+    with _queue_lock(skill):
+        path = _state_path(skill)
+        if path.exists():
+            path.unlink()
+            print(f"Reset loop for '{skill}'")
+        else:
+            print(f"No loop found for '{skill}'")
+
+
+def _task_definition(task):
+    definition = {
+        key: value for key, value in task.items() if key not in TASK_RUNTIME_FIELDS
+    }
+    return json.dumps(
+        definition, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
 
 
 def cmd_add(skill, task_json):
-    state = _load(skill)
-    task = json.loads(task_json)
-    max_id = max((t["id"] for t in state["tasks"]), default=0)
-    task["id"] = max_id + 1
-    task["status"] = "pending"
-    task["attempts"] = 0
-    state["tasks"].append(task)
-    state["stats"]["total"] += 1
-    state["stats"]["pending"] += 1
-    state["updated_at"] = datetime.now().isoformat()
-    _save(skill, state)
-    print(f"Added task #{task['id']} to '{skill}'")
+    with _queue_lock(skill):
+        state = _load(skill)
+        task = _parse_json(task_json, "task")
+        _validate_task_shape(task, 0)
+        if "task_id" in task:
+            existing = next(
+                (row for row in state["tasks"] if row.get("task_id") == task["task_id"]),
+                None,
+            )
+            if existing is not None:
+                if _task_definition(existing) != _task_definition(task):
+                    raise LoopEngineError(
+                        f"Task {task['task_id']!r} already exists with a different definition"
+                    )
+                print(f"Task {task['task_id']!r} already exists; no changes")
+                return
+        max_id = max((row["id"] for row in state["tasks"]), default=0)
+        task["id"] = max_id + 1
+        task["status"] = "pending"
+        task["attempts"] = 0
+        state["tasks"].append(task)
+        state["updated_at"] = datetime.now().isoformat()
+        _save(skill, state)
+        print(f"Added task #{task['id']} to '{skill}'")
 
 
 COMMANDS = {
@@ -207,7 +383,11 @@ def main():
         sys.exit(1)
     cmd = sys.argv[1]
     args = sys.argv[2:]
-    COMMANDS[cmd](args)
+    try:
+        COMMANDS[cmd](args)
+    except LoopEngineError as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        sys.exit(1)
 
 
 if __name__ == "__main__":
