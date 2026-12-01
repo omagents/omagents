@@ -18,6 +18,7 @@ Phases:
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -35,6 +36,14 @@ SKILL_DIR = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = SKILL_DIR / "scripts"
 LOOP_ENGINE = SKILL_DIR.parent / "_shared" / "scripts" / "loop_engine.py"
 PRE_RESEARCH_SCRIPT = SCRIPTS_DIR / "pre_research.py"
+
+_LOOP_ENGINE_SPEC = importlib.util.spec_from_file_location(
+    "omagents_deep_research_loop_engine", LOOP_ENGINE
+)
+_LOOP_ENGINE_MODULE = importlib.util.module_from_spec(_LOOP_ENGINE_SPEC)
+_LOOP_ENGINE_SPEC.loader.exec_module(_LOOP_ENGINE_MODULE)
+LoopEngineError = _LOOP_ENGINE_MODULE.LoopEngineError
+validate_loop_state = _LOOP_ENGINE_MODULE.validate_state
 
 
 def now() -> str:
@@ -180,6 +189,25 @@ def _research_batch_size(plan: dict[str, Any]) -> int:
     return batch_size
 
 
+def _read_research_queue(queue_path: Path) -> dict[str, Any]:
+    """Read and authoritatively validate one exact durable queue snapshot."""
+    try:
+        state = json.loads(queue_path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise LayoutError(f"Research loop queue is missing: {queue_path}") from exc
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise LayoutError(f"Research loop queue is unreadable: {queue_path}: {exc}") from exc
+    try:
+        # Use the shared engine's read contract, including its deliberate legacy
+        # alias behavior. Validation refreshes stats only in this parsed snapshot.
+        validate_loop_state(state)
+    except LoopEngineError as exc:
+        raise LayoutError(
+            f"Research loop queue is invalid: {queue_path}: {exc}"
+        ) from exc
+    return state
+
+
 def get_pending_tasks(layout: ResearchLayout) -> list[dict[str, Any]]:
     """Read the complete pending set from the durable loop queue.
 
@@ -189,29 +217,13 @@ def get_pending_tasks(layout: ResearchLayout) -> list[dict[str, Any]]:
     interpreted as proof that this complete pending set has drained.
     """
     queue_path = layout.loop_state_path()
-    try:
-        state = json.loads(queue_path.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise LayoutError(f"Research loop queue is missing: {queue_path}") from exc
-    except (OSError, json.JSONDecodeError) as exc:
-        raise LayoutError(f"Research loop queue is unreadable: {queue_path}: {exc}") from exc
-    if not isinstance(state, dict) or not isinstance(state.get("tasks"), list):
-        raise LayoutError(f"Research loop queue is invalid: {queue_path}: expected a tasks array")
+    state = _read_research_queue(queue_path)
     tasks = state["tasks"]
     for index, task in enumerate(tasks):
-        if not isinstance(task, dict):
-            raise LayoutError(
-                f"Research loop queue is invalid: {queue_path}: task row {index} must be an object"
-            )
         task_id = task.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip():
             raise LayoutError(
                 f"Research loop queue is invalid: {queue_path}: task row {index} requires a non-empty string task_id"
-            )
-        status = task.get("status")
-        if not isinstance(status, str) or not status.strip():
-            raise LayoutError(
-                f"Research loop queue is invalid: {queue_path}: task row {index} requires a non-empty string status"
             )
     return [task for task in tasks if task["status"] == "pending"]
 
@@ -1311,6 +1323,12 @@ def _run_all(
         }
         save_state(layout, state)
 
+    # Validate and retain the exact dispatch snapshot before touching the
+    # checkpoint. A malformed queue must not advance or even rewrite state.
+    pending_tasks: list[dict[str, Any]] | None = None
+    if state["phase"] == "dispatch":
+        pending_tasks = get_pending_tasks(layout)
+
     state["last_resumed_at"] = now()
     save_state(layout, state)
 
@@ -1368,9 +1386,11 @@ def _run_all(
         plan = json.loads(layout.plan_path.read_text(encoding="utf-8"))
         batch_size = _research_batch_size(plan)
 
-        pending = get_pending_tasks(layout)
-        if pending:
-            output_dispatch_instructions(pending[:batch_size], workspace, layout)
+        if pending_tasks is None:
+            # Planning can enter dispatch during this same invocation.
+            pending_tasks = get_pending_tasks(layout)
+        if pending_tasks:
+            output_dispatch_instructions(pending_tasks[:batch_size], workspace, layout)
             return 0  # Pause - agent needs to dispatch subagents
 
         state["phase"] = "gap_analysis"

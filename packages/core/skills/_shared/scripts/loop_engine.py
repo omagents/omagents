@@ -171,6 +171,12 @@ def _validate_state(state, reject_id_aliases=False):
     _refresh_stats(state)
 
 
+def validate_state(state, reject_id_aliases=False):
+    """Validate one parsed queue snapshot and refresh its in-memory row stats."""
+    _validate_state(state, reject_id_aliases=reject_id_aliases)
+    return state
+
+
 def _load(skill):
     path = _state_path(skill)
     if not path.exists():
@@ -179,7 +185,7 @@ def _load(skill):
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise LoopEngineError(f"Unable to load loop '{skill}': {exc}") from exc
-    _validate_state(state)
+    validate_state(state)
     return state
 
 
@@ -278,7 +284,7 @@ def cmd_init(skill, tasks_json):
                 "retried": 0,
             },
         }
-        _validate_state(state, reject_id_aliases=True)
+        validate_state(state, reject_id_aliases=True)
         _save(skill, state)
         print(f"Initialized {len(tasks)} tasks for '{skill}' at {_state_path(skill)}")
 
