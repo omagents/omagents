@@ -812,6 +812,66 @@ test("legitimate non-overlapping symlinked public workspace remains supported", 
   assert.ok(!fs.existsSync(path.join(publicTarget, "plan.json")))
 })
 
+test("symlink followed by dot-dot selects the physical workspace without overwriting its lexical parent", (t) => {
+  const base = makeProject(t)
+  const project = path.join(base, "project")
+  const control = path.join(base, "control")
+  const external = path.join(base, "external")
+  const linkTarget = path.join(external, "child")
+  fs.mkdirSync(project)
+  fs.mkdirSync(control)
+  fs.mkdirSync(linkTarget, { recursive: true })
+  const workspaceLink = path.join(project, "link")
+  if (!makeDirectorySymlink(t, linkTarget, workspaceLink)) return
+  const protectedPlanPath = path.join(project, "plan.json")
+  const protectedPlan = Buffer.from('{"query":"protected-legacy"}\n', "utf-8")
+  fs.writeFileSync(protectedPlanPath, protectedPlan)
+
+  runPython(DEEP_RESEARCH, ["plan", "--query", "Direct external", "--workspace", external], control)
+  const directRunId = path.basename(runDir(control))
+  const spelledWorkspace = workspaceLink + path.sep + ".."
+  const result = runPython(
+    DEEP_RESEARCH,
+    ["plan", "--query", "WRONG_WORKSPACE_WRITE", "--workspace", spelledWorkspace],
+    project,
+    null
+  )
+
+  const actualProtectedPlan = fs.readFileSync(protectedPlanPath)
+  assert.ok(
+    actualProtectedPlan.equals(protectedPlan),
+    `Lexical parent's protected legacy plan was overwritten: ${actualProtectedPlan.toString("utf-8")}`
+  )
+  assert.strictEqual(
+    result.status,
+    0,
+    `Physical external workspace was not planned successfully:\n${result.stdout}\n${result.stderr}`
+  )
+  const aliasedRun = runDir(project)
+  assert.strictEqual(
+    path.basename(aliasedRun),
+    directRunId,
+    "Symlink/.. and direct external spellings selected different runs"
+  )
+  const aliasedPlan = JSON.parse(fs.readFileSync(path.join(aliasedRun, "plan.json"), "utf-8"))
+  assert.strictEqual(aliasedPlan.query, "WRONG_WORKSPACE_WRITE")
+  assert.ok(!fs.existsSync(path.join(external, "plan.json")))
+
+  const repeated = runPython(
+    DEEP_RESEARCH,
+    ["plan", "--query", "WRONG_WORKSPACE_WRITE", "--workspace", spelledWorkspace],
+    project,
+    null
+  )
+  assert.strictEqual(
+    repeated.status,
+    0,
+    `Existing physical external run was rejected through its symlink/.. spelling:\n${repeated.stdout}\n${repeated.stderr}`
+  )
+  assert.ok(fs.readFileSync(protectedPlanPath).equals(protectedPlan))
+  assert.strictEqual(path.basename(runDir(project)), directRunId)
+})
+
 for (const origin of ["original-cwd", "nested-cwd"]) {
   test(`valid plan cannot hide mismatched orchestration checkpoint during ${origin} resume`, (t) => {
     const project = makeProject(t)

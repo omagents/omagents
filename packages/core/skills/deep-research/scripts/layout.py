@@ -37,7 +37,7 @@ class ResearchLayout:
         if not workspace_path.is_absolute():
             workspace_path = caller_root / workspace_path
         workspace_anchor = Path(os.path.abspath(workspace_path))
-        workspace_path = workspace_anchor.resolve()
+        workspace_path = workspace_path.resolve()
 
         # Check both the spelled path and its physical identity before any new
         # or legacy marker reads. Resolving first would erase internal anchors.
@@ -67,8 +67,11 @@ class ResearchLayout:
         else:
             legacy = any(path.exists() for path in legacy_markers)
 
+        # The lexical anchor guards spelled internal paths above, but a
+        # symlink followed by .. can give it a different physical identity.
+        # Candidate storage must overlap the requested physical workspace.
         if not legacy and any(
-            _identities_overlap(storage, (workspace_anchor, workspace_path))
+            _identities_overlap(storage, (workspace_path,))
             for storage in (run_dir, loop_dir)
         ):
             _raise_workspace_overlap(workspace_path)
@@ -284,18 +287,24 @@ def _reject_internal_workspace_anchor(*workspaces: Path) -> None:
 def _reject_existing_storage_overlap(
     workspace_anchor: Path, workspace: Path, caller_root: Path
 ) -> None:
-    workspace_identities = (workspace_anchor, workspace)
     for candidate in (caller_root, *caller_root.parents):
         storage_roots = (
             candidate / ".omagents" / "deep-research",
             candidate / ".omagents" / "loops",
         )
-        if any(
-            storage.exists()
-            and _identities_overlap(storage, workspace_identities)
-            for storage in storage_roots
-        ):
-            _raise_workspace_overlap(workspace)
+        for storage in storage_roots:
+            if not storage.exists():
+                continue
+            # Preserve both physical containment directions. The lexical
+            # anchor only adds protection for paths spelled inside storage;
+            # it is not the public parent of a resolved symlink/.. workspace.
+            physical_overlap = _identities_overlap(storage, (workspace,))
+            lexical_internal_anchor = any(
+                workspace_anchor.is_relative_to(storage_identity)
+                for storage_identity in _path_identities(storage)
+            )
+            if physical_overlap or lexical_internal_anchor:
+                _raise_workspace_overlap(workspace)
 
 
 def _identities_overlap(
