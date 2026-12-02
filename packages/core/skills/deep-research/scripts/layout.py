@@ -14,6 +14,17 @@ class LayoutError(ValueError):
     """Raised when public and internal storage would overlap."""
 
 
+def _resolve_workspace_physical(path: Path) -> Path:
+    """Resolve links before parent traversal, including on normpath-first hosts."""
+    resolved = Path(path.anchor).resolve()
+    for part in path.parts[1:]:
+        if part == "..":
+            resolved = resolved.parent
+        elif part != ".":
+            resolved = (resolved / part).resolve()
+    return resolved
+
+
 @dataclass(frozen=True)
 class ResearchLayout:
     """Resolved public and internal paths for one research workspace."""
@@ -37,7 +48,7 @@ class ResearchLayout:
         if not workspace_path.is_absolute():
             workspace_path = caller_root / workspace_path
         workspace_anchor = Path(os.path.abspath(workspace_path))
-        workspace_path = workspace_path.resolve()
+        workspace_path = _resolve_workspace_physical(workspace_path)
 
         # Check both the spelled path and its physical identity before any new
         # or legacy marker reads. Resolving first would erase internal anchors.
