@@ -19,12 +19,12 @@ async function readManifest() {
 test("package identity, built ESM entry, and exact Core dependency are aligned", async () => {
   const manifest = await readManifest()
   assert.equal(manifest.name, "@omagents/omagents-dsh")
-  assert.equal(manifest.version, "0.18.1")
+  assert.equal(manifest.version, "0.18.2")
   assert.equal(manifest.type, "module")
   assert.equal(manifest.main, "./dist/host/index.js")
   assert.equal(manifest.exports["."].default, "./dist/host/index.js")
   assert.equal(manifest.exports["."].types, "./dist/host/index.d.ts")
-  assert.equal(manifest.dependencies["@omagents/core"], "0.18.1")
+  assert.equal(manifest.dependencies["@omagents/core"], "0.18.2")
   assert.equal(manifest.dependencies["@omagents/omagents"], undefined)
   assert.equal(manifest.dependencies["@omagents/omagents-codex"], undefined)
   assert.equal(manifest.exports["./client"].default, "./dist/client.js")
@@ -69,9 +69,7 @@ test("bundle patch inserts a bare package-root row and DSH engine range is relea
   const manifest = await readManifest()
   assert.equal(manifest.dsh.bundle.patch, "./cordis.patch.yml")
   const patch = yaml.load(await readFile(resolve(packageDir, "cordis.patch.yml"), "utf8"))
-  assert.deepEqual(patch, [
-    { insert: [{ id: "omagents", name: "@omagents/omagents-dsh" }] },
-  ])
+  assert.deepEqual(patch, [{ insert: [{ id: "omagents", name: "@omagents/omagents-dsh" }] }])
   assert.equal(patch[0].id, undefined, "a root insert must not target an existing entry")
   const [row] = patch[0].insert
   assert.equal(row.name.includes("/dist/"), false)

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.2] - 2026-12-02
+
+### Fixed
+
+- **Windows symlink/junction parent traversal:** Deep Research now resolves each workspace component before applying a following `..`, preventing Windows' normalization-first `Path.resolve()` from discarding a junction and selecting its lexical parent. This closes the remaining 0.18.1 hole that could overwrite an unrelated legacy `plan.json`, and keeps direct and aliased spellings on the same physical run. Aliases resolving into internal run/loop storage still fail before mutation; ordinary parent traversal, missing path components, legitimate linked workspaces, legacy storage, and repeat-run recovery remain supported.
+
 ## [0.18.1] - 2026-12-02
 
 ### Fixed

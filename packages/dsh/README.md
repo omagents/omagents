@@ -104,7 +104,7 @@ npm run test:packed
 npm run test:browser
 ```
 
-Current release-candidate verification includes local **Linux x64** with the default pinned **`chromium_headless_shell-1254`** and main CI run **`44712737977`** on Linux, macOS, and Windows with the default pinned Chromium. All six Unit/packed and DSH Web jobs passed.
+Current 0.18.2 release-candidate verification includes local **Linux x64** with the default pinned **`chromium_headless_shell-1254`** and PR CI run **`46791326081`** on Linux, macOS, and Windows with the default pinned Chromium. All six Unit/packed and DSH Web jobs passed.
 
 ## License
 
