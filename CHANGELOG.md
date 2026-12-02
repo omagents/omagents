@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.1] - 2026-12-02
+
+### Fixed
+
+- **Shared loop queue integrity and durable state:** queue mutations now use per-queue interprocess locking, locked reloads, and same-directory atomic replacement with failure cleanup. Authoritative row/state validation rejects malformed tasks and stats, ambiguous aliases, conflicting duplicates, unknown IDs, and terminal-state regressions while preserving valid legacy numeric and generic queue rows.
+
+- **Deep Research exact-run layout and workspace safety:** nested working directories recover the exact run ID instead of a slug-prefix match. Canonical workspace, checkpoint, queue, and storage identity checks plus physical symlink/`..` resolution prevent wrong-run and legacy-workspace overwrites. Existing legacy workspaces, unnamespaced queues, and old checkpoints retain their safe recovery paths without implicit migration.
+
+- **Evidence-backed completion and fail-closed orchestration:** explicit task completion now requires contained findings bound to the selected task and a confirmed queue transition. Helper return codes, checkpoint writes, and gap output identity/schema/freshness are checked so missing, malformed, stale, or failed handoffs cannot advance to gap analysis, reporting, packaging, or a false completion announcement.
+
+- **Recoverable pre-research and gap scheduling:** durable schedule reconciliation covers no/partial/all-add interruptions and the pre-research queue-add/checkpoint-counter gap, including old-writer states without new metadata. The exact consumed queue snapshot is validated through the shared engine contract, scheduled identities remain unique, invalid batch sizes fail closed, and retirement waits for the complete pending set to drain. Recovery therefore dispatches the required `pre-3` instead of skipping it and does not prematurely finalize, retire rounds, or drift iteration counters.
+
 ## [0.18.0] - 2026-11-30
 
 ### Fixed
