@@ -878,6 +878,137 @@ test("symlink followed by dot-dot selects the physical workspace without overwri
   assert.strictEqual(path.basename(runDir(project)), directRunId)
 })
 
+test("interior symlink traversal and missing tails select the physical workspace", (t) => {
+  const base = makeProject(t)
+  const project = path.join(base, "project")
+  const control = path.join(base, "control")
+  const external = path.join(base, "external")
+  const linkTarget = path.join(external, "child")
+  const lexicalWorkspace = path.join(project, "topic")
+  fs.mkdirSync(project)
+  fs.mkdirSync(control)
+  fs.mkdirSync(linkTarget, { recursive: true })
+  fs.mkdirSync(lexicalWorkspace)
+  const workspaceLink = path.join(project, "link")
+  if (!makeDirectorySymlink(t, linkTarget, workspaceLink)) return
+  const protectedPlanPath = path.join(lexicalWorkspace, "plan.json")
+  const protectedPlan = Buffer.from('{"query":"protected-nested-legacy"}\n', "utf-8")
+  fs.writeFileSync(protectedPlanPath, protectedPlan)
+
+  const externalWorkspace = path.join(external, "topic")
+  runPython(
+    DEEP_RESEARCH,
+    ["plan", "--query", "Direct nested external", "--workspace", externalWorkspace],
+    control
+  )
+  const directRunId = path.basename(runDir(control))
+  const spelledWorkspace =
+    workspaceLink + path.sep + ".." + path.sep + "missing" + path.sep + ".." + path.sep + "topic"
+  const result = runPython(
+    DEEP_RESEARCH,
+    ["plan", "--query", "Aliased nested external", "--workspace", spelledWorkspace],
+    project,
+    null
+  )
+
+  const actualProtectedPlan = fs.readFileSync(protectedPlanPath)
+  assert.ok(
+    actualProtectedPlan.equals(protectedPlan),
+    `Interior traversal overwrote the lexical workspace's legacy plan: ${actualProtectedPlan.toString("utf-8")}`
+  )
+  assert.strictEqual(
+    result.status,
+    0,
+    `Physical nested external workspace was not planned successfully:\n${result.stdout}\n${result.stderr}`
+  )
+  const aliasedRun = runDir(project)
+  assert.strictEqual(path.basename(aliasedRun), directRunId)
+  const aliasedPlan = JSON.parse(fs.readFileSync(path.join(aliasedRun, "plan.json"), "utf-8"))
+  assert.strictEqual(aliasedPlan.query, "Aliased nested external")
+  assert.ok(!fs.existsSync(path.join(externalWorkspace, "plan.json")))
+})
+
+test("ordinary dot-dot without a symlink retains lexical parent semantics", (t) => {
+  const project = makeProject(t)
+  const child = path.join(project, "child")
+  fs.mkdirSync(child)
+  const legacyPlanPath = path.join(project, "plan.json")
+  fs.writeFileSync(legacyPlanPath, '{"query":"before-ordinary-parent"}\n', "utf-8")
+
+  runPython(
+    DEEP_RESEARCH,
+    ["plan", "--query", "Ordinary parent", "--workspace", child + path.sep + ".."],
+    project
+  )
+
+  const legacyPlan = JSON.parse(fs.readFileSync(legacyPlanPath, "utf-8"))
+  assert.strictEqual(legacyPlan.query, "Ordinary parent")
+})
+
+for (const targetKind of ["run", "loops"]) {
+  test(`symlink followed by dot-dot rejects internal ${targetKind} storage without mutation`, (t) => {
+    const base = makeProject(t)
+    const project = path.join(base, "project")
+    const aliasParent = path.join(base, "alias-parent")
+    fs.mkdirSync(project)
+    fs.mkdirSync(aliasParent)
+
+    runPython(
+      DEEP_RESEARCH,
+      ["run-all", "--query", "Protected plan", "--workspace", "topic", "--skip-pre-research"],
+      project
+    )
+    const internal = runDir(project)
+    const runId = path.basename(internal)
+    const originalPlanPath = path.join(internal, "plan.json")
+    const originalQueuePath = path.join(
+      project,
+      ".omagents",
+      "loops",
+      `deep-research-${runId}`,
+      "tasks.json"
+    )
+    const targetParent =
+      targetKind === "run"
+        ? path.join(internal, "nested")
+        : path.join(project, ".omagents", "loops", "deep-research-demo", "public")
+    const linkTarget = path.join(targetParent, "child")
+    fs.mkdirSync(linkTarget, { recursive: true })
+    const workspaceLink = path.join(aliasParent, "link")
+    if (!makeDirectorySymlink(t, linkTarget, workspaceLink)) return
+    const protectedLexicalPlanPath = path.join(aliasParent, "plan.json")
+    fs.writeFileSync(protectedLexicalPlanPath, '{"query":"protected-alias-parent"}\n', "utf-8")
+    const protectedPaths = [originalPlanPath, originalQueuePath, protectedLexicalPlanPath]
+    const originalBytes = new Map(protectedPaths.map((file) => [file, fs.readFileSync(file)]))
+
+    const result = runPython(
+      DEEP_RESEARCH,
+      [
+        "plan",
+        "--query",
+        "MUST_NOT_WRITE_INTERNAL_OR_LEXICAL_PLAN",
+        "--workspace",
+        workspaceLink + path.sep + "..",
+      ],
+      project,
+      null
+    )
+
+    for (const [file, bytes] of originalBytes) {
+      assert.deepStrictEqual(fs.readFileSync(file), bytes, `${file} was modified`)
+    }
+    assert.notStrictEqual(
+      result.status,
+      0,
+      `Internal ${targetKind} storage was accepted through symlink/..:\n${result.stdout}\n${result.stderr}`
+    )
+    assert.match(
+      `${result.stdout}\n${result.stderr}`,
+      /internal run or loop storage|separate child workspace/
+    )
+  })
+}
+
 for (const origin of ["original-cwd", "nested-cwd"]) {
   test(`valid plan cannot hide mismatched orchestration checkpoint during ${origin} resume`, (t) => {
     const project = makeProject(t)
