@@ -1,6 +1,6 @@
 {
   "name": "@omagents/omagents",
-  "version": "0.18.3",
+  "version": "0.18.4",
   "private": true,
   "description": "Opencode agent toolkit: bundled skills, MCP servers, parallel execution, and superpowers",
   "type": "module",

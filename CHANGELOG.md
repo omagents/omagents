@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.4] - 2026-12-04
+
+### Fixed
+
+- **Windows transient sharing failures during atomic state replacement:** the shared loop engine and both deep-research state writers now retry `os.replace` and cleanup unlinks when Windows reports a transient sharing violation (`ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`, or `ERROR_LOCK_VIOLATION`). Scanners, search indexers, and antivirus software can briefly hold a handle on a freshly written temporary file even though the queue lock serializes every writer, which intermittently failed concurrent queue mutations. Retries are bounded with exponential backoff, so real permission failures still surface and temporary files are still cleaned up after exhaustion.
+
 ## [0.18.3] - 2026-12-04
 
 ### Fixed

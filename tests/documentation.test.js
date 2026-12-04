@@ -58,7 +58,7 @@ test("every README language has exactly the approved host installation surface",
     assert.doesNotMatch(text, /npx\s+@omagents\/omagents\s+codex\b/, file)
     assert.doesNotMatch(text, /npx\s+@omagents\/omagents\s+opencode\b/, file)
     assert.ok(text.includes("@omagents/core"), `${file} must identify the shared Core package`)
-    assert.ok(text.includes("0.18.3"), `${file} must identify the aligned release candidate`)
+    assert.ok(text.includes("0.18.4"), `${file} must identify the aligned release candidate`)
   }
 })
 
@@ -626,11 +626,11 @@ test("README and AGENTS search guards reject every removed semantic clause", () 
 test("release guidance keeps four versions aligned and publishes Core before sequential hosts", () => {
   assert.deepEqual(
     PACKAGE_MANIFESTS.map((file) => readJson(file).version),
-    ["0.18.3", "0.18.3", "0.18.3", "0.18.3"]
+    ["0.18.4", "0.18.4", "0.18.4", "0.18.4"]
   )
   for (const file of HOST_MANIFESTS) {
     const pkg = readJson(file)
-    assert.equal(pkg.dependencies["@omagents/core"], "0.18.3", file)
+    assert.equal(pkg.dependencies["@omagents/core"], "0.18.4", file)
     for (const otherHost of PACKAGE_NAMES.slice(1)) {
       assert.equal(
         pkg.dependencies[otherHost],

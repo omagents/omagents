@@ -104,7 +104,7 @@ npm run test:packed
 npm run test:browser
 ```
 
-Current 0.18.3 release-candidate verification includes local **Linux x64** formatting, unit, pack, and packed-install gates; the tag-triggered publish workflow reruns the complete release gate including browser verification with the default pinned **`chromium_headless_shell-1254`** on Ubuntu before publishing. The prior 0.18.2 candidate passed PR CI run **`46791326081`** on Linux, macOS, and Windows with the default pinned Chromium.
+Current 0.18.4 release-candidate verification includes local **Linux x64** formatting, unit, pack, and packed-install gates; the tag-triggered publish workflow reruns the complete release gate including browser verification with the default pinned **`chromium_headless_shell-1254`** on Ubuntu before publishing. The prior 0.18.2 candidate passed PR CI run **`46791326081`** on Linux, macOS, and Windows with the default pinned Chromium.
 
 ## License
 
