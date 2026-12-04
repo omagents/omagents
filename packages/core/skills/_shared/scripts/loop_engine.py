@@ -40,6 +40,19 @@ WINDOWS_LOCK_RETRY_ERRNOS = frozenset(
         getattr(errno, "EDEADLOCK", errno.EDEADLK),
     }
 )
+# Windows scanners, search indexers, and antivirus software can hold a short
+# lived handle on a freshly written temporary file or its destination. A
+# MoveFileEx-backed os.replace then fails with ERROR_ACCESS_DENIED (5),
+# ERROR_SHARING_VIOLATION (32), or ERROR_LOCK_VIOLATION (33) even though the
+# queue lock serializes every writer. Retry only those transient sharing
+# failures, with a bounded budget so a real permission problem still surfaces.
+ATOMIC_REPLACE_ATTEMPTS = 20
+ATOMIC_REPLACE_INITIAL_DELAY = 0.025
+ATOMIC_REPLACE_MAX_DELAY = 0.1
+TRANSIENT_FILE_ERROR_ERRNOS = frozenset(
+    {errno.EACCES, errno.EPERM, errno.EBUSY, errno.EAGAIN}
+)
+TRANSIENT_FILE_ERROR_WINERRORS = frozenset({5, 32, 33})
 TASK_RUNTIME_FIELDS = frozenset(
     {"id", "status", "attempts", "result", "completed_at", "last_error", "error"}
 )
@@ -189,6 +202,40 @@ def _load(skill):
     return state
 
 
+def _is_transient_file_error(exc):
+    """Report whether a file operation failed for a recoverable sharing reason."""
+    winerror = getattr(exc, "winerror", None)
+    if winerror in TRANSIENT_FILE_ERROR_WINERRORS:
+        return True
+    return getattr(exc, "errno", None) in TRANSIENT_FILE_ERROR_ERRNOS
+
+
+def _retry_transient_file_operation(operation, *args):
+    """Run a file operation again while transient sharing errors persist."""
+    for attempt in range(1, ATOMIC_REPLACE_ATTEMPTS + 1):
+        try:
+            return operation(*args)
+        except OSError as exc:
+            if attempt == ATOMIC_REPLACE_ATTEMPTS or not _is_transient_file_error(exc):
+                raise
+            time.sleep(
+                min(
+                    ATOMIC_REPLACE_INITIAL_DELAY * (2 ** (attempt - 1)),
+                    ATOMIC_REPLACE_MAX_DELAY,
+                )
+            )
+
+
+def atomic_replace(source, target):
+    """Atomically replace a path, tolerating transient Windows sharing errors."""
+    _retry_transient_file_operation(os.replace, source, target)
+
+
+def atomic_unlink(path):
+    """Remove a path, tolerating transient Windows sharing errors."""
+    _retry_transient_file_operation(os.unlink, path)
+
+
 def _acquire_windows_lock(lock_file, msvcrt):
     while True:
         try:
@@ -249,12 +296,12 @@ def _save(skill, state):
             json.dump(state, temp_file, indent=2, ensure_ascii=False)
             temp_file.flush()
             os.fsync(temp_file.fileno())
-        os.replace(temp_name, path)
+        atomic_replace(temp_name, path)
         temp_name = None
     finally:
         if temp_name is not None:
             try:
-                os.unlink(temp_name)
+                atomic_unlink(temp_name)
             except FileNotFoundError:
                 pass
 
@@ -394,7 +441,7 @@ def cmd_reset(skill):
     with _queue_lock(skill):
         path = _state_path(skill)
         if path.exists():
-            path.unlink()
+            atomic_unlink(path)
             print(f"Reset loop for '{skill}'")
         else:
             print(f"No loop found for '{skill}'")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import io
 import json
 import os
@@ -613,6 +614,32 @@ print(layout.project_root)
             self.assertEqual(deep_research.command_arg(value), expected)
         with patch.object(orchestrate.os, "name", "nt"):
             self.assertEqual(orchestrate.command_arg(value), expected)
+
+    def test_atomic_json_writes_retry_transient_windows_sharing_errors(self):
+        for module in (orchestrate, pre_research):
+            engine = module._LOOP_ENGINE_MODULE
+            original_replace = engine.os.replace
+            calls = []
+
+            def flaky(source, target, _original=original_replace, _calls=calls):
+                _calls.append((source, target))
+                if len(_calls) <= 2:
+                    failure = PermissionError("transient sharing failure")
+                    failure.errno = errno.EACCES
+                    raise failure
+                return _original(source, target)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "state.json"
+                with (
+                    patch.object(engine.os, "replace", flaky),
+                    patch.object(engine, "ATOMIC_REPLACE_INITIAL_DELAY", 0),
+                    patch.object(engine, "ATOMIC_REPLACE_MAX_DELAY", 0),
+                ):
+                    module._atomic_write_json(path, {"ok": True})
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"ok": True})
+                self.assertEqual(len(calls), 3)
+                self.assertFalse(any(entry.name.endswith(".tmp") for entry in Path(tmp).iterdir()))
 
 
 if __name__ == "__main__":

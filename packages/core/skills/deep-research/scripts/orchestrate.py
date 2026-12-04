@@ -136,11 +136,14 @@ def _atomic_write_json(path: Path, value: dict[str, Any]) -> None:
             json.dump(value, temporary, indent=2, ensure_ascii=False)
             temporary.flush()
             os.fsync(temporary.fileno())
-        os.replace(temporary_path, path)
+        _LOOP_ENGINE_MODULE.atomic_replace(temporary_path, path)
         temporary_path = None
     finally:
         if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+            try:
+                _LOOP_ENGINE_MODULE.atomic_unlink(temporary_path)
+            except FileNotFoundError:
+                pass
 
 
 def state_path(layout: ResearchLayout) -> Path:

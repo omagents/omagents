@@ -659,6 +659,120 @@ print(json.dumps({"target": target, "result": "subsequent mutation succeeded"}))
   }
 })
 
+test("atomic replacement retries transient Windows sharing failures", (t) => {
+  const cwd = useTempDir(t)
+  for (const variant of ["errno", "winerror"]) {
+    const skill = `transient-replace-${variant}`
+    run(cwd, ["init", skill, JSON.stringify([{ description: "retry replacement" }])])
+    const script = `
+import errno
+import importlib.util
+import io
+import json
+import sys
+from contextlib import redirect_stdout
+
+spec = importlib.util.spec_from_file_location("loop_engine_under_test", sys.argv[1])
+engine = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(engine)
+engine.ATOMIC_REPLACE_INITIAL_DELAY = 0
+engine.ATOMIC_REPLACE_MAX_DELAY = 0
+skill = sys.argv[2]
+variant = sys.argv[3]
+original = engine.os.replace
+calls = {"count": 0}
+
+def flaky(source, target):
+    calls["count"] += 1
+    if calls["count"] <= 2:
+        failure = PermissionError("transient sharing failure")
+        if variant == "errno":
+            failure.errno = errno.EACCES
+        else:
+            failure.winerror = 32
+        raise failure
+    return original(source, target)
+
+engine.os.replace = flaky
+with redirect_stdout(io.StringIO()):
+    engine.cmd_complete(skill, "1", "retried replacement")
+print(json.dumps({"attempts": calls["count"]}))
+`
+    const result = spawnSync(resolvePythonCommand(), ["-c", script, ENGINE, skill, variant], {
+      cwd,
+      encoding: "utf-8",
+      env: process.env,
+      timeout: 20000,
+    })
+    assert.strictEqual(
+      result.status,
+      0,
+      `${variant} retry failed: ${result.stdout}\n${result.stderr}\n${result.error?.message || ""}`
+    )
+    assert.deepStrictEqual(JSON.parse(result.stdout), { attempts: 3 })
+    assert.strictEqual(loadState(cwd, skill).tasks[0].result, "retried replacement")
+    assert.ok(
+      fs.readdirSync(path.dirname(loopPath(cwd, skill))).every((name) => !name.endsWith(".tmp")),
+      `${variant} retry left a temporary file`
+    )
+  }
+})
+
+test("atomic replacement gives up after the bounded transient retry budget", (t) => {
+  const cwd = useTempDir(t)
+  const skill = "transient-replace-exhausted"
+  run(cwd, ["init", skill, JSON.stringify([{ description: "original" }])])
+  const before = fs.readFileSync(loopPath(cwd, skill))
+  const script = `
+import errno
+import importlib.util
+import io
+import json
+import sys
+from contextlib import redirect_stdout
+
+spec = importlib.util.spec_from_file_location("loop_engine_under_test", sys.argv[1])
+engine = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(engine)
+engine.ATOMIC_REPLACE_ATTEMPTS = 4
+engine.ATOMIC_REPLACE_INITIAL_DELAY = 0
+engine.ATOMIC_REPLACE_MAX_DELAY = 0
+skill = sys.argv[2]
+calls = {"count": 0}
+
+def always_sharing(source, target):
+    calls["count"] += 1
+    raise PermissionError(errno.EACCES, "persistent sharing failure")
+
+engine.os.replace = always_sharing
+try:
+    with redirect_stdout(io.StringIO()):
+        engine.cmd_complete(skill, "1", "must not persist")
+except PermissionError:
+    pass
+else:
+    raise AssertionError("persistent sharing failure did not escape")
+print(json.dumps({"attempts": calls["count"]}))
+`
+  const result = spawnSync(resolvePythonCommand(), ["-c", script, ENGINE, skill], {
+    cwd,
+    encoding: "utf-8",
+    env: process.env,
+    timeout: 20000,
+  })
+  assert.strictEqual(
+    result.status,
+    0,
+    `bounded retry failed: ${result.stdout}\n${result.stderr}\n${result.error?.message || ""}`
+  )
+  assert.deepStrictEqual(JSON.parse(result.stdout), { attempts: 4 })
+  assert.ok(fs.readFileSync(loopPath(cwd, skill)).equals(before), "queue changed after exhaustion")
+  assert.ok(
+    fs.readdirSync(path.dirname(loopPath(cwd, skill))).every((name) => !name.endsWith(".tmp")),
+    "temporary file survived exhausted retries"
+  )
+})
+
 test(
   "POSIX abnormal termination leaves a lock pathname but not a stale logical lock",
   { skip: process.platform === "win32" },
