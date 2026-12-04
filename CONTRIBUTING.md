@@ -120,7 +120,7 @@ npm run test:browser
 
 These commands build and inspect the four aligned tarballs, install them into isolated homes/profiles, and exercise the real DSH Host/Web composition without external model credentials. DSH users must receive built artifacts and never need to compile TypeScript or React source.
 
-**Current release-candidate verification scope:** the 0.18.2 candidate includes local **Linux x64** with the default pinned **`chromium_headless_shell-1254`** and PR CI run **`46791326081`** on Linux, macOS, and Windows with the default pinned Chromium. All six Unit/packed and DSH Web jobs passed.
+**Current release-candidate verification scope:** the 0.18.3 candidate was verified locally on Linux x64 with the formatting, unit, pack, and packed-install gates; the tag-triggered publish workflow reruns the complete release gate including browser verification with the default pinned `chromium_headless_shell-1254` on Ubuntu before publishing. The prior 0.18.2 candidate passed PR CI run **`46791326081`** on Linux, macOS, and Windows with the default pinned Chromium.
 
 ## Documentation Changes
 

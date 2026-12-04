@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.3] - 2026-12-04
+
+### Fixed
+
+- **Stale packed clean-room accumulation:** isolated verification clean rooms now record an owner PID marker and are pruned only when they match the expected prefix, are not the kept previous root, are real directories, are older than six hours, and have no live owner. Symlinked candidates are rejected before canonicalization, keep matching works across symlinked temp bases, removal failures are warnings rather than fatal errors, and unrelated temporary entries are never touched.
+
+- **Unbounded persistence diagnostics:** job-store and job-board failures now coalesce equivalent `code`/`operation`/`phase`/`message` entries, retain the first cause, and update `occurrences` plus `lastAt` instead of growing the list. Both lists are hard-capped at 100 entries, corrupt-store diagnostics survive write-failure trimming, and OpenCode status serialization exposes the coalesced fields when present.
+
+- **Complete JSONC installer parsing:** the OpenCode installer now handles a leading BOM, line and block comments outside strings, escaped quotes and backslashes, comment markers inside strings, and trailing commas after actual values. Block comments act as token separators, unterminated comments fail closed, and comma-only containers such as `[,]` or `{,}` remain invalid so malformed configs are never silently rewritten.
+
 ## [0.18.2] - 2026-12-02
 
 ### Fixed

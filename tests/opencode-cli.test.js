@@ -144,7 +144,7 @@ test("OpenCode CLI prints its package version without installing", (t) => {
 
   const result = runCli(["--version"], { cwd: tempProject, home: tempHome })
   assertSuccess(result)
-  assert.equal(result.stdout.trim(), "0.18.2")
+  assert.equal(result.stdout.trim(), "0.18.3")
   assert.equal(fs.existsSync(path.join(tempProject, "opencode.json")), false)
 })
 
