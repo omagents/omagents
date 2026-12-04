@@ -173,3 +173,94 @@ test("OpenCode CLI has a Node shebang and executable mode", () => {
     assert.notEqual(fs.statSync(CLI).mode & 0o111, 0)
   }
 })
+
+test("OpenCode CLI accepts comments, trailing commas, BOM, and comment markers in strings", (t) => {
+  const tempProject = makeTempDir(t, "omagents-opencode-project-")
+  const tempHome = makeTempDir(t, "omagents-opencode-home-")
+  const configPath = path.join(tempProject, "opencode.jsonc")
+  fs.writeFileSync(
+    configPath,
+    `\uFEFF{
+  // full-line comment
+  "plugin": ["@omagents/omagents"], /* block comment */
+  "settings": {
+    "url": "https://example.test/a//b",
+    "literal": "/* keep this */",
+    "escaped": "quote: \\" // not a comment",
+  },
+  "list": [1, 2,],
+}
+`,
+    "utf8"
+  )
+
+  const result = runCli([], { cwd: tempProject, home: tempHome })
+  assertSuccess(result)
+
+  const config = JSON.parse(fs.readFileSync(configPath, "utf8"))
+  assert.deepEqual(config.plugin, ["@omagents/omagents"])
+  assert.equal(config.websearch, false)
+  assert.deepEqual(config.settings, {
+    url: "https://example.test/a//b",
+    literal: "/* keep this */",
+    escaped: 'quote: " // not a comment',
+  })
+  assert.deepEqual(config.list, [1, 2])
+})
+
+test("OpenCode CLI leaves invalid JSONC unchanged", (t) => {
+  const tempProject = makeTempDir(t, "omagents-opencode-project-")
+  const tempHome = makeTempDir(t, "omagents-opencode-home-")
+  const configPath = path.join(tempProject, "opencode.jsonc")
+  const invalid = '{\n  "plugin": [\n}\n'
+  fs.writeFileSync(configPath, invalid, "utf8")
+
+  const result = runCli([], { cwd: tempProject, home: tempHome })
+  assert.notEqual(result.status, 0)
+  assert.equal(fs.readFileSync(configPath, "utf8"), invalid)
+})
+
+test("OpenCode CLI treats block comments as token separators", (t) => {
+  const tempProject = makeTempDir(t, "omagents-opencode-project-")
+  const tempHome = makeTempDir(t, "omagents-opencode-home-")
+  const configPath = path.join(tempProject, "opencode.jsonc")
+  const invalid = '{\n  "plugin": ["@omagents/omagents"],\n  "number": 1/* comment */.5\n}\n'
+  fs.writeFileSync(configPath, invalid, "utf8")
+
+  const result = runCli([], { cwd: tempProject, home: tempHome })
+  assert.notEqual(result.status, 0)
+  assert.equal(fs.readFileSync(configPath, "utf8"), invalid)
+})
+
+test("OpenCode CLI rejects an unterminated block comment", (t) => {
+  const tempProject = makeTempDir(t, "omagents-opencode-project-")
+  const tempHome = makeTempDir(t, "omagents-opencode-home-")
+  const configPath = path.join(tempProject, "opencode.jsonc")
+  const invalid = '{\n  "plugin": ["@omagents/omagents"]\n}/*\n'
+  fs.writeFileSync(configPath, invalid, "utf8")
+
+  const result = runCli([], { cwd: tempProject, home: tempHome })
+  assert.notEqual(result.status, 0)
+  assert.equal(fs.readFileSync(configPath, "utf8"), invalid)
+})
+
+test("OpenCode CLI leaves comma-only containers unchanged", async (t) => {
+  const cases = [
+    ["array", '{\n  "plugin": [,]\n}\n'],
+    ["object", '{\n  "plugin": ["@omagents/omagents"],\n  "settings": {,}\n}\n'],
+    ["commented", '{\n  "plugin": [ /* before */ , /* after */ ]\n}\n'],
+  ]
+
+  for (const [name, invalid] of cases) {
+    await t.test(name, (t) => {
+      const tempProject = makeTempDir(t, "omagents-opencode-project-")
+      const tempHome = makeTempDir(t, "omagents-opencode-home-")
+      const configPath = path.join(tempProject, "opencode.jsonc")
+      fs.writeFileSync(configPath, invalid, "utf8")
+
+      const result = runCli([], { cwd: tempProject, home: tempHome })
+      assert.notEqual(result.status, 0)
+      assert.equal(fs.readFileSync(configPath, "utf8"), invalid)
+    })
+  }
+})

@@ -4,6 +4,8 @@ import { basename, dirname, resolve } from "node:path"
 
 import { emptyJobSnapshot, validateJobSnapshot } from "./schema.js"
 
+const MAX_DIAGNOSTICS = 100
+
 function normalizeClock(clock) {
   if (clock === undefined) return Date.now
   if (typeof clock === "function") return clock
@@ -62,7 +64,7 @@ export class JsonJobStore {
         backupPath,
         cause: error,
       }
-      this.#diagnostics.push(diagnostic)
+      this.#recordDiagnostic(diagnostic)
       console.warn(`[JsonJobStore] ${diagnostic.message}`)
       return emptyJobSnapshot()
     }
@@ -109,7 +111,7 @@ export class JsonJobStore {
 
   #recordWriteFailure(error, { phase, snapshot }) {
     this.#writeFailure ??= error
-    this.#diagnostics.push({
+    this.#recordDiagnostic({
       code: "ERR_JOB_STORE_WRITE",
       operation: "save",
       phase,
@@ -117,6 +119,31 @@ export class JsonJobStore {
       message: `Job store ${phase} failure: ${error.message}`,
       cause: error,
     })
+  }
+
+  #recordDiagnostic(diagnostic) {
+    const existing = this.#diagnostics.find(
+      (entry) =>
+        entry.code === diagnostic.code &&
+        entry.operation === diagnostic.operation &&
+        entry.phase === diagnostic.phase &&
+        entry.message === diagnostic.message
+    )
+    if (existing) {
+      existing.occurrences += 1
+      existing.lastAt = this.#clock()
+      return
+    }
+
+    this.#diagnostics.push({
+      ...diagnostic,
+      occurrences: 1,
+      lastAt: this.#clock(),
+    })
+    while (this.#diagnostics.length > MAX_DIAGNOSTICS) {
+      const index = this.#diagnostics.findIndex((entry) => entry.code !== "ERR_JOB_STORE_CORRUPT")
+      this.#diagnostics.splice(index < 0 ? 0 : index, 1)
+    }
   }
 
   async #replace(serialized) {

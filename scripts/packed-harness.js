@@ -23,14 +23,117 @@ const CACHE_SEAL = path.join(OFFLINE_CACHE, "omagents-seed.json")
 const DSH_VERSION = "0.2.2-rc.5"
 const MCP_NAMES = ["agentmemory", "codegraph", "context7", "grep_app"]
 
+export const CLEAN_ROOM_PREFIX = "omagents-clean-room-"
+export const CLEAN_ROOM_OWNER_FILE = ".omagents-owner.json"
+export const DEFAULT_CLEAN_ROOM_MAX_AGE_MS = 6 * 60 * 60 * 1000
+
 function hash(value) {
   return createHash("sha256").update(value).digest("hex")
 }
 
-function temporaryRoot(prefix) {
-  const base = process.env.OMAGENTS_TEST_TMP ?? os.tmpdir()
-  fs.mkdirSync(base, { recursive: true })
-  return fs.realpathSync(fs.mkdtempSync(path.join(base, prefix)))
+function cleanRoomBase(base) {
+  const resolved = base ?? process.env.OMAGENTS_TEST_TMP ?? os.tmpdir()
+  fs.mkdirSync(resolved, { recursive: true })
+  return resolved
+}
+
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code === "EPERM"
+  }
+}
+
+function readCleanRoomOwner(directory) {
+  try {
+    const owner = JSON.parse(fs.readFileSync(path.join(directory, CLEAN_ROOM_OWNER_FILE), "utf8"))
+    return owner && typeof owner === "object" ? owner : null
+  } catch {
+    return null
+  }
+}
+
+function readPreviousCleanRoot() {
+  try {
+    const summary = JSON.parse(fs.readFileSync(CLEAN_ROOM_SUMMARY, "utf8"))
+    return typeof summary.cleanRoot === "string" ? summary.cleanRoot : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function resolvedPath(value) {
+  const absolute = path.resolve(value)
+  try {
+    return fs.realpathSync(absolute)
+  } catch {
+    return absolute
+  }
+}
+
+export function createCleanRoomRoot({
+  base,
+  prefix = CLEAN_ROOM_PREFIX,
+  pid = process.pid,
+  now = Date.now,
+} = {}) {
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(cleanRoomBase(base), prefix)))
+  fs.writeFileSync(
+    path.join(directory, CLEAN_ROOM_OWNER_FILE),
+    JSON.stringify({ pid, startedAt: now() })
+  )
+  return directory
+}
+
+export function pruneStaleCleanRooms({
+  base,
+  keep = [],
+  now = Date.now,
+  maxAgeMs = DEFAULT_CLEAN_ROOM_MAX_AGE_MS,
+  isProcessAlive: checkProcessAlive = isProcessAlive,
+  warn = (message) => console.warn(message),
+} = {}) {
+  const root = cleanRoomBase(base)
+  const kept = new Set(keep.filter(Boolean).map(resolvedPath))
+  const removed = []
+  let entries
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true })
+  } catch (error) {
+    warn(`Unable to scan clean-room base ${root}: ${error.message}`)
+    return removed
+  }
+
+  const current = now()
+  for (const entry of entries) {
+    if (!entry.name.startsWith(CLEAN_ROOM_PREFIX)) continue
+    const candidate = path.join(root, entry.name)
+    let stats
+    try {
+      stats = fs.lstatSync(candidate)
+    } catch {
+      continue
+    }
+    if (!stats.isDirectory() || stats.isSymbolicLink()) continue
+    if (kept.has(resolvedPath(candidate)) || kept.has(path.resolve(candidate))) continue
+
+    const owner = readCleanRoomOwner(candidate)
+    if (owner && Number.isInteger(owner.pid) && owner.pid > 0 && checkProcessAlive(owner.pid)) {
+      continue
+    }
+    const startedAt = owner && Number.isFinite(owner.startedAt) ? owner.startedAt : stats.mtimeMs
+    if (!Number.isFinite(startedAt) || current - startedAt < maxAgeMs) continue
+
+    try {
+      fs.rmSync(candidate, { recursive: true, force: true })
+      removed.push(candidate)
+    } catch (error) {
+      warn(`Unable to remove stale clean room ${candidate}: ${error.message}`)
+    }
+  }
+  return removed
 }
 
 function tarballDependency(artifact) {
@@ -339,10 +442,12 @@ function configureDshProfile(profileDirectory, cleanRoot) {
 }
 
 export async function prepareCleanRoom({ pack = false, echo = true } = {}) {
+  const previousRoot = readPreviousCleanRoot()
+  pruneStaleCleanRooms({ keep: previousRoot ? [previousRoot] : [] })
   if (pack || !fs.existsSync(PACK_MANIFEST)) await packAll({ echo })
   const packed = readPackManifest()
   const cache = await seedOfflineCache({ echo })
-  const cleanRoot = temporaryRoot("omagents-clean-room-")
+  const cleanRoot = createCleanRoomRoot()
   const home = path.join(cleanRoot, "home")
   const hostProject = path.join(cleanRoot, "hosts")
   const dshHome = path.join(cleanRoot, "dsh-home")

@@ -14,6 +14,109 @@ import os from "os"
 
 const USAGE = "Usage: npx @omagents/omagents [options]"
 
+function stripJsonComments(raw) {
+  let output = ""
+  let inString = false
+  let escaped = false
+
+  for (let index = 0; index < raw.length; index += 1) {
+    const character = raw[index]
+
+    if (inString) {
+      output += character
+      if (escaped) escaped = false
+      else if (character === "\\") escaped = true
+      else if (character === '"') inString = false
+      continue
+    }
+
+    if (character === '"') {
+      inString = true
+      output += character
+      continue
+    }
+
+    if (character === "/" && raw[index + 1] === "/") {
+      while (index < raw.length && raw[index] !== "\n") index += 1
+      if (index < raw.length) output += "\n"
+      continue
+    }
+
+    if (character === "/" && raw[index + 1] === "*") {
+      index += 2
+      let closed = false
+      while (index < raw.length) {
+        if (raw[index] === "*" && raw[index + 1] === "/") {
+          closed = true
+          break
+        }
+        if (raw[index] === "\n") output += "\n"
+        index += 1
+      }
+      if (!closed) throw new SyntaxError("Unterminated block comment")
+      index += 1
+      output += " "
+      continue
+    }
+
+    output += character
+  }
+
+  return output
+}
+
+function stripTrailingCommas(raw) {
+  let output = ""
+  let inString = false
+  let escaped = false
+
+  for (let index = 0; index < raw.length; index += 1) {
+    const character = raw[index]
+
+    if (inString) {
+      output += character
+      if (escaped) escaped = false
+      else if (character === "\\") escaped = true
+      else if (character === '"') inString = false
+      continue
+    }
+
+    if (character === '"') {
+      inString = true
+      output += character
+      continue
+    }
+
+    if (character === ",") {
+      let lookahead = index + 1
+      while (lookahead < raw.length && /\s/.test(raw[lookahead])) lookahead += 1
+      if (raw[lookahead] === "}" || raw[lookahead] === "]") {
+        let previous = index - 1
+        while (previous >= 0 && /\s/.test(raw[previous])) previous -= 1
+        const beforeComma = raw[previous]
+        if (
+          beforeComma !== undefined &&
+          beforeComma !== "[" &&
+          beforeComma !== "{" &&
+          beforeComma !== "," &&
+          beforeComma !== ":"
+        ) {
+          continue
+        }
+      }
+    }
+
+    output += character
+  }
+
+  return output
+}
+
+function parseJsonc(raw) {
+  const withoutBom = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
+  return JSON.parse(stripTrailingCommas(stripJsonComments(withoutBom)))
+}
+
 function findOpencodeConfig() {
   const candidates = [
     path.join(process.cwd(), "opencode.json"),
@@ -42,17 +145,7 @@ export async function setupOpencode(options = {}) {
     try {
       config = JSON.parse(raw)
     } catch {
-      // JSONC: strip line comments only outside strings (simplified:
-      // strip lines that start with optional whitespace + //)
-      const stripped = raw
-        .split("\n")
-        .map((line) => {
-          const trimmed = line.trimStart()
-          if (trimmed.startsWith("//")) return ""
-          return line
-        })
-        .join("\n")
-      config = JSON.parse(stripped)
+      config = parseJsonc(raw)
     }
   }
 

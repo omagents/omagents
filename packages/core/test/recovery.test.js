@@ -525,3 +525,63 @@ test("open validates restored records from any injected store", async (t) => {
     })
   }
 })
+
+test("equivalent board persistence failures coalesce into one diagnostic", async () => {
+  const store = new MemoryStore()
+  let nextId = 0
+  let now = 9_000
+  const board = await JobBoard.open({
+    store,
+    clock: () => now,
+    idGenerator: () => `coalesced-${nextId++}`,
+  })
+  let firstCause
+  store.save = () => {
+    const error = new Error("persistent write failure")
+    firstCause ??= error
+    return Promise.reject(error)
+  }
+
+  for (let index = 0; index < 5; index += 1) {
+    now = 9_000 + index
+    board.registerLaunch({
+      host: "host-a",
+      hostTaskId: `coalesced-${index}`,
+      parentSessionId: "parent-1",
+      agent: "explore",
+    })
+    await assert.rejects(board.flush(), /persistent write failure/)
+  }
+
+  const diagnostics = board.diagnostics.filter(
+    (entry) => entry.code === "ERR_JOB_BOARD_PERSIST"
+  )
+  assert.equal(diagnostics.length, 1)
+  assert.equal(diagnostics[0].occurrences, 5)
+  assert.equal(diagnostics[0].lastAt, 9_004)
+  assert.equal(diagnostics[0].cause, firstCause)
+})
+
+test("board persistence diagnostics stay capped", async () => {
+  const store = new MemoryStore()
+  let nextId = 0
+  let nextFailure = 0
+  const board = await JobBoard.open({
+    store,
+    clock: () => 9_000,
+    idGenerator: () => `capped-${nextId++}`,
+  })
+  store.save = () => Promise.reject(new Error(`distinct failure ${nextFailure++}`))
+
+  for (let index = 0; index < 105; index += 1) {
+    board.registerLaunch({
+      host: "host-a",
+      hostTaskId: `capped-${index}`,
+      parentSessionId: "parent-1",
+      agent: "explore",
+    })
+    await assert.rejects(board.flush(), /distinct failure/)
+  }
+
+  assert.equal(board.diagnostics.length, 100)
+})

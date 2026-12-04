@@ -335,11 +335,26 @@ export class JobBoard {
     ) {
       return
     }
+    const message = `Job board persistence ${operation} failure: ${error.message}`
+    const existing = this.#persistenceDiagnostics.find(
+      (diagnostic) =>
+        diagnostic.code === "ERR_JOB_BOARD_PERSIST" &&
+        diagnostic.operation === operation &&
+        diagnostic.message === message
+    )
+    if (existing) {
+      existing.occurrences += 1
+      existing.lastAt = this.now()
+      return
+    }
     this.#persistenceDiagnostics.push({
       code: "ERR_JOB_BOARD_PERSIST",
       operation,
-      message: `Job board persistence ${operation} failure: ${error.message}`,
+      message,
       cause: error,
+      occurrences: 1,
+      lastAt: this.now(),
     })
+    if (this.#persistenceDiagnostics.length > 100) this.#persistenceDiagnostics.shift()
   }
 }

@@ -13,6 +13,8 @@ function serializeDiagnostic(diagnostic) {
     ...(diagnostic.operation ? { operation: diagnostic.operation } : {}),
     ...(diagnostic.phase ? { phase: diagnostic.phase } : {}),
     ...(diagnostic.backupPath ? { backupPath: diagnostic.backupPath } : {}),
+    ...(diagnostic.occurrences !== undefined ? { occurrences: diagnostic.occurrences } : {}),
+    ...(diagnostic.lastAt !== undefined ? { lastAt: diagnostic.lastAt } : {}),
   }
 }
 

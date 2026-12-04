@@ -328,3 +328,63 @@ test("close drains every queued write and rejects later saves", async (t) => {
   assert.deepEqual(JSON.parse(await fs.readFile(filePath, "utf8")), createSnapshot())
   await assert.rejects(store.save(createSnapshot({ revision: 2 })), /closed/i)
 })
+
+test("equivalent write failures coalesce into one bounded diagnostic", async (t) => {
+  const directory = await createTempDirectory(t)
+  const blocker = join(directory, "blocker")
+  await fs.writeFile(blocker, "not a directory")
+  let now = 1_000
+  const store = new JsonJobStore({
+    filePath: join(blocker, "jobs.json"),
+    clock: () => now,
+  })
+
+  let firstCause
+  for (let revision = 1; revision <= 5; revision += 1) {
+    now = 1_000 + revision
+    const failure = await store.save(createSnapshot({ revision })).then(
+      () => undefined,
+      (error) => error
+    )
+    assert.ok(failure)
+    firstCause ??= failure
+  }
+
+  assert.equal(store.diagnostics.length, 1)
+  assert.equal(store.diagnostics[0].code, "ERR_JOB_STORE_WRITE")
+  assert.equal(store.diagnostics[0].occurrences, 5)
+  assert.equal(store.diagnostics[0].lastAt, 1_005)
+  assert.equal(store.diagnostics[0].cause, firstCause)
+})
+
+test("store diagnostics cap write failures but retain corrupt-store diagnostics", async (t) => {
+  const directory = await createTempDirectory(t)
+  const filePath = join(directory, "jobs.json")
+  await fs.writeFile(filePath, "{invalid")
+  const store = new JsonJobStore({ filePath, clock: () => 2_000 })
+  await store.load()
+
+  for (let version = 2; version <= 106; version += 1) {
+    await assert.rejects(store.save({ version, revision: version, jobs: [] }))
+  }
+
+  assert.equal(store.diagnostics.length, 100)
+  assert.ok(store.diagnostics.some((entry) => entry.code === "ERR_JOB_STORE_CORRUPT"))
+  assert.ok(store.diagnostics.every((entry) => entry.occurrences >= 1))
+})
+
+test("store diagnostics stay bounded when every diagnostic is corrupt-store", async (t) => {
+  const directory = await createTempDirectory(t)
+  const filePath = join(directory, "jobs.json")
+  const store = new JsonJobStore({ filePath, clock: () => 3_000 })
+  t.mock.method(console, "warn", () => {})
+
+  for (let index = 0; index < 105; index += 1) {
+    await fs.writeFile(filePath, "{invalid", "utf8")
+    await store.load()
+  }
+
+  assert.equal(store.diagnostics.length, 100)
+  assert.ok(store.diagnostics.every((entry) => entry.code === "ERR_JOB_STORE_CORRUPT"))
+  assert.ok(store.diagnostics.every((entry) => entry.occurrences === 1))
+})
