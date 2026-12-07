@@ -480,8 +480,31 @@ function injectBoardIntoParts(board, sessionID, parts, { cloneReferencePart = fa
   if (owned) {
     if (boardText) owned.text = formatJobBoardBlock(boardText)
     else parts.splice(parts.indexOf(owned), 1)
-  } else if (boardText) {
-    parts.unshift(createBoardPart(parts, formatJobBoardBlock(boardText), cloneReferencePart))
+  } else {
+    // Legacy boards were embedded in a text part alongside the user's words.
+    // Extract the block from the first part that carries the sentinel, keeping
+    // the surrounding text intact, then add the Board as its own part.
+    let legacyIndex = -1
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = parts[index]
+      if (part?.type !== "text" || typeof part.text !== "string") continue
+      if (!part.text.includes("SENTINEL: omagents-job-board-v1")) continue
+      legacyIndex = index
+      break
+    }
+
+    if (legacyIndex >= 0) {
+      const part = parts[legacyIndex]
+      const replaced = replaceExistingJobBoard(part.text, "")
+      if (replaced === undefined) return
+      part.text = replaced
+      if (part.text === "") parts.splice(legacyIndex, 1)
+      if (boardText) {
+        parts.unshift(createBoardPart(parts, formatJobBoardBlock(boardText), cloneReferencePart))
+      }
+    } else if (boardText) {
+      parts.unshift(createBoardPart(parts, formatJobBoardBlock(boardText), cloneReferencePart))
+    }
   }
 
   const ownedAfter = parts.find(isOwnedBoardPart)
