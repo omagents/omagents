@@ -115,6 +115,7 @@ test("DSH prompt has native instructions and one dynamic running/pending Board s
   const dispose = registerDshContext(root, board, health)
   const agent = { id: "parent-1", session: { id: "parent-1" } }
   const assemblyContext = { agent, scope: agent }
+  const initialRevision = board.revision
   const first = await root.systemPrompt.assemble(assemblyContext)
   const firstPrompt = renderPrompt(first)
   const firstContext = renderContextSnapshot(first)
@@ -131,8 +132,8 @@ test("DSH prompt has native instructions and one dynamic running/pending Board s
   assert.match(firstContext, new RegExp(`${finished.alias}.*completed`))
   assert.match(firstContext, /Result: Useful result/)
   assert.doesNotMatch(firstContext, /Other parent objective/)
-  assert.equal(finished.notificationState, "injected")
-  const injectedRevision = board.revision
+  assert.equal(finished.notificationState, "pending")
+  assert.equal(board.revision, initialRevision)
 
   const second = await root.systemPrompt.assemble(assemblyContext)
   const secondContext = renderContextSnapshot(second)
@@ -140,8 +141,7 @@ test("DSH prompt has native instructions and one dynamic running/pending Board s
   assert.equal(occurrences(secondContext, "### Background Job Board"), 1)
   assert.match(secondContext, /#### Running/)
   assert.match(secondContext, /Objective: Running objective/)
-  assert.doesNotMatch(secondContext, /#### Pending outcomes/)
-  assert.doesNotMatch(secondContext, /Result: Useful result/)
+  assert.match(secondContext, /#### Pending outcomes/)
   assert.doesNotMatch(secondContext, /Other parent objective/)
 
   const refreshed = root.systemPrompt.refreshContext(first, assemblyContext)
@@ -150,9 +150,15 @@ test("DSH prompt has native instructions and one dynamic running/pending Board s
     1
   )
   assert.equal(occurrences(renderContextSnapshot(refreshed), "### Background Job Board"), 1)
-  assert.equal(board.revision, injectedRevision)
-  assert.equal(finished.notificationState, "injected")
-  assert.deepEqual(board.listPendingOutcomes("parent-1"), [])
+  assert.equal(finished.notificationState, "pending")
+  assert.equal(board.revision, initialRevision)
+  assert.match(renderContextSnapshot(first), /Result: Useful result/)
+  assert.match(renderContextSnapshot(second), /Result: Useful result/)
+  assert.match(renderContextSnapshot(refreshed), /Result: Useful result/)
+  assert.deepEqual(
+    board.listPendingOutcomes("parent-1").map((job) => job.id),
+    [finished.id]
+  )
   assert.equal(health.context.status, "ready")
   assert.equal(health.host.status, "ready")
 
@@ -338,7 +344,7 @@ test("a recovered outcome is injected once and acknowledged at the real parent t
   assert.match(firstText, /#### Pending outcomes/)
   assert.match(firstText, /Recovered parent outcome/)
   assert.doesNotMatch(firstText, /Other recovered parent outcome/)
-  assert.equal(restored.notificationState, "injected")
+  assert.equal(restored.notificationState, "pending")
   assert.equal(isolated.notificationState, "pending")
 
   await root.serial("agent/turn-stopping", {
