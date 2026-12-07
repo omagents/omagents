@@ -76,3 +76,40 @@ export function buildDshStatePreservationContext(board, parentSessionId) {
         ? `${DSH_STATE_PRESERVATION_NOTE}\n\n${boardContext}`
         : DSH_STATE_PRESERVATION_NOTE;
 }
+/**
+ * Match currently-pending recovered outcomes whose complete blocks are present in a
+ * committed runtime snapshot section. A block is its exact Core `job.id` row plus its
+ * `Objective` and applicable `Result`/`Error` detail lines; a row-only match never counts.
+ * Matching is parent-scoped and requires the OmAgents Board sentinel so arbitrary user text
+ * or another producer's section cannot advance notification state.
+ */
+export function matchCommittedOutcomeIds(board, parentSessionId, sectionText) {
+    if (!sectionText.includes("SENTINEL: omagents-job-board-v1"))
+        return [];
+    const pending = board.listPendingOutcomes(parentSessionId);
+    if (pending.length === 0)
+        return [];
+    const expected = buildJobBoardContext(board, parentSessionId);
+    const sectionStart = expected.indexOf("#### Pending outcomes");
+    if (sectionStart < 0)
+        return [];
+    const pendingSection = expected.slice(sectionStart);
+    const rows = pending.map((job) => `- ${job.alias} / ${job.id} / ${job.agent} / ${job.executionState}`);
+    const matched = [];
+    for (const job of pending) {
+        const row = `- ${job.alias} / ${job.id} / ${job.agent} / ${job.executionState}`;
+        const start = pendingSection.indexOf(row);
+        if (start < 0)
+            continue;
+        const laterRows = rows
+            .map((candidate) => pendingSection.indexOf(candidate))
+            .filter((index) => index > start);
+        const trailer = pendingSection.indexOf("Acknowledge completed jobs before your final response.", start);
+        const endCandidates = [...laterRows, ...(trailer < 0 ? [] : [trailer]), pendingSection.length];
+        const end = Math.min(...endCandidates);
+        const block = pendingSection.slice(start, end).trimEnd();
+        if (block.length > 0 && sectionText.includes(block))
+            matched.push(job.id);
+    }
+    return matched;
+}

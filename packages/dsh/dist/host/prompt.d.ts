@@ -10,3 +10,11 @@ export declare function buildDshTopLevelInstructions(isSubagent?: boolean): stri
 export declare const DSH_STATE_PRESERVATION_NOTE: string;
 /** Build a fresh required runtime snapshot; no compactable message history is consulted. */
 export declare function buildDshStatePreservationContext(board: DshJobBoard, parentSessionId?: string): string;
+/**
+ * Match currently-pending recovered outcomes whose complete blocks are present in a
+ * committed runtime snapshot section. A block is its exact Core `job.id` row plus its
+ * `Objective` and applicable `Result`/`Error` detail lines; a row-only match never counts.
+ * Matching is parent-scoped and requires the OmAgents Board sentinel so arbitrary user text
+ * or another producer's section cannot advance notification state.
+ */
+export declare function matchCommittedOutcomeIds(board: DshJobBoard, parentSessionId: string, sectionText: string): string[];
