@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **DSH recovered notification delivery:** a recovered outcome now becomes `injected` only after its complete block is present in the runtime snapshot committed to the owning parent session. Previously the first assembly marked it injected before the final refreshed snapshot, so a two-pass AgentLoop request could omit the notification entirely.
 
+- **OpenCode Job Board injection:** the Board is now a dedicated text part instead of being concatenated into the Superpowers bootstrap or user text. Replaying a transformed request no longer risks a duplicate bootstrap, legacy blocks are extracted without losing surrounding text, and an empty Board removes only its own part. This is a composition correctness fix, not a cache claim.
+
 ## [0.18.2] - 2026-12-02
 
 ### Fixed
