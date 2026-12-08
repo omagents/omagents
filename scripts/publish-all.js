@@ -5,13 +5,17 @@ import { checkRelease } from "./check-release.js"
 import { ROOT, runNpm } from "./pack-all.js"
 import { inspectReleaseArtifacts, readReleasePlan } from "./release-utils.js"
 
-export async function getPublishedVersion(pkg) {
+export async function getPublishedVersion(pkg, { runNpm: run = runNpm } = {}) {
   let stdout
   try {
-    ;({ stdout } = await runNpm(["view", `${pkg.name}@${pkg.version}`, "version", "--json"], {
-      cwd: ROOT,
-      echo: false,
-    }))
+    ;({ stdout } = await run(
+      // npm serves packuments with `cache-control: public, max-age=300`, so a
+      // plain `npm view` keeps returning the pre-publish 404 for five minutes.
+      // `--prefer-online` revalidates every attempt instead of trusting that
+      // cached document.
+      ["view", `${pkg.name}@${pkg.version}`, "version", "--json", "--prefer-online"],
+      { cwd: ROOT, echo: false }
+    ))
   } catch (error) {
     if (/\bE404\b|404 Not Found/i.test(error.message)) return null
     throw error
@@ -27,15 +31,17 @@ export async function publishArtifact(pkg, artifact, { root = ROOT, echo = true 
   await runNpm(["publish", artifact.tarball, "--access", "public"], { cwd: root, echo })
 }
 
-// npm returns "+ pkg@version" immediately after `npm publish`, but registry
-// propagation routinely takes a minute or more, so the confirmation budget is
-// ~5 minutes (29 waits × 10s) instead of the old 60s that forced manual reruns.
-export const REGISTRY_CONFIRM_ATTEMPTS = 30
+// npm now accepts a publish and finishes processing it server-side, printing
+// "Your package is being processed and may take a few minutes to become
+// available." A real 0.18.5 publish took ~6.5 minutes to surface, so the budget
+// is 15 minutes (90 waits × 10s) rather than the old ~5-minute window that
+// failed even though the publish had succeeded.
+export const REGISTRY_CONFIRM_ATTEMPTS = 91
 export const REGISTRY_CONFIRM_INTERVAL_MS = 10_000
 
 async function confirmRegistryVersion(
   pkg,
-  { getPublishedVersion, delay, attempts = REGISTRY_CONFIRM_ATTEMPTS }
+  { getPublishedVersion, delay, attempts = REGISTRY_CONFIRM_ATTEMPTS, echo = false }
 ) {
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const published = await getPublishedVersion(pkg)
@@ -43,7 +49,13 @@ async function confirmRegistryVersion(
     if (published !== null) {
       throw new Error(`Registry confirmation failed for ${pkg.name}@${pkg.version}`)
     }
-    if (attempt < attempts) await delay(REGISTRY_CONFIRM_INTERVAL_MS)
+    if (attempt < attempts) {
+      if (echo && attempt % 6 === 0) {
+        const elapsed = (attempt * REGISTRY_CONFIRM_INTERVAL_MS) / 1000
+        console.log(`Waiting for ${pkg.name}@${pkg.version} in npm (${elapsed}s elapsed)`)
+      }
+      await delay(REGISTRY_CONFIRM_INTERVAL_MS)
+    }
   }
   throw new Error(`Timed out waiting for ${pkg.name}@${pkg.version} in npm`)
 }
@@ -99,7 +111,7 @@ export async function publishAll({
     }
     if (echo) console.log(`Publishing ${pkg.name}@${pkg.version}`)
     await publishPackage(pkg, artifacts.get(pkg.id), { root, echo })
-    await confirmRegistryVersion(pkg, { getPublishedVersion: viewVersion, delay })
+    await confirmRegistryVersion(pkg, { getPublishedVersion: viewVersion, delay, echo })
     registry.set(pkg.id, pkg.version)
     results.push({ id: pkg.id, name: pkg.name, version: pkg.version, action: "published" })
   }

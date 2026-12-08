@@ -301,10 +301,11 @@ test("publisher confirms the exact Core registry version before publishing hosts
   const firstHostPublish = events.indexOf("publish:opencode")
   assert.equal(events[corePublish + 1], "view:core")
   assert.equal(events[corePublish + 2], `wait:${REGISTRY_CONFIRM_INTERVAL_MS}`)
-  // npm propagation can lag minutes: the default budget must cover at least 4 minutes.
+  // npm processes a publish asynchronously and also caches packuments for five
+  // minutes, so the default budget must comfortably exceed both windows.
   assert.ok(
-    REGISTRY_CONFIRM_INTERVAL_MS * (REGISTRY_CONFIRM_ATTEMPTS - 1) >= 4 * 60 * 1000,
-    "registry confirmation must allow at least four minutes of propagation"
+    REGISTRY_CONFIRM_INTERVAL_MS * (REGISTRY_CONFIRM_ATTEMPTS - 1) >= 15 * 60 * 1000,
+    "registry confirmation must allow at least fifteen minutes of processing/propagation"
   )
   assert.equal(events[corePublish + 3], "view:core")
   assert.ok(corePublish < firstHostPublish)
@@ -318,6 +319,80 @@ test("publisher confirms the exact Core registry version before publishing hosts
       ["dsh", "published"],
     ]
   )
+})
+
+test("getPublishedVersion revalidates the npm cache and maps a missing version to null", async () => {
+  const { getPublishedVersion } = await releasePublisher()
+  const calls = []
+  const version = await getPublishedVersion(
+    { name: "@omagents/core", version: "0.18.5" },
+    {
+      runNpm: async (args) => {
+        calls.push(args)
+        return { stdout: '"0.18.5"\n' }
+      },
+    }
+  )
+  assert.equal(version, "0.18.5")
+  assert.deepEqual(calls[0].slice(0, 2), ["view", "@omagents/core@0.18.5"])
+  assert.ok(
+    calls[0].includes("--prefer-online"),
+    "confirmation must bypass npm's five-minute packument cache"
+  )
+  assert.equal(
+    await getPublishedVersion(
+      { name: "@omagents/core", version: "0.18.5" },
+      {
+        runNpm: async () => {
+          throw new Error("npm error code E404")
+        },
+      }
+    ),
+    null
+  )
+})
+
+test("a slow registry that takes a minute to surface still confirms within budget", async () => {
+  const { publishAll } = await releasePublisher()
+  const version = readJson(path.join(ROOT, "package.json")).version
+  const registry = new Map()
+  const views = new Map()
+  const waits = []
+  // Simulate npm's async publish processing: the version stays invisible for
+  // 60 checks (10 minutes of the default 15-minute budget) before surfacing.
+  const lag = 60
+
+  const result = await publishAll({
+    root: ROOT,
+    execute: true,
+    releaseTag: RELEASE_TAG,
+    echo: false,
+    preflight: async () => {},
+    inspectArtifacts: async (plan) => fakeArtifacts(plan.version),
+    getPublishedVersion: async (pkg) => {
+      // The preflight pass runs before any publish, so every package is absent.
+      if (!registry.has(pkg.id)) return null
+      const count = (views.get(pkg.id) ?? 0) + 1
+      views.set(pkg.id, count)
+      return count > lag ? pkg.version : null
+    },
+    publishPackage: async (pkg) => registry.set(pkg.id, pkg.version),
+    delay: async (milliseconds) => waits.push(milliseconds),
+  })
+
+  assert.deepEqual(
+    result.map(({ id, action }) => [id, action]),
+    [
+      ["core", "published"],
+      ["opencode", "published"],
+      ["codex", "published"],
+      ["dsh", "published"],
+    ]
+  )
+  // Each package: one preflight view + `lag` confirmation views, i.e. `lag`
+  // waits, all inside the default attempt budget.
+  assert.equal(waits.length, 4 * lag)
+  assert.ok(waits.every((milliseconds) => milliseconds > 0))
 })
 
 test("resume skips registry-verified packages and never republishes them", async () => {
