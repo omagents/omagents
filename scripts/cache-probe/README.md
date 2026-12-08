@@ -5,7 +5,7 @@ measures, with a negative control, whether a part-level
 `cache: { type: "ephemeral" }` hint on a plugin-injected **user message content
 part** (the position Variant C uses) actually reaches the provider wire request
 as `cache_control` — and proves the `cache_control` is attributable to the
-manual hint rather than the provider's automatic `auto` policy. The four files
+manual hint rather than the provider's automatic `auto` policy. The files
 here are **not** product code and must not be shipped, installed, or referenced
 by any package manifest.
 
@@ -16,12 +16,13 @@ caching behaviour, or of a mergeable optimization.
 
 ## Files
 
-| File | Role |
-|------|------|
-| `analyze.mjs` | Pure analyzer (Task 1). Exports `classifyHint`, `normalizeUsage`, `runTotals`, `summarizeArms`, `evaluateGate`. No I/O, no network. |
-| `loopback.mjs` | Local Anthropic-Messages-compatible capture server (`startLoopback`). Records sanitized requests before responding with the minimal SSE stream the installed adapter needs to finish. |
-| `probe-plugin.js` | Disposable OpenCode V2 plugin (`{ id: "omagents-cache-probe", setup(ctx) }`) that appends a stable marked part plus a tail part to the last user message via `ctx.session.hook("context")`. |
-| `gate1.mjs` | Gate 1 orchestrator. Runs **hinted** and **control** modes in isolated trees, then `classifyHint` over each capture set. |
+| File              | Role                                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `analyze.mjs`     | Pure analyzer (Task 1). Exports `classifyHint`, `normalizeUsage`, `runTotals`, `summarizeArms`, `evaluateGate`. No I/O, no network.                                                                                                                                                                                                                                                               |
+| `loopback.mjs`    | Local Anthropic-Messages-compatible capture server (`startLoopback`). Records sanitized requests before responding with the minimal SSE stream the installed adapter needs to finish.                                                                                                                                                                                                             |
+| `probe-plugin.js` | Disposable OpenCode V2 plugin (`{ id: "omagents-cache-probe", setup(ctx) }`) that appends a stable marked part plus a tail part to the last user message via `ctx.session.hook("context")`.                                                                                                                                                                                                       |
+| `gate1.mjs`       | Gate 1 orchestrator. Runs **hinted** and **control** modes in isolated trees, then `classifyHint` over each capture set.                                                                                                                                                                                                                                                                          |
+| `replay.mjs`      | Gate 2 (Task 3) deterministic sequence replay. `buildSequences`/`renderVariant`/`replayVariant` replay the five fixed C3 sequences through the exact `@opencode/ai` translation path; `--dry-run` and `--wire-check` modes assert the variant contract without touching a real provider. Also exports the AI usage parser, budget guard, token-equivalence/pairing helpers, and the Gate 1 guard. |
 
 ## Recorded host facts
 
@@ -144,11 +145,11 @@ are replaced with `"[redacted]"`.
 
 ## Exit codes
 
-| Code | Meaning |
-|------|---------|
-| `0` | Attributable: hinted `markedTextFound && cacheControlFound` AND control `markedTextFound && !cacheControlFound` (with the stable block not last). |
-| `2` | Hint stripped/ignored: hinted lacks `cache_control`, or the control also shows one, or the marked text is missing/misplaced. |
-| `1` | Harness failure (either mode did not complete against the loopback, no capture, or an internal error). |
+| Code | Meaning                                                                                                                                           |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Attributable: hinted `markedTextFound && cacheControlFound` AND control `markedTextFound && !cacheControlFound` (with the stable block not last). |
+| `2`  | Hint stripped/ignored: hinted lacks `cache_control`, or the control also shows one, or the marked text is missing/misplaced.                      |
+| `1`  | Harness failure (either mode did not complete against the loopback, no capture, or an internal error).                                            |
 
 The JSON summary (also written to `gate1-result.json`) reports, per mode, the
 host and AI package versions, capture path, request count, the
@@ -171,3 +172,138 @@ The manual hint is **attributable**: on OpenCode 2.4.5 a part-level
 `cache: { type: "ephemeral" }` on a non-tail user-message content part survives
 the plugin `context` hook and the `anthropic-compatible` request lowering, and
 is not explained by the `auto` policy. The manual-hint variant may proceed.
+
+## Task 3: deterministic variant replay (`replay.mjs`)
+
+Gate 2 needs real provider requests for A/B/C variants of five fixed synthetic
+sequences (`no-board`, `board-update`, `board-remove`, `tool-append`,
+`fresh-turn`, three requests each). `replay.mjs` is the disposable harness that
+sends those requests through the **exact** `@opencode/ai@2.4.5` translation the
+host uses — `AI.make({ fetch })` → `anthropicCompatible({...}).model()` →
+`client.stream(input)` — never `client.request` and never POSTing hook-level
+JSON directly. It exists so the wire-level variant contract can be verified
+before any money is spent, and it is the only sanctioned way to run the Gate 2
+sequences.
+
+### Runtime install (one-time)
+
+The replay imports the real `@opencode/ai` `.js` files, so it needs an installed
+copy (Gate 1 only unpacked readable source). Install it with dependencies and
+`--ignore-scripts`, e.g. from this repo root:
+
+```bash
+mkdir -p .omagents/cache-experiments/ai-runtime
+cd .omagents/cache-experiments/ai-runtime
+npm install --ignore-scripts --no-save @opencode/ai@2.4.5
+```
+
+This leaves `node_modules/@opencode/ai` plus npm's hidden
+`node_modules/.package-lock.json`. `--wire-check` calls `verifyAiRuntime()`,
+which fails (exit `1`) unless `node_modules/@opencode/ai/package.json` reports
+version `2.4.5` **and** `node_modules/.package-lock.json` records the tarball
+integrity `sha512-RgG3uVyOAbq2d3wzWb4zULydn6fke7iVuuAQyf+GdtnWFMItuwvXGYnhI5PDvH7xKQtrZyYPVPLY+ESnX78a5g==`.
+The same check runs `opencode --version` locally (10-second bound) and requires
+that host semver to equal the `@opencode/ai` package version, so the replay is
+always the installed host's own adapter; the result records `hostVersion` and
+`hostVersionMatches`. It is memoized per process, so repeated `replayVariant`
+calls (and every `--wire-check` send) verify once. `replayVariant` also verifies
+before sending, so importing and calling it directly (Task 4) is checked too.
+`.omagents/` is gitignored; nothing here is committed or added to any
+`package.json`. `OMAGENTS_AI_RUNTIME_DIR` may override the default install path.
+
+### Modes
+
+```bash
+node scripts/cache-probe/replay.mjs --dry-run     # pure; no host process, no HTTP
+node scripts/cache-probe/replay.mjs --wire-check  # local loopback; no external network
+```
+
+**`--dry-run`** (exit `0` on success) asserts, from pure data structures: the
+declared request counts; the first request of each sequence is the single
+`warmup` (excluded from measured totals); every later request is a cumulative
+extension (with distinct appended content for `no-board` and `tool-append`); the
+fixed-width run ID sits at the start of the first stable text part, before the
+bootstrap; Variant A places the Board at the front, Variant B at the tail with no
+hint, Variant C at the tail with a manual hint on the stable part immediately
+before the Board (and never on the Board); per-variant normalization is identical
+across A/B/C for **every** request (not just the last); and the pairing helper
+links a candidate run to a same-sequence arm-`A` baseline. It also reports the
+`chars/4` stable-prefix estimate and never claims the run-ID slot is
+token-equivalent.
+
+**`--wire-check`** (exit `0` on success) starts the local loopback and replays
+`board-update` and `tool-append` for all three variants through the real AI
+client, then asserts on the captured Anthropic wire bodies: the Board is the
+first block for A and the last block for B/C; B's stable block before the Board
+carries no `cache_control`; C's stable block carries `cache_control` while
+C's Board block does not. It also pins the four-breakpoint claim the manual hint
+relies on: B has no manual hint, so `auto` spends its fourth breakpoint on the
+conversation tail (the Board itself), while C's manual hint consumes that slot
+and its Board stays unhinted. Normalized structures are identical across A/B/C
+after run-ID → placeholder and Board/cache-field removal.
+
+The wire check also asserts that every measured request's normalized usage has
+numeric `inputTokens` and `outputTokens` (the loopback returns `0` input /
+`2` output; `0` is valid), returns a per-POST raw request SHA-256 alongside every
+wire body, and asserts every captured request hostname is loopback. The loopback
+is closed and no outbound traffic leaves `127.0.0.1`.
+
+Variant C is fail-closed against Gate 1: the real replay path calls
+`assertGate1Passed()`, which requires the Gate 1 artifact at
+`.omagents/cache-experiments/gate1/gate1-result.json` with `ok: true`,
+`stripped: false`, `hinted.cacheControlFound: true`,
+`control.cacheControlFound: false`, and a matching `aiPackage.version`. Run Gate
+1 first; `--wire-check` and any Variant C replay need that artifact.
+
+The usage parser (`parseAnthropicStreamUsage`) merges every SSE `data:` frame as
+`message.usage ?? usage`, right-biased so `message_delta` overrides
+`message_start` while preserving native Anthropic field names
+(`input_tokens`, `output_tokens`, `cache_read_input_tokens`,
+`cache_creation_input_tokens`, ...). The captured body is read from a
+synchronously-created clone whose promise is awaited only after the stream loop,
+so TTFT reflects real streaming rather than full-body buffering.
+
+### Budget guard
+
+`replayVariant` refuses before sending unless `budget.authorized === true` and
+`budget.maxRequests >= requests.length`. It fails closed: unless
+`budget.allowRemote === true`, the `baseURL` must be parseable and its hostname
+must be loopback. A missing, relative, or unparseable `baseURL` is refused rather
+than falling through to a provider default, and the capture wrapper independently
+rejects any outbound request whose URL hostname is not loopback. `--wire-check`
+never sets `allowRemote`, so a real provider run is impossible from this harness
+unless an explicit authorized budget opts in.
+
+### Stable-prefix minimum (Task 4)
+
+The default synthetic stable payload is small. `buildSequences({ runId,
+stablePadTokens })` deterministically appends identical padding (after the
+run-ID/bootstrap) to grow it, and `replayVariant({ ..., minimumStableTokens })`
+throws when the estimate is below the requested minimum. The estimate is a
+documented `ceil(chars / 4)` approximation, **not** a tokenizer, and is recorded
+in the summary/return value with the padding amount. Task 4 must pass the
+selected model's documented cacheable minimum and prove token equivalence with a
+tokenizer or a calibration request; it must never treat the estimate as proof.
+`--dry-run` and `--wire-check` keep the default (no padding).
+
+### Token equivalence (recorded, not claimed)
+
+Run records carry `tokenEquivalence: { verified, method, calibration }`,
+defaulting to `{ verified: false, method: null, calibration: null }`. A record may
+set `verified: true` only with a non-empty `method` or a calibration result with
+`equalInputTokens: true`; `makeRunRecord` refuses an unsubstantiated claim. Fixed
+width over a fixed alphabet is **not** evidence that an 8-char ID tokenizes
+identically across arms — establishing that is Task 4's separate calibration
+step and is never asserted here.
+
+### Pairing helper (Task 4)
+
+`makeRunRecord` builds the documented run-record shape
+(`{ arm, sequence, id, measured, wholeRunCost, pairsWith, cacheReadTokens,
+tokenEquivalence }`), and `pairRuns(candidate, baseline)` sets `pairsWith` to a
+same-sequence arm-`A` baseline's id. It rejects a non-`A` baseline, a sequence
+mismatch, and — by default — any unverified `tokenEquivalence` on either record.
+Pairing unverified runs is possible only with the explicit
+`{ allowUnverifiedPair: true }` simulation switch; such a pair is never treated
+as verified. Task 4 must perform the calibration request before pairing B/C
+against A.
