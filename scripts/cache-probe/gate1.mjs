@@ -78,8 +78,7 @@ function hostVersionSync(bin) {
 // host ships its own bundled copy and this package is never added to any
 // package.json.
 function aiPackageInfo() {
-  const pkgDir =
-    process.env.OMAGENTS_GATE1_AI_PACKAGE_DIR || join(gate1Dir, "ai-package")
+  const pkgDir = process.env.OMAGENTS_GATE1_AI_PACKAGE_DIR || join(gate1Dir, "ai-package")
   const tarball = join(pkgDir, "opencode-ai-2.4.5.tgz")
   const unpackedPkg = join(pkgDir, "unpacked", "package", "package.json")
   const info = { version: null, integrity: null, sha256: null }
@@ -139,6 +138,13 @@ function evaluateVersionGate(hostVersion, ai) {
 
 function killTree(child) {
   if (!child || !child.pid) return
+  // POSIX: the child is spawned detached, so it leads its own process group and
+  // a negative PID signals the entire tree. Windows has no process groups, so
+  // terminate the tree explicitly with `taskkill /T`.
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" })
+    return
+  }
   try {
     process.kill(-child.pid, "SIGTERM")
   } catch {
@@ -188,7 +194,8 @@ function writePluginDir(pluginDir) {
   mkdirSync(pluginDir, { recursive: true })
   writeFileSync(
     join(pluginDir, "package.json"),
-    JSON.stringify({ name: "omagents-cache-probe", type: "module", main: "index.js" }, null, 2) + "\n"
+    JSON.stringify({ name: "omagents-cache-probe", type: "module", main: "index.js" }, null, 2) +
+      "\n"
   )
   copyFileSync(join(here, "probe-plugin.js"), join(pluginDir, "index.js"))
 }
@@ -212,7 +219,10 @@ function writeConfig(configDir, pluginDir, loopbackUrl) {
       },
     },
   }
-  writeFileSync(join(configDir, "opencode", "opencode.json"), JSON.stringify(config, null, 2) + "\n")
+  writeFileSync(
+    join(configDir, "opencode", "opencode.json"),
+    JSON.stringify(config, null, 2) + "\n"
+  )
 }
 
 function readCaptures(captureDir) {
@@ -248,7 +258,7 @@ function locateMarkedBlock(body) {
       if (!part.text.includes(MARKER)) continue
       const cacheControlOnBlock = Boolean(
         part.cache_control &&
-          (part.cache_control.type === "ephemeral" || part.cache_control.type === "persistent")
+        (part.cache_control.type === "ephemeral" || part.cache_control.type === "persistent")
       )
       return {
         contentIndex: i,
@@ -338,7 +348,10 @@ async function runMode(bin, mode) {
     OPENCODE_DISABLE_AUTOUPDATE: "1",
   }
   for (const key of Object.keys(env)) {
-    if (/^(ANTHROPIC|OPENAI|GITHUB|EXA|KEENABLE|YDC|OPENCODE_API)/i.test(key) && key !== "OPENCODE_DISABLE_AUTOUPDATE") {
+    if (
+      /^(ANTHROPIC|OPENAI|GITHUB|EXA|KEENABLE|YDC|OPENCODE_API)/i.test(key) &&
+      key !== "OPENCODE_DISABLE_AUTOUPDATE"
+    ) {
       delete env[key]
     }
   }

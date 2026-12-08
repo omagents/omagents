@@ -24,40 +24,54 @@ const REDACT_IF_NAME_MATCHES = /authorization|x-api-key|api-key|apikey|cookie|to
 function streamBody(model) {
   const id = "msg_probe_" + model
   const events = [
-    ["message_start", {
-      type: "message_start",
-      message: {
-        id,
-        type: "message",
-        role: "assistant",
-        content: [],
-        model,
-        stop_reason: null,
-        stop_sequence: null,
-        usage: { input_tokens: 0, output_tokens: 0 },
+    [
+      "message_start",
+      {
+        type: "message_start",
+        message: {
+          id,
+          type: "message",
+          role: "assistant",
+          content: [],
+          model,
+          stop_reason: null,
+          stop_sequence: null,
+          usage: { input_tokens: 0, output_tokens: 0 },
+        },
       },
-    }],
-    ["content_block_start", {
-      type: "content_block_start",
-      index: 0,
-      content_block: { type: "text", text: "" },
-    }],
-    ["content_block_delta", {
-      type: "content_block_delta",
-      index: 0,
-      delta: { type: "text_delta", text: "probe complete" },
-    }],
+    ],
+    [
+      "content_block_start",
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "" },
+      },
+    ],
+    [
+      "content_block_delta",
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "text_delta", text: "probe complete" },
+      },
+    ],
     ["content_block_stop", { type: "content_block_stop", index: 0 }],
-    ["message_delta", {
-      type: "message_delta",
-      delta: { stop_reason: "end_turn", stop_sequence: null },
-      usage: { output_tokens: 2 },
-    }],
+    [
+      "message_delta",
+      {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn", stop_sequence: null },
+        usage: { output_tokens: 2 },
+      },
+    ],
     ["message_stop", { type: "message_stop" }],
   ]
   // One named SSE event per block; a blank line terminates each event so the
   // host's SSE parser sees six distinct frames rather than one concatenation.
-  return events.map(([name, payload]) => `event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`).join("")
+  return events
+    .map(([name, payload]) => `event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`)
+    .join("")
 }
 
 function sanitizeHeaders(headers) {
@@ -73,7 +87,15 @@ function sanitizeBody(body) {
   // scrub any accidental credential-shaped strings defensively so nothing real
   // can ever reach a capture. Patterns are conservative name-value pairs.
   let out = body
-  for (const key of ["authorization", "x-api-key", "api-key", "apiKey", "apikey", "cookie", "token"]) {
+  for (const key of [
+    "authorization",
+    "x-api-key",
+    "api-key",
+    "apiKey",
+    "apikey",
+    "cookie",
+    "token",
+  ]) {
     const re = new RegExp(`("${key}"\\s*:\\s*)"[^"]*"`, "gi")
     out = out.replace(re, '$1"[redacted]"')
   }
@@ -108,7 +130,10 @@ export async function startLoopback({ captureDir, host = "127.0.0.1", port = 0 }
       const index = requests.length
       requests.push(record)
       try {
-        writeFileSync(join(captureDir, `request-${index}.json`), JSON.stringify(record, null, 2) + "\n")
+        writeFileSync(
+          join(captureDir, `request-${index}.json`),
+          JSON.stringify(record, null, 2) + "\n"
+        )
       } catch (err) {
         // Recording must not prevent a response, but a failed write is fatal for
         // the probe: surface it on stderr and keep serving this request.

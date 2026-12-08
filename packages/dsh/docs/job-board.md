@@ -22,7 +22,7 @@ Execution state and notification state are deliberately separate:
 - Execution: `running`, `cancelling`, `completed`, `failed`, `cancelled`, `interrupted`.
 - Notification: `pending`, `injected`, `acknowledged` when an outcome needs parent delivery.
 
-**Viewing details never acknowledges a model notification.** For recovered outcomes, `injected` records that the outcome's complete ID and detail block is present in the runtime snapshot committed to the owning parent segment; the parent's native `agent/turn-stopping` boundary advances it to `acknowledged`, preventing a second parent turn from repeating the notice. Direct native settlement retains its existing `injected` semantics. Neither state is a human read receipt, and parent scopes acknowledge independently.
+**Viewing details never acknowledges a model notification.** For recovered outcomes, `injected` records that the outcome's complete ID and detail block are present in the runtime snapshot committed to the owning parent segment; the parent's native `agent/turn-stopping` boundary advances it to `acknowledged`, preventing a second parent turn from repeating the notice. Direct native settlement retains its existing `injected` semantics. Neither state is a human read receipt, and parent scopes acknowledge independently.
 
 ### Updates and reconnection
 

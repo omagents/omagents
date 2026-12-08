@@ -689,6 +689,28 @@ test("evaluateGate: passes a fixture that meets every threshold", () => {
   assert.deepEqual(r.passingArms, ["B"])
 })
 
+test("evaluateGate: a pairsWith baseline on a different sequence does not count", () => {
+  const runs = []
+  const aIds = seedBaseline(runs)
+  seedCandidate(runs, "B", aIds, {})
+  // Point every board-update candidate's baseline at an arm-A run from a
+  // different sequence. Same arm but wrong sequence must be skipped: those
+  // baselines are not genuine pairs for this sequence.
+  for (const run of runs) {
+    if (run.arm === "B" && run.sequence === "board-update") {
+      run.pairsWith = aIds["tool-append"][0]
+    }
+  }
+  const r = evaluateGate(summarizeArms(runs))
+  assert.equal(r.passed, false)
+  assert.ok(
+    r.failures.some((f) =>
+      /B on board-update: only 0 of 0 paired runs improve \(need >= 4 of 5\)/.test(f)
+    ),
+    `failures: ${r.failures.join("; ")}`
+  )
+})
+
 // ---------------------------------------------------------------------------
 // Fixture helpers
 // ---------------------------------------------------------------------------

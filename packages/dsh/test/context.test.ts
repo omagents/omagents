@@ -139,7 +139,10 @@ test("matchCommittedOutcomeIds returns only complete parent-scoped pending block
     []
   )
   assert.deepEqual(matchCommittedOutcomeIds(board, "parent-2", text), [])
-  assert.deepEqual(matchCommittedOutcomeIds(board, "parent-1", "SENTINEL: omagents-job-board-v1"), [])
+  assert.deepEqual(
+    matchCommittedOutcomeIds(board, "parent-1", "SENTINEL: omagents-job-board-v1"),
+    []
+  )
   assert.deepEqual(
     matchCommittedOutcomeIds(board, "parent-1", text.replace(/Objective: Recovered objective/, "")),
     []
@@ -219,11 +222,7 @@ test("commit observer ignores incomplete, foreign, and non-runtime snapshots", a
   assert.equal(job.notificationState, "pending")
 
   // A committed snapshot for another parent session does not advance it.
-  root.emit(
-    "session/event",
-    Session.create(SessionId("parent-2")),
-    committedSnapshotEvent(text)
-  )
+  root.emit("session/event", Session.create(SessionId("parent-2")), committedSnapshotEvent(text))
   assert.equal(job.notificationState, "pending")
 
   // A runtime snapshot without the OmAgents section does not advance it.

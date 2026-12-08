@@ -134,7 +134,9 @@ config only, and runs both modes:
 opencode run --standalone --model probe/probe-model "synthetic cache probe"
 ```
 
-No real model is called and no outbound traffic leaves `127.0.0.1`. The child
+No real model is called. The probe's only configured provider is the loopback;
+ambient credentials are stripped from the child environment and autoupdate is
+disabled, and the probe itself makes no intentional outbound request. The child
 process tree is killed on timeout or completion; the loopback port is
 ephemeral and released on close.
 

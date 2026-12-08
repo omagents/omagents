@@ -517,7 +517,10 @@ test("V2 context hooks compose an owned Board part ahead of the bootstrap in reg
       1,
       "one bootstrap part"
     )
-    assert.ok(again.some((part) => part.text === "original request"), "original text unchanged")
+    assert.ok(
+      again.some((part) => part.text === "original request"),
+      "original text unchanged"
+    )
   } finally {
     if (typeof cleanup === "function") await cleanup()
   }

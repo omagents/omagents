@@ -459,9 +459,9 @@ function pairedImproving(arm, sequence, runsById) {
     if (run.arm !== arm || run.sequence !== sequence) continue
     if (!run.pairsWith) continue
     const base = runsById[run.pairsWith]
-    // Only genuine candidate-to-Variant-A pairs with complete, numeric totals
-    // count toward the denominator.
-    if (!base || base.arm !== BASELINE_ARM) continue
+    // Only genuine candidate-to-Variant-A pairs on the same sequence with
+    // complete, numeric totals count toward the denominator.
+    if (!base || base.arm !== BASELINE_ARM || base.sequence !== sequence) continue
     if (!run.measured || run.measured.complete !== true) continue
     if (!base.measured || base.measured.complete !== true) continue
     const a = run.measured.uncachedInputTokens
