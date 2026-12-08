@@ -202,6 +202,20 @@ function hangToolCall({ started, closed } = {}) {
   }
 }
 
+// Slows the MCP handshake (initialize/tools-list) without touching tools/call,
+// so a fallback attempt can be forced to exceed a too-small attempt budget on
+// every platform. Windows CI runners regularly need tens of milliseconds for a
+// cold loopback handshake.
+function slowHandshake(delayMs) {
+  return async ({ body }) => {
+    if (body?.method === "tools/call") {
+      return undefined
+    }
+    await new Promise((resolve) => setTimeout(resolve, delayMs))
+    return undefined
+  }
+}
+
 function httpToolStatus(status) {
   return ({ body }) => {
     if (body.method === "tools/call") {
@@ -412,7 +426,12 @@ test("each fallback-eligible Exa failure causes exactly one Keenable attempt", a
     {
       name: "timeout",
       code: "timeout",
-      attemptTimeoutMs: 20,
+      // A realistic per-attempt budget: it must cover a cold loopback MCP
+      // handshake for the fallback provider. The former 20ms budget made this
+      // test fail on Windows whenever Keenable's initialize/tools-list took
+      // longer than 20ms, which was then misreported as Keenable timing out.
+      attemptTimeoutMs: 1_000,
+      keenable: { onRequest: slowHandshake(80) },
       exa: { onRequest: hangToolCall() },
     },
     {
