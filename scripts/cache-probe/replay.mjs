@@ -504,15 +504,28 @@ let memoizedAiRuntime = null
  * that the locally installed `opencode` host reports the same version. Memoized
  * per process so repeated replays do not spawn `opencode --version` again.
  */
-export function verifyAiRuntime({ force = false } = {}) {
-  if (memoizedAiRuntime && !force) return memoizedAiRuntime
+export function verifyAiRuntime({
+  force = false,
+  aiRuntimeDir = AI_RUNTIME_DIR,
+  expectedVersion = EXPECTED_AI_VERSION,
+  expectedIntegrity = EXPECTED_AI_INTEGRITY,
+  hostVersion = undefined,
+} = {}) {
+  // Only the default host-probed call is memoized. Injected overrides (used by
+  // the guard tests) must never be cached, or they could clobber the real record.
+  const useMemo =
+    aiRuntimeDir === AI_RUNTIME_DIR &&
+    hostVersion === undefined &&
+    expectedVersion === EXPECTED_AI_VERSION &&
+    expectedIntegrity === EXPECTED_AI_INTEGRITY
+  if (useMemo && memoizedAiRuntime && !force) return memoizedAiRuntime
 
-  const pkgPath = join(AI_RUNTIME_DIR, "package.json")
-  const lockPath = join(AI_RUNTIME_DIR, "..", "..", ".package-lock.json")
+  const pkgPath = join(aiRuntimeDir, "package.json")
+  const lockPath = join(aiRuntimeDir, "..", "..", ".package-lock.json")
 
   if (!existsSync(pkgPath)) {
     throw new Error(
-      `@opencode/ai not found at ${AI_RUNTIME_DIR}; run the README one-time npm pack/install step`
+      `@opencode/ai not found at ${aiRuntimeDir}; run the README one-time npm pack/install step`
     )
   }
   const version = JSON.parse(readFileSync(pkgPath, "utf8")).version
@@ -523,19 +536,23 @@ export function verifyAiRuntime({ force = false } = {}) {
     integrity = lock.packages?.["node_modules/@opencode/ai"]?.integrity ?? null
   }
 
-  let hostRaw = null
-  let hostSemver = null
-  try {
-    hostRaw = execFileSync("opencode", ["--version"], {
-      timeout: HOST_VERSION_TIMEOUT_MS,
-      encoding: "utf8",
-    }).trim()
-    hostSemver = parseSemver(hostRaw)
-  } catch (err) {
-    throw new Error(
-      `cannot determine the installed opencode host version via \`opencode --version\`: ${err?.message ?? err}`
-    )
+  let hostRaw
+  if (hostVersion !== undefined) {
+    // Deterministic override for tests: skip spawning the host binary.
+    hostRaw = String(hostVersion).trim()
+  } else {
+    try {
+      hostRaw = execFileSync("opencode", ["--version"], {
+        timeout: HOST_VERSION_TIMEOUT_MS,
+        encoding: "utf8",
+      }).trim()
+    } catch (err) {
+      throw new Error(
+        `cannot determine the installed opencode host version via \`opencode --version\`: ${err?.message ?? err}`
+      )
+    }
   }
+  const hostSemver = parseSemver(hostRaw)
   if (!hostSemver) {
     throw new Error(
       `could not parse a semver from \`opencode --version\` output: ${JSON.stringify(hostRaw)}`
@@ -543,25 +560,23 @@ export function verifyAiRuntime({ force = false } = {}) {
   }
 
   const result = {
-    path: AI_RUNTIME_DIR,
-    expectedVersion: EXPECTED_AI_VERSION,
+    path: aiRuntimeDir,
+    expectedVersion,
     actualVersion: version,
-    versionMatches: version === EXPECTED_AI_VERSION,
-    expectedIntegrity: EXPECTED_AI_INTEGRITY,
+    versionMatches: version === expectedVersion,
+    expectedIntegrity,
     actualIntegrity: integrity,
-    integrityMatches: integrity === EXPECTED_AI_INTEGRITY,
+    integrityMatches: integrity === expectedIntegrity,
     hostVersion: hostRaw,
     hostSemver,
     hostVersionMatches: hostSemver === version,
   }
   if (!result.versionMatches) {
-    throw new Error(
-      `@opencode/ai version mismatch: expected ${EXPECTED_AI_VERSION}, got ${version}`
-    )
+    throw new Error(`@opencode/ai version mismatch: expected ${expectedVersion}, got ${version}`)
   }
   if (!result.integrityMatches) {
     throw new Error(
-      `@opencode/ai integrity mismatch: expected ${EXPECTED_AI_INTEGRITY}, got ${integrity}`
+      `@opencode/ai integrity mismatch: expected ${expectedIntegrity}, got ${integrity}`
     )
   }
   if (!result.hostVersionMatches) {
@@ -570,7 +585,7 @@ export function verifyAiRuntime({ force = false } = {}) {
     )
   }
 
-  memoizedAiRuntime = result
+  if (useMemo) memoizedAiRuntime = result
   return result
 }
 
@@ -1395,4 +1410,4 @@ if (isMainModule()) {
   })
 }
 
-export { BOARD_SENTINEL, BOOTSTRAP, RUN_ID_PATTERN, DEFAULT_GATE1_RESULT_PATH }
+export { BOARD_SENTINEL, BOOTSTRAP, RUN_ID_PATTERN, DEFAULT_GATE1_RESULT_PATH, runDryRun }

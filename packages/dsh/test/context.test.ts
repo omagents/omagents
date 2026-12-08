@@ -161,6 +161,27 @@ test("matchCommittedOutcomeIds returns only complete parent-scoped pending block
   )
 })
 
+test("matchCommittedOutcomeIds confirms a backfilled outcome only after a fresh snapshot", () => {
+  const board = createBoard()
+  const recovered = board.registerLaunch(
+    launch({ hostTaskId: "context-child-2", description: "Recovered objective" })
+  )
+  // Terminate without details, then commit the snapshot the parent actually saw.
+  board.markTerminal(recovered.id, { state: "completed" })
+  const staleSnapshot = buildDshStatePreservationContext(board, "parent-1")
+  assert.deepEqual(matchCommittedOutcomeIds(board, "parent-1", staleSnapshot), [recovered.id])
+
+  // A late `resultSummary` backfill rewrites the freshly rendered block, so the
+  // already-committed snapshot no longer matches on this pass (one-turn delay,
+  // never a lost notification).
+  board.markTerminal(recovered.id, { state: "completed", resultSummary: "Late result" })
+  assert.deepEqual(matchCommittedOutcomeIds(board, "parent-1", staleSnapshot), [])
+
+  // The next assembly renders and commits the backfilled block, which matches.
+  const freshSnapshot = buildDshStatePreservationContext(board, "parent-1")
+  assert.deepEqual(matchCommittedOutcomeIds(board, "parent-1", freshSnapshot), [recovered.id])
+})
+
 test("committed runtime snapshot confirms only complete parent-owned outcomes", async (t) => {
   const board = createBoard()
   board.registerLaunch(launch({ description: "Active job" }))

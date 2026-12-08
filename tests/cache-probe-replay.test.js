@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
+import { startLoopback } from "../scripts/cache-probe/loopback.mjs"
 import {
   BOARD_SENTINEL,
   DECLARED_REQUEST_COUNTS,
@@ -22,6 +23,7 @@ import {
   pairRuns,
   parseAnthropicStreamUsage,
   renderVariant,
+  runDryRun,
   verifyAiRuntime,
 } from "../scripts/cache-probe/replay.mjs"
 
@@ -369,16 +371,163 @@ test("assertGate1Passed: accepts matching evidence and fails closed otherwise", 
 
 // --- runtime verification is wired into replay -----------------------------
 
-test("verifyAiRuntime: ties @opencode/ai to the local opencode host", () => {
-  // This machine has the recorded runtime; the assertion pins the host tie.
+test("verifyAiRuntime: ties @opencode/ai to the local opencode host", (t) => {
+  // This machine may have the recorded runtime; the assertion pins the host tie.
   let runtime
   try {
     runtime = verifyAiRuntime()
   } catch (err) {
-    // Only skip when the disposable runtime has not been installed.
-    if (/not found at/.test(String(err?.message))) return
+    // Only skip when the disposable runtime has not been installed. Surface it
+    // as an explicit skip (never a silent pass) so the gap is visible in counts.
+    if (/not found at/.test(String(err?.message))) {
+      t.skip("disposable @opencode/ai runtime not installed")
+      return
+    }
     throw err
   }
   assert.equal(runtime.actualVersion, runtime.hostSemver)
   assert.equal(runtime.hostVersionMatches, true)
+})
+
+test("verifyAiRuntime: every fail-closed branch is deterministic and covered", () => {
+  // Build a minimal ai-runtime tree: <root>/node_modules/@opencode/ai/package.json
+  // plus <root>/.package-lock.json (read via join(dir, "..", "..")).
+  const root = mkdtempSync(join(tmpdir(), "ai-runtime-guard-"))
+  const runtimeDir = join(root, "node_modules", "@opencode", "ai")
+  const pkgPath = join(runtimeDir, "package.json")
+  // Mirrors `verifyAiRuntime`: join(aiRuntimeDir, "..", "..", ".package-lock.json").
+  const lockPath = join(root, "node_modules", ".package-lock.json")
+  try {
+    // (1) Missing package.json fails closed before any host probe.
+    mkdirSync(runtimeDir, { recursive: true })
+    assert.throws(
+      () => verifyAiRuntime({ aiRuntimeDir: runtimeDir, hostVersion: "2.4.5" }),
+      /not found at/
+    )
+
+    // (2) Version mismatch is rejected even if the host matches the package.
+    writeFileSync(pkgPath, JSON.stringify({ version: "9.9.9" }))
+    assert.throws(
+      () =>
+        verifyAiRuntime({
+          aiRuntimeDir: runtimeDir,
+          hostVersion: "9.9.9",
+          expectedVersion: "2.4.5",
+          expectedIntegrity: "sha512-test",
+        }),
+      /version mismatch: expected 2\.4\.5, got 9\.9\.9/
+    )
+
+    // (3) Integrity mismatch is rejected when the SRI differs from the lockfile.
+    writeFileSync(pkgPath, JSON.stringify({ version: "2.4.5" }))
+    writeFileSync(
+      lockPath,
+      JSON.stringify({
+        packages: { "node_modules/@opencode/ai": { integrity: "sha512-wrong" } },
+      })
+    )
+    assert.throws(
+      () =>
+        verifyAiRuntime({
+          aiRuntimeDir: runtimeDir,
+          hostVersion: "2.4.5",
+          expectedVersion: "2.4.5",
+          expectedIntegrity: "sha512-right",
+        }),
+      /integrity mismatch/
+    )
+
+    // (4) A host/package version tie failure is rejected.
+    writeFileSync(
+      lockPath,
+      JSON.stringify({
+        packages: { "node_modules/@opencode/ai": { integrity: "sha512-right" } },
+      })
+    )
+    assert.throws(
+      () =>
+        verifyAiRuntime({
+          aiRuntimeDir: runtimeDir,
+          hostVersion: "2.4.6",
+          expectedVersion: "2.4.5",
+          expectedIntegrity: "sha512-right",
+        }),
+      /does not match @opencode\/ai 2\.4\.5/
+    )
+
+    // (5) The fully tied runtime is accepted and reports every match.
+    const runtime = verifyAiRuntime({
+      aiRuntimeDir: runtimeDir,
+      hostVersion: "2.4.5",
+      expectedVersion: "2.4.5",
+      expectedIntegrity: "sha512-right",
+    })
+    assert.equal(runtime.versionMatches, true)
+    assert.equal(runtime.integrityMatches, true)
+    assert.equal(runtime.hostVersionMatches, true)
+    assert.equal(runtime.path, runtimeDir)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// --- dry-run and loopback paths are exercised end-to-end -------------------
+
+test("runDryRun: validates the five sequences without a host, HTTP, or runtime", async () => {
+  const summary = await runDryRun()
+  assert.equal(summary.ok, true)
+  assert.equal(summary.mode, "dry-run")
+  assert.equal(summary.normalizationEqual, true)
+  assert.equal(summary.warmupsExcluded, true)
+  assert.deepEqual(summary.declaredRequestCounts, DECLARED_REQUEST_COUNTS)
+  assert.deepEqual(summary.boardPlacement, { A: "front", B: "tail", C: "tail" })
+  assert.ok(summary.stablePrefix.estimatedTokens > 0)
+  // The dry-run never claims token equivalence or a cache benefit.
+  assert.equal(summary.tokenEquivalence.verified, false)
+})
+
+test("loopback: captures sanitized requests, redacts credentials, and answers SSE", async () => {
+  const captureDir = mkdtempSync(join(tmpdir(), "loopback-capture-"))
+  const loopback = await startLoopback({ captureDir })
+  try {
+    const response = await fetch(`${loopback.url}/v1/messages`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer super-secret",
+        "x-api-key": "sk-secret",
+      },
+      body: JSON.stringify({ model: "probe-model", apiKey: "secret-in-body" }),
+    })
+    assert.equal(response.status, 200)
+    const text = await response.text()
+    for (const event of [
+      "message_start",
+      "content_block_start",
+      "content_block_delta",
+      "content_block_stop",
+      "message_delta",
+      "message_stop",
+    ]) {
+      assert.match(text, new RegExp(`event: ${event}\\n`), `missing SSE event ${event}`)
+    }
+
+    // GET is answered without recording a stream body.
+    const health = await fetch(`${loopback.url}/health`)
+    assert.equal(health.status, 200)
+
+    const files = readdirSync(captureDir).filter((name) => name.endsWith(".json"))
+    assert.equal(files.length, 2, "every inbound request is captured")
+    const captured = files.map((name) => JSON.parse(readFileSync(join(captureDir, name), "utf8")))
+    const post = captured.find((record) => record.method === "POST")
+    assert.ok(post, "POST capture present")
+    assert.equal(post.headers.authorization, "[redacted]")
+    assert.equal(post.headers["x-api-key"], "[redacted]")
+    assert.match(post.body, /"apiKey"\s*:\s*"\[redacted\]"/)
+    assert.doesNotMatch(post.body, /secret-in-body/)
+    assert.ok(loopback.requests.every((r) => r.path.startsWith("/")))
+  } finally {
+    await loopback.close()
+    rmSync(captureDir, { recursive: true, force: true })
+  }
 })
