@@ -39,7 +39,8 @@ test("V1 system prompt replaces every Superpowers docs root with docs", () => {
         typeof part === "string" &&
         part.includes("replace every `docs/superpowers` path prefix with `docs`") &&
         part.includes("`docs/specs/`") &&
-        part.includes("`docs/plans/`")
+        part.includes("`docs/plans/`") &&
+        part.includes("read-only history")
     ),
     "V1 must receive the same future-proof documentation-path preference"
   )

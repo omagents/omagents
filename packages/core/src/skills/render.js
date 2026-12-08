@@ -6,7 +6,16 @@ import { AGENT_VENV, AGENT_VENV_BIN, getVenvPython } from "../../hooks/python-en
 export const SKILL_HOSTS = Object.freeze(["opencode-v1", "opencode-v2", "codex", "dsh"])
 
 export const SUPERPOWERS_DOCS_PATH_PREFERENCE =
-  "User documentation-path preference for every Superpowers skill: replace every `docs/superpowers` path prefix with `docs`, preserving all following directories (for example, `docs/specs/` and `docs/plans/`). Apply this rule to every current or future subdirectory."
+  "User documentation-path preference for every Superpowers skill: replace every `docs/superpowers` path prefix with `docs`, preserving all following directories (for example, `docs/specs/` and `docs/plans/`). Apply this rule to every current or future subdirectory. When the project already contains a legacy `docs/superpowers` tree, treat it as read-only history: new documents always go under the flattened `docs/` paths, and existing documents are never migrated or moved."
+
+// Appended to every rendered Superpowers skill so the hosts that consume
+// rendered content (OpenCode V2, Codex, DSH) carry the same documentation-path
+// rule the OpenCode V1 adapter states through its system prompt. The note
+// deliberately avoids the legacy root literal so rendered skills keep passing
+// the no-residual-root sweep: a project with a pre-flattening tree must not
+// lure the model into writing new documents into it.
+const SUPERPOWERS_DOCS_PATH_NOTE =
+  "\n\n---\n\n**Documentation path preference:** new design and plan documents always go under `docs/` (for example `docs/specs/` and `docs/plans/`). If the project already contains a legacy Superpowers documentation tree, treat it as read-only history: never write new documents into it, and never migrate, move, or delete existing documents."
 
 const SUPERPOWERS_DOCS_ROOT = /(?<![\w-])docs\/superpowers(?![\w-])/g
 
@@ -280,7 +289,7 @@ export function renderSkillForHost(definition, host) {
   const sharedSkill = skillPath === path.join(definition.directory, "SKILL.md")
   let content = applyToolMapping(fs.readFileSync(skillPath, "utf8"), host)
   if (definition.source === "superpowers") {
-    content = content.replace(SUPERPOWERS_DOCS_ROOT, "docs")
+    content = content.replace(SUPERPOWERS_DOCS_ROOT, "docs") + SUPERPOWERS_DOCS_PATH_NOTE
   }
   if (host === "dsh") {
     content = applyDshResourceMapping(content, definition, sharedSkill)

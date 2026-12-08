@@ -4,7 +4,11 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { listSkillDefinitions, renderSkillForHost } from "../src/index.js"
+import {
+  listSkillDefinitions,
+  renderSkillForHost,
+  SUPERPOWERS_DOCS_PATH_PREFERENCE,
+} from "../src/index.js"
 
 function makeSkillFixture(t, source, content) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-core-skill-"))
@@ -32,15 +36,16 @@ Keep: \`docs/superpowers-archive/example.md\` and \`notdocs/superpowers/example.
 
   const rendered = renderSkillForHost(definition, "codex")
 
-  assert.equal(
-    rendered.body,
-    `Design: \`docs/specs/example-design.md\`
+  const expectedBody = `Design: \`docs/specs/example-design.md\`
 Plan: \`docs/plans/example.md\`
 Review: \`docs/reviews/example.md\`
 Root: \`docs\`
 Keep: \`docs/superpowers-archive/example.md\` and \`notdocs/superpowers/example.md\`
 `
-  )
+  // The flattened original comes first, untouched; the documentation-path
+  // note is appended after it.
+  assert.ok(rendered.body.startsWith(expectedBody))
+  assert.match(rendered.body, /read-only history/)
 })
 
 test("Superpowers rendering leaves OmAgents documentation paths untouched", (t) => {
@@ -345,4 +350,65 @@ test("no Superpowers skill retains a docs/superpowers root in any rendered host"
       )
     }
   }
+})
+
+test("every rendered Superpowers skill carries the legacy documentation-tree rule", () => {
+  // A project with a pre-flattening Superpowers documentation tree must not
+  // lure the model into writing new documents there (observed in the wild:
+  // a fresh design doc landed in the legacy tree because it looked like the
+  // repo's convention). Rendered content is the only delivery channel for
+  // OpenCode V2, Codex, and DSH, so the rule must ride along with every
+  // Superpowers skill on every host.
+  const definitions = listSkillDefinitions({ host: "codex" }).filter(
+    (definition) => definition.source === "superpowers"
+  )
+  assert.ok(definitions.length > 0, "Superpowers skills must be discoverable")
+
+  for (const host of ["opencode-v1", "opencode-v2", "codex", "dsh"]) {
+    for (const definition of definitions) {
+      const rendered = renderSkillForHost(definition, host)
+      assert.match(
+        rendered.content,
+        /read-only history/,
+        `${host}/${definition.id}: legacy-tree rule missing from content`
+      )
+      assert.match(
+        rendered.body,
+        /read-only history/,
+        `${host}/${definition.id}: legacy-tree rule missing from body`
+      )
+      // The note must not reintroduce the legacy root literal that the
+      // no-residual-root sweep above forbids.
+      assert.doesNotMatch(
+        rendered.content,
+        /(?<![\w-])docs\/superpowers(?![\w-])/,
+        `${host}/${definition.id}: note reintroduced the legacy root`
+      )
+    }
+  }
+})
+
+test("OmAgents skills do not carry the Superpowers documentation note", () => {
+  const definitions = listSkillDefinitions({ host: "codex" }).filter(
+    (definition) => definition.source === "omagents"
+  )
+  assert.ok(definitions.length > 0, "OmAgents skills must be discoverable")
+
+  for (const host of ["opencode-v1", "opencode-v2", "codex", "dsh"]) {
+    for (const definition of definitions) {
+      const content = renderSkillForHost(definition, host).content
+      assert.doesNotMatch(
+        content,
+        /read-only history/,
+        `${host}/${definition.id}: Superpowers note leaked into an OmAgents skill`
+      )
+    }
+  }
+})
+
+test("the V1 documentation preference states the legacy-tree rule", () => {
+  // The OpenCode V1 adapter reads upstream skill files directly, so its
+  // system-prompt preference is the only delivery channel on that host.
+  assert.match(SUPERPOWERS_DOCS_PATH_PREFERENCE, /read-only history/)
+  assert.match(SUPERPOWERS_DOCS_PATH_PREFERENCE, /docs\/superpowers/)
 })

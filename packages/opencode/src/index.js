@@ -10,7 +10,23 @@ import path from "path"
 import fs from "fs"
 import { fileURLToPath, pathToFileURL } from "url"
 import { createParallelHooks, setupParallelV2 } from "./parallel.js"
-import {
+
+// Import Core through the bare specifier, falling back to the sibling source
+// tree. The host runtime caches failed module resolutions for the whole
+// process lifetime, so a development worktree whose `npm install` has not
+// finished when the project-local plugin first loads would stay broken until
+// the host restarts even after the install completes; the sibling source is
+// checked into git and always loadable. In published installs (including the
+// host's npx cache layout) both specifiers resolve to the same installed
+// Core package, so import semantics are unchanged — the same relative form
+// already ships in job-presenters.js.
+let core
+try {
+  core = await import("@omagents/core")
+} catch {
+  core = await import("../../core/src/index.js")
+}
+const {
   AGENT_VENV_BIN,
   ensureBaseEnvironment,
   getCorePaths,
@@ -18,7 +34,7 @@ import {
   renderSkillForHost,
   resolveMcpServers,
   SUPERPOWERS_DOCS_PATH_PREFERENCE,
-} from "@omagents/core"
+} = core
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const OMAGENTS_DIR = path.resolve(__dirname, "../../..")
