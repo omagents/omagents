@@ -1,3 +1,11 @@
+// Canonical Board anchors. Host adapters (DSH, OpenCode) must import these
+// instead of re-declaring the literals, so a wording change here can never
+// silently desynchronize notification matching.
+export const JOB_BOARD_HEADING = "### Background Job Board"
+export const JOB_BOARD_SENTINEL = "SENTINEL: omagents-job-board-v1"
+export const JOB_BOARD_PENDING_HEADING = "#### Pending outcomes"
+export const JOB_BOARD_ACK = "Acknowledge completed jobs before your final response."
+
 function selectJobs(board, scope) {
   if (typeof scope === "string") return board.list({ parentSessionId: scope })
   return board.list(scope || {})
@@ -56,8 +64,8 @@ export function buildJobBoardContext(board, parentSessionId) {
   if (active.length === 0 && pending.length === 0) return ""
 
   const lines = [
-    "### Background Job Board",
-    "SENTINEL: omagents-job-board-v1",
+    JOB_BOARD_HEADING,
+    JOB_BOARD_SENTINEL,
     "Do not poll running jobs. Wait for hook-driven completion notifications.",
     "",
   ]
@@ -72,7 +80,7 @@ export function buildJobBoardContext(board, parentSessionId) {
   }
 
   if (pending.length > 0) {
-    lines.push("#### Pending outcomes")
+    lines.push(JOB_BOARD_PENDING_HEADING)
     for (const job of pending) {
       lines.push(`- ${job.alias} / ${job.id} / ${job.agent} / ${job.executionState}`)
       lines.push(`  Objective: ${job.description}`)
@@ -81,7 +89,7 @@ export function buildJobBoardContext(board, parentSessionId) {
       }
       if (job.error !== undefined) lines.push(`  Error: ${formatError(job.error)}`)
     }
-    lines.push("", "Acknowledge completed jobs before your final response.")
+    lines.push("", JOB_BOARD_ACK)
   }
 
   return lines.join("\n")

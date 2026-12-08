@@ -5,6 +5,9 @@ import {
   buildJobBoardContext,
   getCorePaths,
   getVenvPython,
+  JOB_BOARD_ACK,
+  JOB_BOARD_PENDING_HEADING,
+  JOB_BOARD_SENTINEL,
   listSkillDefinitions,
   renderSkillForHost,
 } from "@omagents/core"
@@ -114,12 +117,12 @@ export function matchCommittedOutcomeIds(
   parentSessionId: string,
   sectionText: string
 ): string[] {
-  if (!sectionText.includes("SENTINEL: omagents-job-board-v1")) return []
+  if (!sectionText.includes(JOB_BOARD_SENTINEL)) return []
   const pending = board.listPendingOutcomes(parentSessionId)
   if (pending.length === 0) return []
 
   const expected = buildJobBoardContext(board, parentSessionId)
-  const sectionStart = expected.indexOf("#### Pending outcomes")
+  const sectionStart = expected.indexOf(JOB_BOARD_PENDING_HEADING)
   if (sectionStart < 0) return []
   const pendingSection = expected.slice(sectionStart)
   const rows = pending.map(
@@ -134,7 +137,7 @@ export function matchCommittedOutcomeIds(
     const laterRows = rows
       .map((candidate) => pendingSection.indexOf(candidate))
       .filter((index) => index > start)
-    const trailer = pendingSection.indexOf("Acknowledge completed jobs before your final response.", start)
+    const trailer = pendingSection.indexOf(JOB_BOARD_ACK, start)
     const endCandidates = [...laterRows, ...(trailer < 0 ? [] : [trailer]), pendingSection.length]
     const end = Math.min(...endCandidates)
     const block = pendingSection.slice(start, end).trimEnd()

@@ -10,7 +10,13 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { JobBoard, JsonJobStore } from "../../core/src/index.js"
+import {
+  JOB_BOARD_ACK,
+  JOB_BOARD_HEADING,
+  JOB_BOARD_SENTINEL,
+  JobBoard,
+  JsonJobStore,
+} from "../../core/src/index.js"
 import {
   buildLegacyParallelStatus,
   buildOpenCodeJobBoardContext,
@@ -414,9 +420,9 @@ async function queryV2Session(ctx, job) {
   }
 }
 
-const JOB_BOARD_HEADING = "### Background Job Board"
+// OpenCode owns the end marker; the heading/sentinel/acknowledgement anchors
+// come from Core so they cannot drift out of sync with the rendered Board.
 const JOB_BOARD_END = "<!-- omagents-job-board-end -->"
-const JOB_BOARD_ACK = "Acknowledge completed jobs before your final response."
 
 function formatJobBoardBlock(boardText) {
   return `${boardText}\n${JOB_BOARD_END}`
@@ -424,12 +430,15 @@ function formatJobBoardBlock(boardText) {
 
 function remainingTextAfterBoard(text, end, hasReplacement) {
   const remainder = text.slice(end)
+  // When removing a block, drop the two-newline separator that followed it. The
+  // old injector always prepended the Board, so an appended-legacy prefix left
+  // behind as trailing whitespace is unreachable in practice.
   return hasReplacement ? remainder : remainder.replace(/^\r?\n\r?\n/, "")
 }
 
 function replaceExistingJobBoard(text, boardText) {
   const start = text.indexOf(JOB_BOARD_HEADING)
-  if (start < 0 || !text.slice(start).includes("SENTINEL: omagents-job-board-v1")) {
+  if (start < 0 || !text.slice(start).includes(JOB_BOARD_SENTINEL)) {
     return undefined
   }
   const replacement = boardText ? formatJobBoardBlock(boardText) : ""
@@ -463,7 +472,7 @@ function isOwnedBoardPart(part) {
   if (part?.type !== "text" || typeof part.text !== "string") return false
   return (
     part.text.startsWith(JOB_BOARD_HEADING) &&
-    part.text.includes("SENTINEL: omagents-job-board-v1") &&
+    part.text.includes(JOB_BOARD_SENTINEL) &&
     part.text.trimEnd().endsWith(JOB_BOARD_END)
   )
 }
@@ -471,6 +480,9 @@ function isOwnedBoardPart(part) {
 function createBoardPart(parts, block, cloneReferencePart) {
   if (!cloneReferencePart) return { type: "text", text: block }
   const reference = parts.find((part) => part?.type === "text")
+  // V1 mirrors the upstream superpowers injector and intentionally clones the
+  // reference text part (including its `id`). No V1 host is available to verify
+  // duplicate-part-id persistence, so this is a deliberate accepted assumption.
   return reference ? { ...reference, type: "text", text: block } : { type: "text", text: block }
 }
 
@@ -488,7 +500,7 @@ function injectBoardIntoParts(board, sessionID, parts, { cloneReferencePart = fa
     for (let index = 0; index < parts.length; index += 1) {
       const part = parts[index]
       if (part?.type !== "text" || typeof part.text !== "string") continue
-      if (!part.text.includes("SENTINEL: omagents-job-board-v1")) continue
+      if (!part.text.includes(JOB_BOARD_SENTINEL)) continue
       legacyIndex = index
       break
     }

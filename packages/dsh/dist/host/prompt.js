@@ -1,5 +1,5 @@
 import path from "node:path";
-import { AGENT_VENV, buildJobBoardContext, getCorePaths, getVenvPython, listSkillDefinitions, renderSkillForHost, } from "@omagents/core";
+import { AGENT_VENV, buildJobBoardContext, getCorePaths, getVenvPython, JOB_BOARD_ACK, JOB_BOARD_PENDING_HEADING, JOB_BOARD_SENTINEL, listSkillDefinitions, renderSkillForHost, } from "@omagents/core";
 export const DSH_PARALLEL_SECTION_NAME = "omagents:parallel-execution";
 export const DSH_JOB_BOARD_CONTEXT_NAME = "omagents:job-board-state";
 export const DSH_PARALLEL_INSTRUCTIONS = `<Parallel_Execution>
@@ -84,13 +84,13 @@ export function buildDshStatePreservationContext(board, parentSessionId) {
  * or another producer's section cannot advance notification state.
  */
 export function matchCommittedOutcomeIds(board, parentSessionId, sectionText) {
-    if (!sectionText.includes("SENTINEL: omagents-job-board-v1"))
+    if (!sectionText.includes(JOB_BOARD_SENTINEL))
         return [];
     const pending = board.listPendingOutcomes(parentSessionId);
     if (pending.length === 0)
         return [];
     const expected = buildJobBoardContext(board, parentSessionId);
-    const sectionStart = expected.indexOf("#### Pending outcomes");
+    const sectionStart = expected.indexOf(JOB_BOARD_PENDING_HEADING);
     if (sectionStart < 0)
         return [];
     const pendingSection = expected.slice(sectionStart);
@@ -104,7 +104,7 @@ export function matchCommittedOutcomeIds(board, parentSessionId, sectionText) {
         const laterRows = rows
             .map((candidate) => pendingSection.indexOf(candidate))
             .filter((index) => index > start);
-        const trailer = pendingSection.indexOf("Acknowledge completed jobs before your final response.", start);
+        const trailer = pendingSection.indexOf(JOB_BOARD_ACK, start);
         const endCandidates = [...laterRows, ...(trailer < 0 ? [] : [trailer]), pendingSection.length];
         const end = Math.min(...endCandidates);
         const block = pendingSection.slice(start, end).trimEnd();
