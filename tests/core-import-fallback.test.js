@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 
 const ROOT = path.resolve(import.meta.dirname, "..")
 
@@ -30,8 +31,9 @@ test("the OpenCode adapter loads without installed dependencies", () => {
       path.join(tmp, "packages/core/mcp-servers/base.json")
     )
 
+    const adapterUrl = pathToFileURL(path.join(tmp, "packages/opencode/src/index.js")).href
     const script = `
-      const mod = await import(${JSON.stringify(path.join(tmp, "packages/opencode/src/index.js"))});
+      const mod = await import(${JSON.stringify(adapterUrl)});
       if (mod.default?.id !== "omagents") throw new Error("missing V2 descriptor");
       if (typeof mod.OmagentsPlugin !== "function") throw new Error("missing V1 export");
       console.log("OK");
