@@ -13,10 +13,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **OpenCode Job Board injection:** the Board is now a dedicated text part instead of being concatenated into the Superpowers bootstrap or user text. Replaying a transformed request no longer risks a duplicate bootstrap, legacy blocks are extracted without losing surrounding text, and an empty Board removes only its own part. This is a composition correctness fix, not a cache claim.
 
-## [0.18.5] - 2026-12-08
-
-### Fixed
-
 - **Legacy Superpowers documentation trees are read-only history:** the path flattening taught models to write new documents under `docs/`, but a project that still carries a pre-flattening tree could lure the model into treating it as the repo's convention and writing fresh design/plan documents into it (observed on a real project). Every rendered Superpowers skill now carries an appended documentation-path note — legacy trees are read-only history, new documents always go under the flattened `docs/` paths, and existing documents are never migrated, moved, or deleted — and the OpenCode V1 system-prompt preference states the same rule. The note deliberately avoids the legacy root literal so the no-residual-root sweep still holds.
 
 - **OpenCode adapter loads without installed dependencies:** the host runtime (Bun) caches failed module resolutions for the whole process lifetime, so a development worktree whose `npm install` had not finished when the project-local `.opencode/plugins/index.js` first loaded stayed broken until the host restart, even after the install completed — silently falling back to the globally-installed plugin. The adapter now imports Core through the bare specifier with a sibling-source fallback (`../../core/src/index.js`, the relative form already shipping in `job-presenters.js`); published installs resolve both to the same package, so import semantics are unchanged.

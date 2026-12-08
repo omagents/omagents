@@ -79,6 +79,7 @@ omagents/
 │       ├── tsdown.client.config.ts # External-package lazy-CJS Client build
 │       └── cordis.patch.yml    # Inserted bare package-root Host/Client row
 ├── scripts/                    # Four-tarball, offline clean-room, and real-browser verification
+│   ├── cache-probe/            # Deterministic V2 cache replay, gate math, and loopback capture (test-only)
 │   ├── pack-all.js             # Aligned pack output and process-tree watchdog support
 │   ├── python-command.js       # OMAGENTS_TEST_PYTHON precedence and Windows/Unix fallback
 │   ├── packed-harness.js       # Locked offline cache and isolated Host/DSH installs

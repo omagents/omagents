@@ -161,7 +161,10 @@ and the stable and tail block JSON.
 
 ## Gate 1 result
 
-Both modes completed against the loopback (exit code `0`):
+Both modes completed against the loopback (exit code `0`). These are recorded
+host facts from a manual run on the author's machine: they are not reproducible
+from a clean checkout without the one-time `@opencode/ai@2.4.5` install (see
+below), and `gate1-result.json` is gitignored and intentionally not committed.
 
 - **hinted**: `markedTextFound: true`, `cacheControlFound: true`. The stable
   block (content index 2 of 4, `isLastBlock: false`) carries
@@ -219,6 +222,11 @@ before sending, so importing and calling it directly (Task 4) is checked too.
 node scripts/cache-probe/replay.mjs --dry-run     # pure; no host process, no HTTP
 node scripts/cache-probe/replay.mjs --wire-check  # local loopback; no external network
 ```
+
+`--dry-run` and the loopback capture server are exercised in CI by
+`tests/cache-probe-replay.test.js` (pure/deterministic). `--wire-check` needs the
+one-time `@opencode/ai@2.4.5` install and real host tie, so it is not executed in
+CI; its conclusions below are recorded from a manual run, not a CI gate.
 
 **`--dry-run`** (exit `0` on success) asserts, from pure data structures: the
 declared request counts; the first request of each sequence is the single

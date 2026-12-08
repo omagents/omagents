@@ -651,6 +651,19 @@ test("release guidance keeps four versions aligned and publishes Core before seq
   }
 })
 
+test("the newest released changelog version matches the package version", () => {
+  const changelog = read("CHANGELOG.md")
+  // `[Unreleased]` has no ` - <date>` suffix, so it is intentionally excluded:
+  // only a genuinely released `## [x.y.z] - date` heading may match the version.
+  const released = [...changelog.matchAll(/^## \[(\d+\.\d+\.\d+)\] - /gm)].map((match) => match[1])
+  assert.ok(released.length > 0, "CHANGELOG must have at least one released version")
+  assert.equal(
+    released[0],
+    readJson("package.json").version,
+    "newest released CHANGELOG entry must equal the root package version"
+  )
+})
+
 test("workspace guidance uses package paths and current verification commands", () => {
   for (const file of ["AGENTS.md", "CONTRIBUTING.md"]) {
     const text = read(file)
