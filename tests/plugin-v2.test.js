@@ -142,6 +142,18 @@ function makeFakeV2Context(t) {
   return { ctx, captured }
 }
 
+/**
+ * Dispatch every listener registered for a session hook in registration
+ * order, the way OpenCode actually composes a request. Tests that only called
+ * the last listener missed the real composition (Superpowers bootstrap, then
+ * OmAgents/parallel engine hooks).
+ */
+async function runSessionHook(captured, name, event) {
+  for (const hook of captured.sessionHooks[name] || []) {
+    await hook(event)
+  }
+}
+
 test("V2 setup returns quietly for a V1-shaped context", async (t) => {
   const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
   await assert.doesNotReject(() => mod.default.setup(null))
@@ -390,9 +402,9 @@ test("V2 parallel engine tracks a background subagent end to end", async (t) => 
     assert.strictEqual(job.state, "running")
     assert.strictEqual(job.agent, "explore")
 
-    // Completion arrives as a synthetic <subagent ...> user message; the
-    // context hook scans it and updates the job
-    const contextHook = captured.sessionHooks["context"].at(-1)
+    // Completion arrives as a synthetic <subagent ...> user message; every
+    // context listener (Superpowers bootstrap first, then the parallel
+    // engine) scans it and updates the job
     const event = {
       sessionID: "ses_parent_t1",
       system: [],
@@ -409,7 +421,7 @@ test("V2 parallel engine tracks a background subagent end to end", async (t) => 
         },
       ],
     }
-    await contextHook(event)
+    await runSessionHook(captured, "context", event)
 
     const done = JSON.parse((await statusTool.execute({})).content)
     const doneJob = done.tasks.find((t) => t.task_id === "ses_child_t1")
@@ -432,13 +444,82 @@ test("V2 parallel engine tracks a background subagent end to end", async (t) => 
       ),
       "V2 parallel system prompt must not require the removed background argument"
     )
-    // Job board injected into the last user message
+    // Job board injected into the last user message as its own owned part
     const lastUser = event.messages.at(-1)
     assert.ok(
       lastUser.content.some(
-        (p) => p.type === "text" && p.text.includes("SENTINEL: omagents-job-board-v1")
+        (p) =>
+          p.type === "text" &&
+          p.text.startsWith("### Background Job Board") &&
+          p.text.includes("SENTINEL: omagents-job-board-v1")
       ),
-      "job board injected into the last user message"
+      "job board injected as an owned Board part into the last user message"
+    )
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
+  }
+})
+
+test("V2 context hooks compose an owned Board part ahead of the bootstrap in registration order", async (t) => {
+  const SENTINEL = "SENTINEL: omagents-job-board-v1"
+  const BOOTSTRAP = "<EXTREMELY_IMPORTANT>\nYou have superpowers."
+  const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
+  const { ctx, captured } = makeFakeV2Context(t)
+  const cleanup = await mod.default.setup(ctx)
+  try {
+    assert.ok(
+      captured.sessionHooks["context"].length >= 2,
+      "Superpowers and the parallel engine both register context hooks"
+    )
+
+    // Seed one active job so the owned Board part carries content to inject.
+    const launch = captured.toolHooks["execute.before"]?.[0]
+    const settle = captured.toolHooks["execute.after"]?.[0]
+    assert.ok(launch && settle, "tool hooks registered")
+    await launch({
+      tool: "subagent",
+      sessionID: "ses_compose_parent",
+      id: "call_compose_seed",
+      input: { agent: "explore", description: "compose seed", prompt: "do work" },
+    })
+    await settle({
+      tool: "subagent",
+      sessionID: "ses_compose_parent",
+      id: "call_compose_seed",
+      status: "completed",
+      result: {
+        output: { sessionID: "ses_compose_child", status: "running", output: "working..." },
+        content: "The subagent is working in the background (sessionID: ses_compose_child).",
+        metadata: { sessionID: "ses_compose_child", status: "running" },
+      },
+    })
+
+    const event = {
+      sessionID: "ses_compose_parent",
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "original request" }] }],
+    }
+    await runSessionHook(captured, "context", event)
+
+    const content = event.messages[0].content
+    assert.ok(content[0].text.startsWith("### Background Job Board"))
+    assert.ok(content[1].text.startsWith(BOOTSTRAP))
+    assert.equal(content[2].text, "original request")
+    assert.equal(content.filter((part) => part.text?.includes(SENTINEL)).length, 1)
+
+    // Running the same hooks again keeps the structure: one Board, one
+    // bootstrap, and the original request text unchanged.
+    await runSessionHook(captured, "context", event)
+    const again = event.messages[0].content
+    assert.equal(again.filter((part) => part.text?.includes(SENTINEL)).length, 1, "one Board part")
+    assert.equal(
+      again.filter((part) => part.text?.startsWith(BOOTSTRAP)).length,
+      1,
+      "one bootstrap part"
+    )
+    assert.ok(
+      again.some((part) => part.text === "original request"),
+      "original text unchanged"
     )
   } finally {
     if (typeof cleanup === "function") await cleanup()
@@ -481,7 +562,9 @@ test("V2 shell hook prepends venv and skill script dirs to PATH", async (t) => {
   }
 })
 
-test("V2 compaction hook appends the state preservation note", async (t) => {
+test("V2 compaction hooks keep the bootstrap, add the state note once, and never add a Board", async (t) => {
+  const SENTINEL = "SENTINEL: omagents-job-board-v1"
+  const BOOTSTRAP = "<EXTREMELY_IMPORTANT>\nYou have superpowers."
   const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
   const { ctx, captured } = makeFakeV2Context(t)
   const cleanup = await mod.default.setup(ctx)
@@ -489,19 +572,92 @@ test("V2 compaction hook appends the state preservation note", async (t) => {
     // Superpowers >= 7 registers its own compaction listener (bootstrap
     // prompt-cache parity) before OmAgents appends the state note, so
     // dispatch every listener in registration order the way OpenCode does.
-    const hooks = captured.sessionHooks["compaction"] || []
-    assert.ok(hooks.length > 0, "compaction hook registered")
-    const event = { system: [] }
-    for (const hook of hooks) await hook(event)
+    // The compaction payload carries both `system` and `messages` (the same
+    // shape as a context request).
+    const event = {
+      sessionID: "ses_compaction",
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "keep going" }] }],
+    }
+    await runSessionHook(captured, "compaction", event)
+
+    const content = event.messages[0].content
     assert.ok(
-      event.system.some((p) => p.text?.includes("OmAgents State Preservation")),
-      "note appended"
+      content.some((p) => p.text?.startsWith(BOOTSTRAP)),
+      "Superpowers bootstrap present"
     )
-    for (const hook of hooks) await hook(event)
     assert.strictEqual(
       event.system.filter((p) => p.text?.includes("OmAgents State Preservation")).length,
       1,
-      "note is not duplicated"
+      "state note appended exactly once"
+    )
+    const compactionText = [
+      ...event.messages.flatMap((message) => message.content || []),
+      ...event.system,
+    ]
+      .filter((part) => part?.type === "text")
+      .map((part) => part.text)
+      .join("\n")
+    assert.ok(!compactionText.includes(SENTINEL), "compaction must not inject a Board")
+
+    // Idempotent under repeated dispatch: still one bootstrap, one note, no Board.
+    await runSessionHook(captured, "compaction", event)
+    assert.strictEqual(
+      event.system.filter((p) => p.text?.includes("OmAgents State Preservation")).length,
+      1,
+      "state note is not duplicated"
+    )
+    assert.strictEqual(
+      event.messages[0].content.filter((p) => p.text?.startsWith(BOOTSTRAP)).length,
+      1,
+      "bootstrap is not duplicated"
+    )
+    const repeatedText = [
+      ...event.messages.flatMap((message) => message.content || []),
+      ...event.system,
+    ]
+      .filter((part) => part?.type === "text")
+      .map((part) => part.text)
+      .join("\n")
+    assert.ok(!repeatedText.includes(SENTINEL), "still no Board after repeated dispatch")
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
+  }
+})
+
+test("V2 generate hook keeps bootstrap parity without a Board", async (t) => {
+  const SENTINEL = "SENTINEL: omagents-job-board-v1"
+  const BOOTSTRAP = "<EXTREMELY_IMPORTANT>\nYou have superpowers."
+  const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
+  const { ctx, captured } = makeFakeV2Context(t)
+  const cleanup = await mod.default.setup(ctx)
+  try {
+    assert.ok(captured.sessionHooks["generate"]?.length > 0, "generate hook registered")
+    const event = {
+      sessionID: "ses_generate",
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "generate something" }] }],
+    }
+    await runSessionHook(captured, "generate", event)
+
+    const content = event.messages[0].content
+    assert.ok(content[0].text.startsWith(BOOTSTRAP), "bootstrap injected at the front")
+    assert.ok(
+      content.some((part) => part.text === "generate something"),
+      "original text retained"
+    )
+    const generateText = [...content, ...event.system]
+      .filter((part) => part?.type === "text")
+      .map((part) => part.text)
+      .join("\n")
+    assert.ok(!generateText.includes(SENTINEL), "generate must not inject a Board")
+
+    // Bootstrap parity under repeated dispatch: same single front bootstrap.
+    await runSessionHook(captured, "generate", event)
+    assert.strictEqual(
+      event.messages[0].content.filter((part) => part.text?.startsWith(BOOTSTRAP)).length,
+      1,
+      "a single bootstrap on repeated dispatch"
     )
   } finally {
     if (typeof cleanup === "function") await cleanup()

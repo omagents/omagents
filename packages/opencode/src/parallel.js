@@ -459,40 +459,61 @@ function replaceExistingJobBoard(text, boardText) {
   return undefined
 }
 
-function injectBoardIntoParts(board, sessionID, parts) {
+function isOwnedBoardPart(part) {
+  if (part?.type !== "text" || typeof part.text !== "string") return false
+  return (
+    part.text.startsWith(JOB_BOARD_HEADING) &&
+    part.text.includes("SENTINEL: omagents-job-board-v1") &&
+    part.text.trimEnd().endsWith(JOB_BOARD_END)
+  )
+}
+
+function createBoardPart(parts, block, cloneReferencePart) {
+  if (!cloneReferencePart) return { type: "text", text: block }
+  const reference = parts.find((part) => part?.type === "text")
+  return reference ? { ...reference, type: "text", text: block } : { type: "text", text: block }
+}
+
+function injectBoardIntoParts(board, sessionID, parts, { cloneReferencePart = false } = {}) {
   const boardText = buildOpenCodeJobBoardContext(board, sessionID)
-  let updated = false
-  let foundExisting = false
+  const owned = parts.find(isOwnedBoardPart)
+  if (owned) {
+    if (boardText) owned.text = formatJobBoardBlock(boardText)
+    else parts.splice(parts.indexOf(owned), 1)
+  } else {
+    // Legacy boards were embedded in a text part alongside the user's words.
+    // Extract the block from the first part that carries the sentinel, keeping
+    // the surrounding text intact, then add the Board as its own part.
+    let legacyIndex = -1
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = parts[index]
+      if (part?.type !== "text" || typeof part.text !== "string") continue
+      if (!part.text.includes("SENTINEL: omagents-job-board-v1")) continue
+      legacyIndex = index
+      break
+    }
 
-  for (const part of parts) {
-    if (part?.type !== "text" || typeof part.text !== "string") continue
-    if (!part.text.includes("SENTINEL: omagents-job-board-v1")) continue
-    foundExisting = true
-    const replaced = replaceExistingJobBoard(part.text, boardText)
-    if (replaced === undefined) return
-    part.text = replaced
-    updated = true
-    break
+    if (legacyIndex >= 0) {
+      const part = parts[legacyIndex]
+      const replaced = replaceExistingJobBoard(part.text, "")
+      if (replaced === undefined) return
+      part.text = replaced
+      if (part.text === "") parts.splice(legacyIndex, 1)
+      if (boardText) {
+        parts.unshift(createBoardPart(parts, formatJobBoardBlock(boardText), cloneReferencePart))
+      }
+    } else if (boardText) {
+      parts.unshift(createBoardPart(parts, formatJobBoardBlock(boardText), cloneReferencePart))
+    }
   }
 
-  if (!foundExisting && boardText) {
-    const block = formatJobBoardBlock(boardText)
-    const firstPart = parts.find((part) => part?.type === "text")
-    if (firstPart) firstPart.text = `${block}\n\n${firstPart.text || ""}`
-    else parts.unshift({ type: "text", text: block })
-    updated = true
-  }
-  if (!updated) return
-
-  const contextText = parts
-    .filter((part) => part?.type === "text" && typeof part.text === "string")
-    .map((part) => part.text)
-    .join("\n")
+  const ownedAfter = parts.find(isOwnedBoardPart)
+  const contextText = ownedAfter ? ownedAfter.text : ""
   const injectedIds = board
     .listPendingOutcomes(sessionID)
     .filter((job) => contextText.includes(`- ${job.alias} / ${job.hostTaskId} /`))
     .map((job) => job.id)
-  board.markInjected(injectedIds)
+  if (injectedIds.length > 0) board.markInjected(injectedIds)
 }
 
 /**
@@ -580,7 +601,7 @@ export function createParallelHooks(ctx) {
         output.messages[0]?.sessionID ||
         _input?.sessionID ||
         undefined
-      injectBoardIntoParts(board, sessionID, lastUser.parts)
+      injectBoardIntoParts(board, sessionID, lastUser.parts, { cloneReferencePart: true })
     },
 
     event: async ({ event }) => {

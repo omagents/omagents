@@ -12,6 +12,7 @@ const files = [
   "subagent-lifecycle.test.ts",
   "subagent-recovery.test.ts",
   "context.test.ts",
+  "agent-loop-boundary.test.ts",
   "remote-service.test.ts",
   "watch-stream.test.ts",
   "client-store.test.ts",

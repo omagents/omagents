@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **DSH recovered notification delivery:** a recovered outcome now becomes `injected` only after its complete block is present in the runtime snapshot committed to the owning parent session. Previously the first assembly marked it injected before the final refreshed snapshot, so a two-pass AgentLoop request could omit the notification entirely.
+
+- **OpenCode Job Board injection:** the Board is now a dedicated text part instead of being concatenated into the Superpowers bootstrap or user text. Replaying a transformed request no longer risks a duplicate bootstrap, legacy blocks are extracted without losing surrounding text, and an empty Board removes only its own part. This is a composition correctness fix, not a cache claim.
+
 ## [0.18.5] - 2026-12-08
 
 ### Fixed
@@ -28,7 +36,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unbounded persistence diagnostics:** job-store and job-board failures now coalesce equivalent `code`/`operation`/`phase`/`message` entries, retain the first cause, and update `occurrences` plus `lastAt` instead of growing the list. Both lists are hard-capped at 100 entries, corrupt-store diagnostics survive write-failure trimming, and OpenCode status serialization exposes the coalesced fields when present.
 
 - **Complete JSONC installer parsing:** the OpenCode installer now handles a leading BOM, line and block comments outside strings, escaped quotes and backslashes, comment markers inside strings, and trailing commas after actual values. Block comments act as token separators, unterminated comments fail closed, and comma-only containers such as `[,]` or `{,}` remain invalid so malformed configs are never silently rewritten.
-
 ## [0.18.2] - 2026-12-02
 
 ### Fixed

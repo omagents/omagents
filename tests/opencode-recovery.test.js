@@ -8,6 +8,13 @@ import { importModule } from "./import-module.js"
 const ROOT = path.resolve(import.meta.dirname, "..")
 const PARALLEL_PATH = path.join(ROOT, "packages", "opencode", "src", "parallel.js")
 const SENTINEL = "SENTINEL: omagents-job-board-v1"
+const BOOTSTRAP = "<EXTREMELY_IMPORTANT>\nYou have superpowers."
+
+function boardPart(message) {
+  return message.content.find(
+    (part) => part?.type === "text" && part.text?.startsWith("### Background Job Board")
+  )
+}
 
 function useTemporaryStorage(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-opencode-recovery-"))
@@ -300,6 +307,44 @@ test("V1 duplicate completion notices inject one outcome", async (t) => {
   }, "persisted V1 outcome")
 })
 
+test("V1 Board occupies its own part and stays byte-identical on replay", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  const { createParallelHooks } = await importModule(PARALLEL_PATH)
+  const { ctx } = makeV1Context(filePath)
+  const hooks = createParallelHooks(ctx)
+  const child = "v1-independent-board-child"
+  await launchV1(hooks, { child })
+
+  const message = {
+    info: { id: "independence-message", role: "user", sessionID: "parent-v1" },
+    parts: [
+      { id: "bootstrap-part", type: "text", text: `${BOOTSTRAP}\n\ncontroller body` },
+      { id: "original-part", type: "text", text: "original instructions" },
+    ],
+  }
+
+  await transformV1(hooks, [message])
+
+  assert.ok(message.parts[0].text.startsWith("### Background Job Board"))
+  assert.equal(message.parts[1].id, "bootstrap-part")
+  assert.ok(message.parts[1].text.startsWith(BOOTSTRAP))
+  assert.equal(message.parts[2].id, "original-part")
+  assert.equal(message.parts[2].text, "original instructions")
+
+  const bootstrapBefore = message.parts[1].text
+  const originalBefore = message.parts[2].text
+  await transformV1(hooks, [message])
+
+  assert.equal(message.parts.length, 3)
+  assert.equal(message.parts[1].text, bootstrapBefore)
+  assert.equal(message.parts[2].text, originalBefore)
+  assert.equal(
+    message.parts.filter((part) => part.text?.includes(SENTINEL)).length,
+    1,
+    "exactly one V1 Board sentinel"
+  )
+})
+
 test("legacy error and reconciled labels are adapter serializations", async (t) => {
   const filePath = useTemporaryStorage(t)
   const { createParallelHooks } = await importModule(PARALLEL_PATH)
@@ -419,8 +464,8 @@ test("restart reconciles running records through host queries", async (t) => {
     assert.equal(jobByHostId(status, unreadableChild).state, "interrupted")
     assert.equal(jobByHostId(status, unreadableChild).error.code, "HOST_UNREADABLE")
     const injected = await contextV2(restarted.captured, "parent-v2", "resume")
-    assert.ok(injected.messages.at(-1).content[0].text.includes(SENTINEL))
-    assert.match(injected.messages.at(-1).content[0].text, /interrupted/)
+    assert.ok(boardPart(injected.messages.at(-1)).text.includes(SENTINEL))
+    assert.match(boardPart(injected.messages.at(-1)).text, /interrupted/)
   } finally {
     await restartedCleanup?.()
   }
@@ -467,7 +512,7 @@ test("pending outcomes survive restart without duplicate injection", async (t) =
   try {
     const firstContext = await contextV2(restarted.captured, "parent-v2", "first resumed turn")
     const secondContext = await contextV2(restarted.captured, "parent-v2", "second resumed turn")
-    assert.ok(firstContext.messages.at(-1).content[0].text.includes(SENTINEL))
+    assert.ok(boardPart(firstContext.messages.at(-1)).text.includes(SENTINEL))
     assert.equal(
       secondContext.messages.at(-1).content.some((part) => part.text?.includes(SENTINEL)),
       false
@@ -633,19 +678,279 @@ test("a new pending outcome replaces an old sentinel block before injection", as
     const first = await contextV2(captured, "parent-v2", "original instructions", [
       completionNotice(firstChild, "completed", "first outcome"),
     ])
-    const oldText = first.messages
-      .at(-1)
-      .content[0].text.replace("\n<!-- omagents-job-board-end -->", "")
-    assert.ok(oldText.includes("first outcome"))
+    const firstMessage = first.messages.at(-1)
+    const firstBoard = boardPart(firstMessage)
+    assert.ok(firstBoard.text.includes("first outcome"))
+    assert.equal(
+      firstMessage.content.filter((part) => part !== firstBoard)[0].text,
+      "original instructions"
+    )
 
-    const second = await contextV2(captured, "parent-v2", oldText, [
-      completionNotice(secondChild, "completed", "second outcome"),
-    ])
-    const updatedText = second.messages.at(-1).content[0].text
-    assert.ok(updatedText.includes("second outcome"), "new outcome is present in context")
-    assert.ok(updatedText.includes("original instructions"), "original text is preserved")
-    assert.equal(updatedText.split(SENTINEL).length - 1, 1, "one current Board block")
+    // Re-send the prior user message (with its owned Board part) as the next
+    // turn's history. The owned part is updated in place, the old block is not
+    // duplicated, and the instruction part is left byte-identical.
+    const secondEvent = {
+      sessionID: "parent-v2",
+      system: [],
+      messages: [completionNotice(secondChild, "completed", "second outcome"), firstMessage],
+    }
+    await captured.sessionHooks.context.at(-1)(secondEvent)
+    const secondMessage = secondEvent.messages.at(-1)
+    const updatedBoard = boardPart(secondMessage)
+    assert.ok(updatedBoard.text.includes("second outcome"), "new outcome is present in context")
+    assert.equal(
+      secondMessage.content.filter((part) => part !== updatedBoard)[0].text,
+      "original instructions",
+      "original text is preserved"
+    )
+    assert.equal(
+      secondMessage.content.filter((part) => part.text?.includes(SENTINEL)).length,
+      1,
+      "one current Board block"
+    )
     assert.equal(jobByHostId(await statusV2(captured), secondChild).notificationState, "injected")
+  } finally {
+    await cleanup?.()
+  }
+})
+
+test("legacy embedded board block with an end marker is extracted into its own part", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  const { setupParallelV2 } = await importModule(PARALLEL_PATH)
+  const { ctx, captured } = makeV2Context(filePath)
+  const cleanup = await setupParallelV2(ctx)
+  try {
+    await launchV2(captured, { child: "v2-legacy-marker-child" })
+
+    const oldBoardBlock =
+      "### Background Job Board\n" +
+      "SENTINEL: omagents-job-board-v1\n" +
+      "Do not poll running jobs. Wait for hook-driven completion notifications.\n" +
+      "\n" +
+      "#### Running\n" +
+      "- exp-1 / stale-legacy-child / explore / running\n" +
+      "  Objective: stale legacy child\n" +
+      "\n" +
+      "<!-- omagents-job-board-end -->"
+
+    const event = {
+      sessionID: "parent-v2",
+      system: [],
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "text", text: `${oldBoardBlock}\n\noriginal instructions` }],
+        },
+      ],
+    }
+    await captured.sessionHooks.context.at(-1)(event)
+
+    const message = event.messages.at(-1)
+    const board = boardPart(message)
+    assert.ok(board, "a standalone Board part exists")
+    assert.ok(board.text.includes(SENTINEL))
+    assert.equal(
+      message.content.filter((part) => part !== board)[0].text,
+      "original instructions",
+      "the surrounding text survives exactly once"
+    )
+    assert.equal(
+      message.content.filter((part) => part.text?.includes(SENTINEL)).length,
+      1,
+      "exactly one sentinel remains"
+    )
+  } finally {
+    await cleanup?.()
+  }
+})
+
+test("legacy markerless active-only board block is extracted into its own part", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  const { setupParallelV2 } = await importModule(PARALLEL_PATH)
+  const { ctx, captured } = makeV2Context(filePath)
+  const cleanup = await setupParallelV2(ctx)
+  try {
+    await launchV2(captured, { child: "v2-legacy-active-child" })
+
+    const oldActiveOnlyBlock =
+      "### Background Job Board\n" +
+      "SENTINEL: omagents-job-board-v1\n" +
+      "Do not poll running jobs. Wait for hook-driven completion notifications.\n" +
+      "\n" +
+      "#### Running\n" +
+      "- exp-1 / stale-legacy-child / explore / running\n" +
+      "  Objective: stale legacy child\n"
+
+    const event = {
+      sessionID: "parent-v2",
+      system: [],
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "text", text: `${oldActiveOnlyBlock}\n\noriginal instructions` }],
+        },
+      ],
+    }
+    await captured.sessionHooks.context.at(-1)(event)
+
+    const message = event.messages.at(-1)
+    const board = boardPart(message)
+    assert.ok(board, "a standalone Board part exists")
+    assert.equal(
+      message.content.filter((part) => part !== board)[0].text,
+      "original instructions",
+      "the surrounding text survives exactly once"
+    )
+    assert.equal(
+      message.content.filter((part) => part.text?.includes("original instructions")).length,
+      1,
+      "the original instruction survives exactly once"
+    )
+  } finally {
+    await cleanup?.()
+  }
+})
+
+test("malformed legacy board block leaves parts untouched and outcome pending", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  const { setupParallelV2 } = await importModule(PARALLEL_PATH)
+  const { ctx, captured, events } = makeV2Context(filePath)
+  const cleanup = await setupParallelV2(ctx)
+  const child = "v2-legacy-malformed-child"
+  try {
+    await launchV2(captured, { child })
+    events.push({ type: "session.execution.succeeded", data: { sessionID: child } })
+    await waitFor(async () => jobByHostId(await statusV2(captured), child)?.state === "completed")
+
+    const event = {
+      sessionID: "parent-v2",
+      system: [],
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text:
+                "### Background Job Board\n" +
+                "SENTINEL: omagents-job-board-v1\n" +
+                "Do not poll running jobs. Wait for hook-driven completion notifications.",
+            },
+          ],
+        },
+      ],
+    }
+    const snapshot = structuredClone(event.messages)
+    await captured.sessionHooks.context.at(-1)(event)
+
+    assert.deepEqual(event.messages, snapshot, "malformed input leaves every part untouched")
+    assert.equal(
+      jobByHostId(await statusV2(captured), child).notificationState,
+      "pending",
+      "outcome stays pending when parsing fails closed"
+    )
+  } finally {
+    await cleanup?.()
+  }
+})
+
+test("legacy embedded board block injects the new pending outcome without duplicating text", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  const { setupParallelV2 } = await importModule(PARALLEL_PATH)
+  const { ctx, captured } = makeV2Context(filePath)
+  const cleanup = await setupParallelV2(ctx)
+  const firstChild = "v2-legacy-inject-first"
+  const secondChild = "v2-legacy-inject-second"
+  try {
+    await launchV2(captured, { child: firstChild })
+    await launchV2(captured, { child: secondChild })
+    const first = await contextV2(captured, "parent-v2", "original instructions", [
+      completionNotice(firstChild, "completed", "first outcome"),
+    ])
+    const firstMessage = first.messages.at(-1)
+    const firstBoard = boardPart(firstMessage)
+    assert.ok(firstBoard.text.includes("first outcome"))
+
+    // The legacy shape prepended the board block to the user text, and blocks
+    // written before the end marker had no end marker at all.
+    const legacyBoard = firstBoard.text.replace("\n<!-- omagents-job-board-end -->", "")
+    const legacyText = `${legacyBoard}\n\noriginal instructions`
+
+    const secondEvent = {
+      sessionID: "parent-v2",
+      system: [],
+      messages: [
+        completionNotice(secondChild, "completed", "second outcome"),
+        { role: "user", content: [{ type: "text", text: legacyText }] },
+      ],
+    }
+    await captured.sessionHooks.context.at(-1)(secondEvent)
+    const secondMessage = secondEvent.messages.at(-1)
+    const updatedBoard = boardPart(secondMessage)
+    assert.ok(updatedBoard.text.includes("second outcome"), "new outcome is present")
+    assert.ok(!updatedBoard.text.includes("first outcome"), "old outcome is gone")
+    assert.equal(
+      secondMessage.content.filter((part) => part !== updatedBoard)[0].text,
+      "original instructions",
+      "original text survives exactly once"
+    )
+    assert.equal(
+      secondMessage.content.filter((part) => part.text?.includes(SENTINEL)).length,
+      1,
+      "one current Board block"
+    )
+    assert.equal(jobByHostId(await statusV2(captured), secondChild).notificationState, "injected")
+  } finally {
+    await cleanup?.()
+  }
+})
+
+test("empty board strips the legacy block and preserves surrounding text", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  const { setupParallelV2 } = await importModule(PARALLEL_PATH)
+  const { ctx, captured } = makeV2Context(filePath)
+  const cleanup = await setupParallelV2(ctx)
+  try {
+    const oldBoardBlock =
+      "### Background Job Board\n" +
+      "SENTINEL: omagents-job-board-v1\n" +
+      "Do not poll running jobs. Wait for hook-driven completion notifications.\n" +
+      "\n" +
+      "#### Running\n" +
+      "- exp-1 / stale-legacy-child / explore / running\n" +
+      "  Objective: stale legacy child\n" +
+      "\n" +
+      "<!-- omagents-job-board-end -->"
+
+    // Board is empty, so only the block is stripped; surrounding text stays.
+    const event = {
+      sessionID: "parent-v2",
+      system: [],
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "keep me byte-identical" },
+            { type: "text", text: `${oldBoardBlock}\n\noriginal instructions` },
+          ],
+        },
+      ],
+    }
+    await captured.sessionHooks.context.at(-1)(event)
+    const content = event.messages.at(-1).content
+    assert.equal(content.length, 2)
+    assert.equal(content[0].text, "keep me byte-identical", "unrelated part stays untouched")
+    assert.equal(content[1].text, "original instructions", "only the block is stripped")
+    assert.equal(content.filter((part) => part.text?.includes(SENTINEL)).length, 0)
+
+    // A legacy block that is the entire part is removed when nothing remains.
+    const removalEvent = {
+      sessionID: "parent-v2",
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: oldBoardBlock }] }],
+    }
+    await captured.sessionHooks.context.at(-1)(removalEvent)
+    assert.equal(removalEvent.messages.at(-1).content.length, 0, "empty remainder removes the part")
   } finally {
     await cleanup?.()
   }
@@ -685,7 +990,7 @@ test("a completion notice backfills a result after lifecycle settlement", async 
       completionNotice(child, "completed", "late lifecycle result"),
     ])
     assert.equal(jobByHostId(await statusV2(captured), child).result, "late lifecycle result")
-    assert.ok(injected.messages.at(-1).content[0].text.includes("late lifecycle result"))
+    assert.ok(boardPart(injected.messages.at(-1)).text.includes("late lifecycle result"))
   } finally {
     await cleanup?.()
   }

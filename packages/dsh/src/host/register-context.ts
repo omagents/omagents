@@ -12,10 +12,12 @@ import {
   DSH_JOB_BOARD_CONTEXT_NAME,
   DSH_PARALLEL_SECTION_NAME,
   DSH_STATE_PRESERVATION_NOTE,
+  matchCommittedOutcomeIds,
 } from "./prompt.js"
 import type { DshJobBoard } from "./runtime.js"
 
 const CONTEXT_ASSEMBLY_ERROR = "ERR_DSH_CONTEXT_ASSEMBLY"
+const CONTEXT_COMMIT_ERROR = "ERR_DSH_CONTEXT_COMMIT"
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -52,6 +54,27 @@ export function registerDshContext(
     if (!health) return
     const remaining = health.context.diagnostics.filter(
       (diagnostic) => diagnostic.code !== CONTEXT_ASSEMBLY_ERROR
+    )
+    if (remaining.length !== health.context.diagnostics.length) {
+      setDshCapabilityDiagnostics(health, "context", remaining)
+    }
+  }
+  const reportCommitFailure = (error: unknown) => {
+    if (!health) return
+    setDshCapabilityDiagnostics(health, "context", [
+      ...health.context.diagnostics.filter(
+        (diagnostic) => diagnostic.code !== CONTEXT_COMMIT_ERROR
+      ),
+      {
+        code: CONTEXT_COMMIT_ERROR,
+        message: `Unable to confirm the committed DSH Job Board snapshot: ${errorMessage(error)}`,
+      },
+    ])
+  }
+  const clearCommitFailure = () => {
+    if (!health) return
+    const remaining = health.context.diagnostics.filter(
+      (diagnostic) => diagnostic.code !== CONTEXT_COMMIT_ERROR
     )
     if (remaining.length !== health.context.diagnostics.length) {
       setDshCapabilityDiagnostics(health, "context", remaining)
@@ -142,6 +165,38 @@ export function registerDshContext(
       report(
         "ERR_DSH_CONTEXT_REGISTRATION",
         `Unable to register DSH Job Board context: ${errorMessage(error)}`
+      )
+    }
+
+    try {
+      disposers.push(
+        inner.on("session/event", (session, event) => {
+          if (event?.type !== "user/message") return
+          const data = event.data as {
+            source?: {
+              kind?: string
+              form?: string
+              sections?: Array<{ name?: string; text?: unknown }>
+            }
+          }
+          if (data?.source?.kind !== "runtime-context" || data.source.form !== "snapshot") return
+          const section = data.source.sections?.find(
+            (entry) => entry?.name === DSH_JOB_BOARD_CONTEXT_NAME && typeof entry.text === "string"
+          )
+          if (!section) return
+          try {
+            const ids = matchCommittedOutcomeIds(board, session.id, section.text as string)
+            if (ids.length > 0) board.markInjected(ids)
+            clearCommitFailure()
+          } catch (error) {
+            reportCommitFailure(error)
+          }
+        })
+      )
+    } catch (error) {
+      report(
+        "ERR_DSH_CONTEXT_REGISTRATION",
+        `Unable to observe committed DSH runtime snapshots: ${errorMessage(error)}`
       )
     }
 

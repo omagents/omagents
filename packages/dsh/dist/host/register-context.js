@@ -1,6 +1,7 @@
 import { appendDshCapabilityDiagnostic, setDshCapabilityDiagnostics, } from "./health.js";
-import { buildDshStatePreservationContext, buildDshTopLevelInstructions, DSH_JOB_BOARD_CONTEXT_NAME, DSH_PARALLEL_SECTION_NAME, DSH_STATE_PRESERVATION_NOTE, } from "./prompt.js";
+import { buildDshStatePreservationContext, buildDshTopLevelInstructions, DSH_JOB_BOARD_CONTEXT_NAME, DSH_PARALLEL_SECTION_NAME, DSH_STATE_PRESERVATION_NOTE, matchCommittedOutcomeIds, } from "./prompt.js";
 const CONTEXT_ASSEMBLY_ERROR = "ERR_DSH_CONTEXT_ASSEMBLY";
+const CONTEXT_COMMIT_ERROR = "ERR_DSH_CONTEXT_COMMIT";
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
@@ -31,6 +32,25 @@ export function registerDshContext(ctx, board, health) {
         if (!health)
             return;
         const remaining = health.context.diagnostics.filter((diagnostic) => diagnostic.code !== CONTEXT_ASSEMBLY_ERROR);
+        if (remaining.length !== health.context.diagnostics.length) {
+            setDshCapabilityDiagnostics(health, "context", remaining);
+        }
+    };
+    const reportCommitFailure = (error) => {
+        if (!health)
+            return;
+        setDshCapabilityDiagnostics(health, "context", [
+            ...health.context.diagnostics.filter((diagnostic) => diagnostic.code !== CONTEXT_COMMIT_ERROR),
+            {
+                code: CONTEXT_COMMIT_ERROR,
+                message: `Unable to confirm the committed DSH Job Board snapshot: ${errorMessage(error)}`,
+            },
+        ]);
+    };
+    const clearCommitFailure = () => {
+        if (!health)
+            return;
+        const remaining = health.context.diagnostics.filter((diagnostic) => diagnostic.code !== CONTEXT_COMMIT_ERROR);
         if (remaining.length !== health.context.diagnostics.length) {
             setDshCapabilityDiagnostics(health, "context", remaining);
         }
@@ -99,6 +119,30 @@ export function registerDshContext(ctx, board, health) {
         }
         catch (error) {
             report("ERR_DSH_CONTEXT_REGISTRATION", `Unable to register DSH Job Board context: ${errorMessage(error)}`);
+        }
+        try {
+            disposers.push(inner.on("session/event", (session, event) => {
+                if (event?.type !== "user/message")
+                    return;
+                const data = event.data;
+                if (data?.source?.kind !== "runtime-context" || data.source.form !== "snapshot")
+                    return;
+                const section = data.source.sections?.find((entry) => entry?.name === DSH_JOB_BOARD_CONTEXT_NAME && typeof entry.text === "string");
+                if (!section)
+                    return;
+                try {
+                    const ids = matchCommittedOutcomeIds(board, session.id, section.text);
+                    if (ids.length > 0)
+                        board.markInjected(ids);
+                    clearCommitFailure();
+                }
+                catch (error) {
+                    reportCommitFailure(error);
+                }
+            }));
+        }
+        catch (error) {
+            report("ERR_DSH_CONTEXT_REGISTRATION", `Unable to observe committed DSH runtime snapshots: ${errorMessage(error)}`);
         }
         try {
             disposers.push(inner.on("agent/turn-stopping", ({ agent }) => {
