@@ -31,9 +31,7 @@ test("the OpenCode adapter loads without installed dependencies", () => {
     )
 
     const script = `
-      const mod = await import(${JSON.stringify(
-        path.join(tmp, "packages/opencode/src/index.js")
-      )});
+      const mod = await import(${JSON.stringify(path.join(tmp, "packages/opencode/src/index.js"))});
       if (mod.default?.id !== "omagents") throw new Error("missing V2 descriptor");
       if (typeof mod.OmagentsPlugin !== "function") throw new Error("missing V1 export");
       console.log("OK");
@@ -67,7 +65,7 @@ test("the sibling Core fallback target exists beside the adapter", () => {
     "utf8"
   )
   assert.ok(
-    presenter.includes('../../core/src/index.js'),
+    presenter.includes("../../core/src/index.js"),
     "job-presenters.js must keep importing the sibling Core source"
   )
 })
