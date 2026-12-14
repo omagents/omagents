@@ -212,7 +212,10 @@ test("browser CI provisions and passes an isolated interpreter on every OS", () 
   const workflow = fs.readFileSync(path.join(ROOT, ".github", "workflows", "ci.yml"), "utf8")
   const browserJob = workflow.split("  browser:")[1]
   assert.ok(browserJob, "the browser job must exist")
-  assert.match(browserJob, /actions\/setup-python@v6/)
+  assert.match(
+    browserJob,
+    /actions\/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6\.3\.0/
+  )
   assert.match(browserJob, /python -m venv \.omagents\/ci-venv/)
   assert.match(browserJob, /python_bin: \.omagents\/ci-venv\/bin\/python/)
   assert.match(browserJob, /python_bin: \.omagents\/ci-venv\/Scripts\/python\.exe/)

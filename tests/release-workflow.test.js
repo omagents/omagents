@@ -452,7 +452,10 @@ test("release workflow retains OIDC, requires the clean final gate, and has no p
   const workflow = fs.readFileSync(path.join(ROOT, ".github/workflows/publish.yml"), "utf8")
 
   assert.match(workflow, /id-token:\s*write/)
-  assert.match(workflow, /uses:\s*actions\/setup-python@v6/)
+  assert.match(
+    workflow,
+    /uses:\s*actions\/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6\.3\.0/
+  )
   assert.match(workflow, /python-version:\s*["']3\.12["']/)
   assert.match(workflow, /python -m venv \.omagents\/ci-venv/)
   assert.match(

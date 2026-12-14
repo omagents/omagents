@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **CI actions pinned to immutable SHAs:** every third-party GitHub Actions reference in `ci.yml` and `publish.yml` now pins the full 40-character commit SHA with the release tag as a trailing comment (`actions/checkout` v5.1.0, `actions/setup-node` v5.0.0, `actions/setup-python` v6.3.0) instead of floating major tags, and a new root `.github/dependabot.yml` schedules weekly `github-actions` and `npm` update pull requests. This satisfies the operational-security rules of the external plugin catalog scanner (awesome-ai-plugins) that scores this repository before accepting its listing.
+
+- **Synthetic test credentials are now scanner-legible:** all fixture secrets across the test suites use the `example-` value prefix (for example `example-exa-secret`) — the convention external secret scanners recognize as non-secrets — so the same values keep passing catalog scans without weakening any assertion. `.env` is now git-ignored so real local credentials can never be committed accidentally.
+
 ## [0.18.5] - 2026-12-08
 
 ### Fixed
