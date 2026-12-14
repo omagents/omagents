@@ -8,7 +8,7 @@ import vm from "node:vm"
 
 import { Context, Service } from "@deepseek-ai/cordis"
 import { validateTypertManifest } from "@deepseek-ai/dsh-typert-loader"
-import yaml from "js-yaml"
+import { load as yamlLoad } from "js-yaml"
 
 import { runNpm } from "./npm-launcher.js"
 
@@ -66,7 +66,7 @@ test("the bare root Loader row declares the Web Client and built public exports"
     types: "./dist/host/typert.d.ts",
     default: "./dist/host/typert.js",
   })
-  const patch = yaml.load(await readFile(resolve(packageDir, "cordis.patch.yml"), "utf8"))
+  const patch = yamlLoad(await readFile(resolve(packageDir, "cordis.patch.yml"), "utf8"))
   assert.deepEqual(patch, [
     { insert: [{ id: "omagents", name: "@omagents/omagents-dsh" }] },
   ])

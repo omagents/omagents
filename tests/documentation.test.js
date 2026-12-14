@@ -1001,7 +1001,7 @@ test("verification notes include the confirmed cross-platform CI run", () => {
   ]) {
     const text = read(file)
     assert.ok(text.includes("Linux x64"), file)
-    assert.ok(text.includes("chromium_headless_shell-1254"), file)
+    assert.ok(text.includes("chromium_headless_shell-1259"), file)
     assert.ok(text.includes("46791326081"), file)
     assert.ok(text.includes("Linux"), file)
     assert.ok(text.includes("Windows"), file)

@@ -22,3 +22,10 @@ updates:
         versions: [">=19"]
       - dependency-name: "@types/react-dom"
         versions: [">=19"]
+      # The pinned @deepseek-ai/dsh-* 0.2.2-rc.5 runtime packages depend
+      # on exactly zod@4.6.6 (no range). The root override pins zod to
+      # 4.6.6 to keep a single shared zod instance; bumping it desyncs the
+      # offline clean-room lock (npm ci cannot satisfy the exact runtime
+      # pin) and forks zod into duplicate instances in real installs.
+      # zod moves only with a DSH host-line migration.
+      - dependency-name: zod

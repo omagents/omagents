@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { evaluatePluginCompatibility } from "@deepseek-ai/dsh-app-boot"
-import yaml from "js-yaml"
+import { load as yamlLoad } from "js-yaml"
 
 import { runNpm } from "./npm-launcher.js"
 
@@ -68,7 +68,7 @@ test("Host module has only named plugin exports and no default or Client export"
 test("bundle patch inserts a bare package-root row and DSH engine range is release-tested", async () => {
   const manifest = await readManifest()
   assert.equal(manifest.dsh.bundle.patch, "./cordis.patch.yml")
-  const patch = yaml.load(await readFile(resolve(packageDir, "cordis.patch.yml"), "utf8"))
+  const patch = yamlLoad(await readFile(resolve(packageDir, "cordis.patch.yml"), "utf8"))
   assert.deepEqual(patch, [{ insert: [{ id: "omagents", name: "@omagents/omagents-dsh" }] }])
   assert.equal(patch[0].id, undefined, "a root insert must not target an existing entry")
   const [row] = patch[0].insert
