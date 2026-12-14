@@ -454,7 +454,7 @@ test("release workflow retains OIDC, requires the clean final gate, and has no p
   assert.match(workflow, /id-token:\s*write/)
   assert.match(
     workflow,
-    /uses:\s*actions\/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6\.3\.0/
+    /uses:\s*actions\/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7\.1\.0/
   )
   assert.match(workflow, /python-version:\s*["']3\.12["']/)
   assert.match(workflow, /python -m venv \.omagents\/ci-venv/)

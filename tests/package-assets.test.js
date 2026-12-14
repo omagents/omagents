@@ -214,7 +214,7 @@ test("browser CI provisions and passes an isolated interpreter on every OS", () 
   assert.ok(browserJob, "the browser job must exist")
   assert.match(
     browserJob,
-    /actions\/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6\.3\.0/
+    /actions\/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7\.1\.0/
   )
   assert.match(browserJob, /python -m venv \.omagents\/ci-venv/)
   assert.match(browserJob, /python_bin: \.omagents\/ci-venv\/bin\/python/)

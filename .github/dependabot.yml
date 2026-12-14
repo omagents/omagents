@@ -8,3 +8,17 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # packages/dsh targets the DSH 0.2.2 host line, which is React
+      # 18-based: react-dom and the pinned @deepseek-ai/* 0.2.2-rc.5
+      # client-ui packages all expect React 18. React 19 belongs to the
+      # DSH 0.2.3 line and needs a full host migration, so React major
+      # bumps must be ignored until that migration happens.
+      - dependency-name: react
+        versions: [">=19"]
+      - dependency-name: "@types/react"
+        versions: [">=19"]
+      - dependency-name: react-dom
+        versions: [">=19"]
+      - dependency-name: "@types/react-dom"
+        versions: [">=19"]
