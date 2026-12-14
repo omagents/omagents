@@ -253,9 +253,9 @@ test("V2 setup registers built-in MCP servers in V2 shape", async (t) => {
 test("V2 setup forwards automatic You.com credentials to the local proxy", async (t) => {
   setSearchEnv(t, {
     OMAGENTS_SEARCH_PROVIDER: "auto",
-    EXA_API_KEY: "v2-auto-exa-key",
-    KEENABLE_API_KEY: "v2-auto-keenable-key",
-    YDC_API_KEY: "v2-auto-youcom-key",
+    EXA_API_KEY: "example-v2-auto-exa-key",
+    KEENABLE_API_KEY: "example-v2-auto-keenable-key",
+    YDC_API_KEY: "example-v2-auto-youcom-key",
   })
   const mod = await importFreshModule(path.join(PLUGINS_DIR, "index.js"))
   const { ctx, captured } = makeFakeV2Context(t)
@@ -265,9 +265,9 @@ test("V2 setup forwards automatic You.com credentials to the local proxy", async
       type: "local",
       command: ["node", SEARCH_PROXY_ENTRY],
       environment: {
-        EXA_API_KEY: "v2-auto-exa-key",
-        KEENABLE_API_KEY: "v2-auto-keenable-key",
-        YDC_API_KEY: "v2-auto-youcom-key",
+        EXA_API_KEY: "example-v2-auto-exa-key",
+        KEENABLE_API_KEY: "example-v2-auto-keenable-key",
+        YDC_API_KEY: "example-v2-auto-youcom-key",
       },
       timeout: { startup: 180_000 },
     })
@@ -279,9 +279,9 @@ test("V2 setup forwards automatic You.com credentials to the local proxy", async
 test("V2 setup registers keyed direct You.com without the proxy", async (t) => {
   setSearchEnv(t, {
     OMAGENTS_SEARCH_PROVIDER: "youcom",
-    EXA_API_KEY: "unused-exa-key",
-    KEENABLE_API_KEY: "unused-keenable-key",
-    YDC_API_KEY: "v2-direct-youcom-key",
+    EXA_API_KEY: "example-unused-exa-key",
+    KEENABLE_API_KEY: "example-unused-keenable-key",
+    YDC_API_KEY: "example-v2-direct-youcom-key",
   })
   const mod = await importFreshModule(path.join(PLUGINS_DIR, "index.js"))
   const { ctx, captured } = makeFakeV2Context(t)
@@ -291,7 +291,7 @@ test("V2 setup registers keyed direct You.com without the proxy", async (t) => {
       type: "remote",
       url: "https://api.you.com/mcp",
       oauth: false,
-      headers: { Authorization: "Bearer v2-direct-youcom-key" },
+      headers: { Authorization: "Bearer example-v2-direct-youcom-key" },
     })
     assert.strictEqual(captured.mcps.websearch, undefined)
     assert.strictEqual(captured.mcps.keenable, undefined)
@@ -319,7 +319,7 @@ test("V2 setup registers keyless direct You.com without authentication", async (
 })
 
 test("V2 setup does not override a user-configured youdotcom", async (t) => {
-  setSearchEnv(t, { OMAGENTS_SEARCH_PROVIDER: "youcom", YDC_API_KEY: "unused-youcom-key" })
+  setSearchEnv(t, { OMAGENTS_SEARCH_PROVIDER: "youcom", YDC_API_KEY: "example-unused-youcom-key" })
   const mod = await importFreshModule(path.join(PLUGINS_DIR, "index.js"))
   const { ctx, captured } = makeFakeV2Context(t)
   const custom = { type: "remote", url: "https://example.com/custom-youcom", oauth: false }

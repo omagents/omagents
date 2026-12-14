@@ -52,20 +52,20 @@ test("keyless backend configs are anonymous and include all providers", () => {
 test("backend credentials set only their own headers and keyed Keenable endpoint", () => {
   assert.deepEqual(
     createBackendConfigs({
-      EXA_API_KEY: "exa-secret",
-      KEENABLE_API_KEY: "keenable-secret",
+      EXA_API_KEY: "example-exa-secret",
+      KEENABLE_API_KEY: "example-keenable-secret",
       OMAGENTS_SEARCH_PROVIDER: "keenable",
     }),
     {
       exa: {
         provider: "exa",
         url: "https://mcp.exa.ai/mcp",
-        headers: { "x-api-key": "exa-secret" },
+        headers: { "x-api-key": "example-exa-secret" },
       },
       keenable: {
         provider: "keenable",
         url: "https://api.keenable.ai/mcp",
-        headers: { "X-API-Key": "keenable-secret" },
+        headers: { "X-API-Key": "example-keenable-secret" },
       },
       youcom: {
         provider: "youcom",
@@ -75,14 +75,14 @@ test("backend credentials set only their own headers and keyed Keenable endpoint
     }
   )
 
-  const exaOnly = createBackendConfigs({ EXA_API_KEY: "exa-secret" })
+  const exaOnly = createBackendConfigs({ EXA_API_KEY: "example-exa-secret" })
   assert.deepEqual(exaOnly.keenable, {
     provider: "keenable",
     url: "https://api.keenable.ai/mcp-public",
     headers: {},
   })
 
-  const keenableOnly = createBackendConfigs({ KEENABLE_API_KEY: "keenable-secret" })
+  const keenableOnly = createBackendConfigs({ KEENABLE_API_KEY: "example-keenable-secret" })
   assert.deepEqual(keenableOnly.exa, {
     provider: "exa",
     url: "https://mcp.exa.ai/mcp",
@@ -92,13 +92,13 @@ test("backend credentials set only their own headers and keyed Keenable endpoint
 
 test("You.com backend configs select keyed and keyless endpoints", () => {
   const keyless = createBackendConfigs({
-    EXA_API_KEY: "exa-secret",
-    KEENABLE_API_KEY: "keenable-secret",
+    EXA_API_KEY: "example-exa-secret",
+    KEENABLE_API_KEY: "example-keenable-secret",
   })
   const keyed = createBackendConfigs({
-    EXA_API_KEY: "exa-secret",
-    KEENABLE_API_KEY: "keenable-secret",
-    YDC_API_KEY: "ydc-secret",
+    EXA_API_KEY: "example-exa-secret",
+    KEENABLE_API_KEY: "example-keenable-secret",
+    YDC_API_KEY: "example-ydc-secret",
   })
 
   assert.deepEqual(keyless.youcom, {
@@ -109,17 +109,17 @@ test("You.com backend configs select keyed and keyless endpoints", () => {
   assert.deepEqual(keyed.youcom, {
     provider: "youcom",
     url: "https://api.you.com/mcp",
-    headers: { Authorization: "Bearer ydc-secret" },
+    headers: { Authorization: "Bearer example-ydc-secret" },
   })
   assert.deepEqual(keyed.exa, {
     provider: "exa",
     url: "https://mcp.exa.ai/mcp",
-    headers: { "x-api-key": "exa-secret" },
+    headers: { "x-api-key": "example-exa-secret" },
   })
   assert.deepEqual(keyed.keenable, {
     provider: "keenable",
     url: "https://api.keenable.ai/mcp",
-    headers: { "X-API-Key": "keenable-secret" },
+    headers: { "X-API-Key": "example-keenable-secret" },
   })
 })
 

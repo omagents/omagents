@@ -638,8 +638,8 @@ test("non-fallback Keenable failure stops before You.com", async (t) => {
 
 test("HTTP-200 JSON-RPC errors obey fallback precedence and public redaction", async (t) => {
   const secrets = {
-    EXA_API_KEY: "json-rpc-exa-secret",
-    KEENABLE_API_KEY: "json-rpc-keenable-secret",
+    EXA_API_KEY: "example-json-rpc-exa-secret",
+    KEENABLE_API_KEY: "example-json-rpc-keenable-secret",
   }
   const query = "confidential JSON-RPC query"
   const objective = "confidential JSON-RPC objective"
@@ -1015,9 +1015,9 @@ test("tool/page 404 does not invalidate the session or fall back", async (t) => 
 
 test("three failures expose only bounded ordered provider/category summaries and redact all provider keys", async (t) => {
   const secrets = {
-    EXA_API_KEY: "exa-private-router-key",
-    KEENABLE_API_KEY: "keenable-private-router-key",
-    YDC_API_KEY: "youcom-private-router-key",
+    EXA_API_KEY: "example-exa-private-router-key",
+    KEENABLE_API_KEY: "example-keenable-private-router-key",
+    YDC_API_KEY: "example-youcom-private-router-key",
   }
   const query = "confidential router query"
   const objective = "confidential router objective"

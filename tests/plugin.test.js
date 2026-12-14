@@ -172,7 +172,7 @@ test("without GITHUB_TOKEN, plugin registers grep_app fallback (not github)", ()
 })
 
 test("with GITHUB_TOKEN, plugin registers github (not grep_app)", () => {
-  const mcps = getRegisteredMcps({ GITHUB_TOKEN: "fake-token-for-test" })
+  const mcps = getRegisteredMcps({ GITHUB_TOKEN: "example-fake-token-for-test" })
   assert.ok(mcps.github, "github should be registered when GITHUB_TOKEN is present")
   assert.ok(!mcps.grep_app, "grep_app should not be registered when GITHUB_TOKEN is present")
 })
@@ -184,8 +184,11 @@ test("context7 always registers as local @upstash/context7-mcp", () => {
 })
 
 test("CONTEXT7_API_KEY is passed through to the local context7 MCP", () => {
-  const mcps = getRegisteredMcps({ CONTEXT7_API_KEY: "fake-context7-key-for-test" })
-  assert.strictEqual(mcps.context7.environment.CONTEXT7_API_KEY, "fake-context7-key-for-test")
+  const mcps = getRegisteredMcps({ CONTEXT7_API_KEY: "example-fake-context7-key-for-test" })
+  assert.strictEqual(
+    mcps.context7.environment.CONTEXT7_API_KEY,
+    "example-fake-context7-key-for-test"
+  )
 })
 
 test("context7 registers without environment when CONTEXT7_API_KEY is unset", () => {
@@ -196,11 +199,11 @@ test("context7 registers without environment when CONTEXT7_API_KEY is unset", ()
 test("explicit Exa with EXA_API_KEY stays remote and uses x-api-key authentication", () => {
   const mcps = getRegisteredMcps({
     OMAGENTS_SEARCH_PROVIDER: "exa",
-    EXA_API_KEY: "fake-exa-key-for-test",
+    EXA_API_KEY: "example-fake-exa-key-for-test",
   })
   assert.strictEqual(mcps.websearch.type, "remote", "websearch should stay remote with EXA_API_KEY")
   assert.strictEqual(mcps.websearch.url, "https://mcp.exa.ai/mcp")
-  assert.strictEqual(mcps.websearch.headers["x-api-key"], "fake-exa-key-for-test")
+  assert.strictEqual(mcps.websearch.headers["x-api-key"], "example-fake-exa-key-for-test")
   assert.strictEqual(mcps.websearch.oauth, false)
   assert.strictEqual(mcps.websearch.command, undefined)
   assert.strictEqual(mcps.websearch.environment, undefined)
@@ -240,17 +243,17 @@ test("default, empty, and auto provider selection register local websearch", () 
 test("auto websearch passes optional search credentials to the local proxy", () => {
   const mcps = getRegisteredMcps({
     OMAGENTS_SEARCH_PROVIDER: "auto",
-    EXA_API_KEY: "auto-exa-key",
-    KEENABLE_API_KEY: "auto-keenable-key",
-    YDC_API_KEY: "auto-youcom-key",
+    EXA_API_KEY: "example-auto-exa-key",
+    KEENABLE_API_KEY: "example-auto-keenable-key",
+    YDC_API_KEY: "example-auto-youcom-key",
   })
   assert.deepStrictEqual(mcps.websearch, {
     type: "local",
     command: ["node", SEARCH_PROXY_ENTRY],
     environment: {
-      EXA_API_KEY: "auto-exa-key",
-      KEENABLE_API_KEY: "auto-keenable-key",
-      YDC_API_KEY: "auto-youcom-key",
+      EXA_API_KEY: "example-auto-exa-key",
+      KEENABLE_API_KEY: "example-auto-keenable-key",
+      YDC_API_KEY: "example-auto-youcom-key",
     },
     enabled: true,
   })
@@ -269,7 +272,7 @@ test("OpenCode V1 does not override a user-configured websearch", () => {
 test("Keenable provider registers the keyless endpoint without Exa", () => {
   const mcps = getRegisteredMcps({
     OMAGENTS_SEARCH_PROVIDER: "keenable",
-    EXA_API_KEY: "unused-exa-key",
+    EXA_API_KEY: "example-unused-exa-key",
     KEENABLE_API_KEY: "",
   })
   assert.deepStrictEqual(mcps.keenable, {
@@ -284,15 +287,15 @@ test("Keenable provider registers the keyless endpoint without Exa", () => {
 test("You.com provider registers the keyed direct endpoint without the proxy", () => {
   const mcps = getRegisteredMcps({
     OMAGENTS_SEARCH_PROVIDER: "youcom",
-    EXA_API_KEY: "unused-exa-key",
-    KEENABLE_API_KEY: "unused-keenable-key",
-    YDC_API_KEY: "direct-youcom-key",
+    EXA_API_KEY: "example-unused-exa-key",
+    KEENABLE_API_KEY: "example-unused-keenable-key",
+    YDC_API_KEY: "example-direct-youcom-key",
   })
   assert.deepStrictEqual(mcps.youdotcom, {
     type: "remote",
     url: "https://api.you.com/mcp",
     oauth: false,
-    headers: { Authorization: "Bearer direct-youcom-key" },
+    headers: { Authorization: "Bearer example-direct-youcom-key" },
     enabled: true,
   })
   assert.strictEqual(mcps.websearch, undefined)
@@ -321,7 +324,7 @@ test("OpenCode V1 does not override a user-configured youdotcom", () => {
     oauth: false,
   }
   const mcps = getRegisteredMcps(
-    { OMAGENTS_SEARCH_PROVIDER: "youcom", YDC_API_KEY: "unused-youcom-key" },
+    { OMAGENTS_SEARCH_PROVIDER: "youcom", YDC_API_KEY: "example-unused-youcom-key" },
     { youdotcom: custom }
   )
   assert.deepStrictEqual(mcps.youdotcom, custom)

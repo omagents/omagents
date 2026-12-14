@@ -176,10 +176,10 @@ test("TOML basic-string serialization preserves backslashes, quotes, and control
 test("credential serialization and private modes survive installation rewrites", async (t) => {
   const codexHome = path.join(makeTempDir(t), ".codex")
   const env = {
-    GITHUB_TOKEN: "github-secret-value",
+    GITHUB_TOKEN: "example-github-secret-value",
     OMAGENTS_SEARCH_PROVIDER: "exa",
-    EXA_API_KEY: "exa-secret-value",
-    CONTEXT7_API_KEY: "context7-secret-value",
+    EXA_API_KEY: "example-exa-secret-value",
+    CONTEXT7_API_KEY: "example-context7-secret-value",
   }
   await installSilently(t, codexHome, env)
   await installSilently(t, codexHome, env)
@@ -208,9 +208,9 @@ test("credential serialization and private modes survive installation rewrites",
 test("Codex bearer indirection uses each server owner's credential", async (t) => {
   const codexHome = path.join(makeTempDir(t), ".codex")
   const env = {
-    GITHUB_TOKEN: "github-owner-secret",
+    GITHUB_TOKEN: "example-github-owner-secret",
     OMAGENTS_SEARCH_PROVIDER: "youcom",
-    YDC_API_KEY: "youcom-owner-secret",
+    YDC_API_KEY: "example-youcom-owner-secret",
   }
   await installSilently(t, codexHome, env)
 
@@ -258,11 +258,11 @@ test("Codex auto installs a relocatable proxy and replaces stale credentials", a
 
   await installSilently(t, codexHome, {
     OMAGENTS_SEARCH_PROVIDER: "exa",
-    EXA_API_KEY: "old-exa-secret",
+    EXA_API_KEY: "example-old-exa-secret",
   })
   assert.deepEqual(JSON.parse(fs.readFileSync(mcpPath, "utf8")).mcpServers.websearch, {
     url: "https://mcp.exa.ai/mcp",
-    headers: { "x-api-key": "old-exa-secret" },
+    headers: { "x-api-key": "example-old-exa-secret" },
   })
   assertCompleteProxy(proxyDir)
   assertPrivateModes(codexHome)
@@ -270,9 +270,9 @@ test("Codex auto installs a relocatable proxy and replaces stale credentials", a
 
   await installSilently(t, codexHome, {
     OMAGENTS_SEARCH_PROVIDER: "auto",
-    EXA_API_KEY: "auto-exa-secret",
-    KEENABLE_API_KEY: "auto-keenable-secret",
-    YDC_API_KEY: "auto-youcom-secret",
+    EXA_API_KEY: "example-auto-exa-secret",
+    KEENABLE_API_KEY: "example-auto-keenable-secret",
+    YDC_API_KEY: "example-auto-youcom-secret",
   })
   const autoRaw = fs.readFileSync(mcpPath, "utf8")
   const auto = JSON.parse(autoRaw)
@@ -280,13 +280,13 @@ test("Codex auto installs a relocatable proxy and replaces stale credentials", a
     command: "node",
     args: [copiedEntry],
     env: {
-      EXA_API_KEY: "auto-exa-secret",
-      KEENABLE_API_KEY: "auto-keenable-secret",
-      YDC_API_KEY: "auto-youcom-secret",
+      EXA_API_KEY: "example-auto-exa-secret",
+      KEENABLE_API_KEY: "example-auto-keenable-secret",
+      YDC_API_KEY: "example-auto-youcom-secret",
     },
   })
   assert.equal(auto.mcpServers.keenable, undefined)
-  assert.equal(autoRaw.includes("old-exa-secret"), false)
+  assert.equal(autoRaw.includes("example-old-exa-secret"), false)
   assert.equal(fs.existsSync(staleProxyFile), false)
   assertCompleteProxy(proxyDir)
   assertPrivateModes(codexHome)
@@ -313,18 +313,22 @@ test("Codex auto installs a relocatable proxy and replaces stale credentials", a
   fs.writeFileSync(staleProxyFile, "stale\n")
   await installSilently(t, codexHome, {
     OMAGENTS_SEARCH_PROVIDER: "keenable",
-    EXA_API_KEY: "unused-exa-secret",
-    KEENABLE_API_KEY: "new-keenable-secret",
-    YDC_API_KEY: "unused-youcom-secret",
+    EXA_API_KEY: "example-unused-exa-secret",
+    KEENABLE_API_KEY: "example-new-keenable-secret",
+    YDC_API_KEY: "example-unused-youcom-secret",
   })
   const keenableRaw = fs.readFileSync(mcpPath, "utf8")
   const keenable = JSON.parse(keenableRaw)
   assert.equal(keenable.mcpServers.websearch, undefined)
   assert.deepEqual(keenable.mcpServers.keenable, {
     url: "https://api.keenable.ai/mcp",
-    headers: { "X-API-Key": "new-keenable-secret" },
+    headers: { "X-API-Key": "example-new-keenable-secret" },
   })
-  for (const staleSecret of ["auto-exa-secret", "auto-keenable-secret", "auto-youcom-secret"]) {
+  for (const staleSecret of [
+    "example-auto-exa-secret",
+    "example-auto-keenable-secret",
+    "example-auto-youcom-secret",
+  ]) {
     assert.equal(keenableRaw.includes(staleSecret), false)
   }
   assert.equal(fs.existsSync(staleProxyFile), false)
@@ -334,9 +338,9 @@ test("Codex auto installs a relocatable proxy and replaces stale credentials", a
   fs.writeFileSync(staleProxyFile, "stale\n")
   await installSilently(t, codexHome, {
     OMAGENTS_SEARCH_PROVIDER: "youcom",
-    EXA_API_KEY: "unused-exa-at-youcom",
-    KEENABLE_API_KEY: "unused-keenable-at-youcom",
-    YDC_API_KEY: "keyed-youcom-secret",
+    EXA_API_KEY: "example-unused-exa-at-youcom",
+    KEENABLE_API_KEY: "example-unused-keenable-at-youcom",
+    YDC_API_KEY: "example-keyed-youcom-secret",
   })
   const keyedRaw = fs.readFileSync(mcpPath, "utf8")
   const keyedYoucom = JSON.parse(keyedRaw)
@@ -346,15 +350,15 @@ test("Codex auto installs a relocatable proxy and replaces stale credentials", a
     url: "https://api.you.com/mcp",
     bearer_token_env_var: "YDC_API_KEY",
   })
-  assert.equal(keyedRaw.includes("keyed-youcom-secret"), false)
+  assert.equal(keyedRaw.includes("example-keyed-youcom-secret"), false)
   for (const staleSecret of [
-    "old-exa-secret",
-    "auto-exa-secret",
-    "auto-keenable-secret",
-    "auto-youcom-secret",
-    "unused-exa-secret",
-    "new-keenable-secret",
-    "unused-youcom-secret",
+    "example-old-exa-secret",
+    "example-auto-exa-secret",
+    "example-auto-keenable-secret",
+    "example-auto-youcom-secret",
+    "example-unused-exa-secret",
+    "example-new-keenable-secret",
+    "example-unused-youcom-secret",
   ]) {
     assert.equal(keyedRaw.includes(staleSecret), false)
   }
@@ -365,8 +369,8 @@ test("Codex auto installs a relocatable proxy and replaces stale credentials", a
   fs.writeFileSync(staleProxyFile, "stale\n")
   await installSilently(t, codexHome, {
     OMAGENTS_SEARCH_PROVIDER: "youcom",
-    EXA_API_KEY: "unused-exa-at-keyless",
-    KEENABLE_API_KEY: "unused-keenable-at-keyless",
+    EXA_API_KEY: "example-unused-exa-at-keyless",
+    KEENABLE_API_KEY: "example-unused-keenable-at-keyless",
     YDC_API_KEY: "",
   })
   const finalRaw = fs.readFileSync(mcpPath, "utf8")
@@ -377,18 +381,18 @@ test("Codex auto installs a relocatable proxy and replaces stale credentials", a
     url: "https://api.you.com/mcp/free",
   })
   for (const staleSecret of [
-    "old-exa-secret",
-    "auto-exa-secret",
-    "auto-keenable-secret",
-    "auto-youcom-secret",
-    "unused-exa-secret",
-    "new-keenable-secret",
-    "unused-youcom-secret",
-    "unused-exa-at-youcom",
-    "unused-keenable-at-youcom",
-    "keyed-youcom-secret",
-    "unused-exa-at-keyless",
-    "unused-keenable-at-keyless",
+    "example-old-exa-secret",
+    "example-auto-exa-secret",
+    "example-auto-keenable-secret",
+    "example-auto-youcom-secret",
+    "example-unused-exa-secret",
+    "example-new-keenable-secret",
+    "example-unused-youcom-secret",
+    "example-unused-exa-at-youcom",
+    "example-unused-keenable-at-youcom",
+    "example-keyed-youcom-secret",
+    "example-unused-exa-at-keyless",
+    "example-unused-keenable-at-keyless",
   ]) {
     assert.equal(finalRaw.includes(staleSecret), false)
   }
@@ -402,8 +406,8 @@ test("Codex auto installs a relocatable proxy and replaces stale credentials", a
       codexHome,
       env: {
         OMAGENTS_SEARCH_PROVIDER: "unsupported",
-        EXA_API_KEY: "must-not-be-written",
-        YDC_API_KEY: "must-not-be-written-either",
+        EXA_API_KEY: "example-must-not-be-written",
+        YDC_API_KEY: "example-must-not-be-written-either",
       },
     }),
     /Unsupported OMAGENTS_SEARCH_PROVIDER/
@@ -418,47 +422,47 @@ test("Codex reinstall replaces stale providers and credentials", async (t) => {
 
   await installSilently(t, codexHome, {
     OMAGENTS_SEARCH_PROVIDER: "exa",
-    EXA_API_KEY: "old-exa-secret",
+    EXA_API_KEY: "example-old-exa-secret",
   })
   assert.deepEqual(JSON.parse(fs.readFileSync(mcpPath, "utf8")).mcpServers.websearch, {
     url: "https://mcp.exa.ai/mcp",
-    headers: { "x-api-key": "old-exa-secret" },
+    headers: { "x-api-key": "example-old-exa-secret" },
   })
 
   await installSilently(t, codexHome, {
     OMAGENTS_SEARCH_PROVIDER: "keenable",
-    KEENABLE_API_KEY: "new-keenable-secret",
+    KEENABLE_API_KEY: "example-new-keenable-secret",
   })
   const keenableRaw = fs.readFileSync(mcpPath, "utf8")
   const keenable = JSON.parse(keenableRaw)
   assert.equal(keenable.mcpServers.websearch, undefined)
   assert.deepEqual(keenable.mcpServers.keenable, {
     url: "https://api.keenable.ai/mcp",
-    headers: { "X-API-Key": "new-keenable-secret" },
+    headers: { "X-API-Key": "example-new-keenable-secret" },
   })
-  assert.equal(keenableRaw.includes("old-exa-secret"), false)
+  assert.equal(keenableRaw.includes("example-old-exa-secret"), false)
 
   await installSilently(t, codexHome, { OMAGENTS_SEARCH_PROVIDER: "exa" })
   const exaRaw = fs.readFileSync(mcpPath, "utf8")
   const exa = JSON.parse(exaRaw)
   assert.equal(exa.mcpServers.keenable, undefined)
   assert.deepEqual(exa.mcpServers.websearch, { url: "https://mcp.exa.ai/mcp" })
-  assert.equal(exaRaw.includes("new-keenable-secret"), false)
+  assert.equal(exaRaw.includes("example-new-keenable-secret"), false)
 })
 
 test("Codex serializes authenticated Keenable without registering Exa", async (t) => {
   const codexHome = path.join(makeTempDir(t), ".codex")
   await installSilently(t, codexHome, {
     OMAGENTS_SEARCH_PROVIDER: "keenable",
-    EXA_API_KEY: "unused-exa-secret",
-    KEENABLE_API_KEY: "keenable-secret-value",
+    EXA_API_KEY: "example-unused-exa-secret",
+    KEENABLE_API_KEY: "example-keenable-secret-value",
   })
 
   const root = pluginRoot(codexHome)
   const mcp = JSON.parse(fs.readFileSync(path.join(root, ".mcp.json"), "utf8"))
   assert.deepEqual(mcp.mcpServers.keenable, {
     url: "https://api.keenable.ai/mcp",
-    headers: { "X-API-Key": "keenable-secret-value" },
+    headers: { "X-API-Key": "example-keenable-secret-value" },
   })
   assert.equal(mcp.mcpServers.websearch, undefined)
   assertPrivateModes(codexHome)

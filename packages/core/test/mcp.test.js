@@ -67,25 +67,25 @@ const environmentMatrix = [
   },
   {
     name: "authenticated Exa and grep_app with only EXA_API_KEY",
-    env: { OMAGENTS_SEARCH_PROVIDER: "exa", EXA_API_KEY: "exa-secret", GITHUB_TOKEN: "" },
-    exaApiKey: "exa-secret",
+    env: { OMAGENTS_SEARCH_PROVIDER: "exa", EXA_API_KEY: "example-exa-secret", GITHUB_TOKEN: "" },
+    exaApiKey: "example-exa-secret",
     githubToken: "",
   },
   {
     name: "anonymous Exa and GitHub with only GITHUB_TOKEN",
-    env: { OMAGENTS_SEARCH_PROVIDER: "exa", EXA_API_KEY: "", GITHUB_TOKEN: "github-secret" },
+    env: { OMAGENTS_SEARCH_PROVIDER: "exa", EXA_API_KEY: "", GITHUB_TOKEN: "example-github-secret" },
     exaApiKey: "",
-    githubToken: "github-secret",
+    githubToken: "example-github-secret",
   },
   {
     name: "authenticated Exa and GitHub with both tokens",
     env: {
       OMAGENTS_SEARCH_PROVIDER: "exa",
-      EXA_API_KEY: "exa-secret",
-      GITHUB_TOKEN: "github-secret",
+      EXA_API_KEY: "example-exa-secret",
+      GITHUB_TOKEN: "example-github-secret",
     },
-    exaApiKey: "exa-secret",
-    githubToken: "github-secret",
+    exaApiKey: "example-exa-secret",
+    githubToken: "example-github-secret",
   },
 ]
 
@@ -166,10 +166,10 @@ test("unset and empty provider select the auto proxy", () => {
 test("explicit auto passes optional You.com credentials to the proxy", () => {
   const env = {
     OMAGENTS_SEARCH_PROVIDER: "auto",
-    EXA_API_KEY: "exa-secret",
-    KEENABLE_API_KEY: "keenable-secret",
-    YDC_API_KEY: "ydc-secret",
-    CONTEXT7_API_KEY: "context7-secret",
+    EXA_API_KEY: "example-exa-secret",
+    KEENABLE_API_KEY: "example-keenable-secret",
+    YDC_API_KEY: "example-ydc-secret",
+    CONTEXT7_API_KEY: "example-context7-secret",
   }
   const envBefore = { ...env }
   const searchProxyEntry = fileURLToPath(new URL("fixtures/custom-search-proxy.mjs", import.meta.url))
@@ -180,9 +180,9 @@ test("explicit auto passes optional You.com credentials to the proxy", () => {
     type: "local",
     command: ["node", searchProxyEntry],
     environment: {
-      EXA_API_KEY: "exa-secret",
-      KEENABLE_API_KEY: "keenable-secret",
-      YDC_API_KEY: "ydc-secret",
+      EXA_API_KEY: "example-exa-secret",
+      KEENABLE_API_KEY: "example-keenable-secret",
+      YDC_API_KEY: "example-ydc-secret",
     },
   })
   assert.equal(servers.keenable, undefined)
@@ -196,23 +196,23 @@ test("explicit You.com retains keyed and keyless direct registration", () => {
       name: "keyed You.com",
       env: {
         OMAGENTS_SEARCH_PROVIDER: "youcom",
-        EXA_API_KEY: "exa-secret",
-        KEENABLE_API_KEY: "keenable-secret",
-        YDC_API_KEY: "ydc-secret",
+        EXA_API_KEY: "example-exa-secret",
+        KEENABLE_API_KEY: "example-keenable-secret",
+        YDC_API_KEY: "example-ydc-secret",
       },
       expected: {
         type: "remote",
         url: "https://api.you.com/mcp",
         oauth: false,
-        headers: { Authorization: "Bearer ydc-secret" },
+        headers: { Authorization: "Bearer example-ydc-secret" },
       },
     },
     {
       name: "keyless You.com",
       env: {
         OMAGENTS_SEARCH_PROVIDER: "youcom",
-        EXA_API_KEY: "exa-secret",
-        KEENABLE_API_KEY: "keenable-secret",
+        EXA_API_KEY: "example-exa-secret",
+        KEENABLE_API_KEY: "example-keenable-secret",
         YDC_API_KEY: "",
       },
       expected: {
@@ -241,14 +241,14 @@ test("explicit Exa and Keenable retain direct registration", () => {
       name: "explicit Exa ignores Keenable credentials",
       env: {
         OMAGENTS_SEARCH_PROVIDER: "exa",
-        EXA_API_KEY: "exa-secret",
-        KEENABLE_API_KEY: "keenable-secret",
+        EXA_API_KEY: "example-exa-secret",
+        KEENABLE_API_KEY: "example-keenable-secret",
       },
-      expected: expectedWebsearch("exa-secret"),
+      expected: expectedWebsearch("example-exa-secret"),
     },
     {
       name: "keyless Keenable",
-      env: { OMAGENTS_SEARCH_PROVIDER: "keenable", EXA_API_KEY: "exa-secret" },
+      env: { OMAGENTS_SEARCH_PROVIDER: "keenable", EXA_API_KEY: "example-exa-secret" },
       expected: {
         type: "remote",
         url: "https://api.keenable.ai/mcp-public",
@@ -259,14 +259,14 @@ test("explicit Exa and Keenable retain direct registration", () => {
       name: "authenticated Keenable",
       env: {
         OMAGENTS_SEARCH_PROVIDER: "keenable",
-        EXA_API_KEY: "exa-secret",
-        KEENABLE_API_KEY: "keenable-secret",
+        EXA_API_KEY: "example-exa-secret",
+        KEENABLE_API_KEY: "example-keenable-secret",
       },
       expected: {
         type: "remote",
         url: "https://api.keenable.ai/mcp",
         oauth: false,
-        headers: { "X-API-Key": "keenable-secret" },
+        headers: { "X-API-Key": "example-keenable-secret" },
       },
     },
   ]
@@ -303,20 +303,20 @@ test("Context7 is always local and omits environment without CONTEXT7_API_KEY", 
 })
 
 test("Context7 receives CONTEXT7_API_KEY when configured", () => {
-  const servers = resolveMcpServers({ env: { CONTEXT7_API_KEY: "context7-secret" } })
+  const servers = resolveMcpServers({ env: { CONTEXT7_API_KEY: "example-context7-secret" } })
   assert.deepEqual(servers.context7, {
     type: "local",
     command: ["npx", "-y", "@upstash/context7-mcp"],
-    environment: { CONTEXT7_API_KEY: "context7-secret" },
+    environment: { CONTEXT7_API_KEY: "example-context7-secret" },
   })
 })
 
 test("resolver does not mutate process.env or the supplied environment", () => {
   const processEnvBefore = { ...process.env }
   const env = {
-    CONTEXT7_API_KEY: "context7-secret",
-    EXA_API_KEY: "exa-secret",
-    GITHUB_TOKEN: "github-secret",
+    CONTEXT7_API_KEY: "example-context7-secret",
+    EXA_API_KEY: "example-exa-secret",
+    GITHUB_TOKEN: "example-github-secret",
   }
   const envBefore = { ...env }
 
@@ -328,7 +328,7 @@ test("resolver does not mutate process.env or the supplied environment", () => {
 })
 
 test("each resolution returns independent catalog data", () => {
-  const env = { EXA_API_KEY: "exa-secret", KEENABLE_API_KEY: "keenable-secret" }
+  const env = { EXA_API_KEY: "example-exa-secret", KEENABLE_API_KEY: "example-keenable-secret" }
   const first = resolveMcpServers({ env })
   first.agentmemory.command[0] = "changed"
   first.websearch.command[1] = "changed"
@@ -340,8 +340,8 @@ test("each resolution returns independent catalog data", () => {
     type: "local",
     command: ["node", SEARCH_PROXY_ENTRY],
     environment: {
-      EXA_API_KEY: "exa-secret",
-      KEENABLE_API_KEY: "keenable-secret",
+      EXA_API_KEY: "example-exa-secret",
+      KEENABLE_API_KEY: "example-keenable-secret",
     },
   })
 })

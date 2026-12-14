@@ -179,9 +179,9 @@ test("redaction removes secrets and bounds public error text", () => {
   const query = "confidential [query] with (literal) characters?"
   const objective = "rank private acquisition targets"
   const targetUrl = "https://private.example.test/path?a=1&b=two"
-  const bearerSecret = "unconfigured-bearer-secret"
-  const lowerHeaderSecret = "unconfigured-lower-header-secret"
-  const upperHeaderSecret = "unconfigured-upper-header-secret"
+  const bearerSecret = "example-unconfigured-bearer-secret"
+  const lowerHeaderSecret = "example-unconfigured-lower-header-secret"
+  const upperHeaderSecret = "example-unconfigured-upper-header-secret"
   const input = [
     `EXA_API_KEY=${exaKey}`,
     `KEENABLE_API_KEY=${keenableKey}`,

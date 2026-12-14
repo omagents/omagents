@@ -497,7 +497,7 @@ test("loopback: captures sanitized requests, redacts credentials, and answers SS
         authorization: "Bearer super-secret",
         "x-api-key": "sk-secret",
       },
-      body: JSON.stringify({ model: "probe-model", apiKey: "secret-in-body" }),
+      body: JSON.stringify({ model: "probe-model", apiKey: "example-secret-in-body" }),
     })
     assert.equal(response.status, 200)
     const text = await response.text()

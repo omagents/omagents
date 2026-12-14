@@ -421,9 +421,9 @@ describe("isolated standalone Codex package", () => {
       home: tempHome,
       env: {
         OMAGENTS_SEARCH_PROVIDER: "auto",
-        EXA_API_KEY: "packed-auto-exa-secret",
-        KEENABLE_API_KEY: "packed-auto-keenable-secret",
-        YDC_API_KEY: "packed-auto-youcom-secret",
+        EXA_API_KEY: "example-packed-auto-exa-secret",
+        KEENABLE_API_KEY: "example-packed-auto-keenable-secret",
+        YDC_API_KEY: "example-packed-auto-youcom-secret",
       },
     })
     assertCliSuccess(result)
@@ -437,9 +437,9 @@ describe("isolated standalone Codex package", () => {
       command: "node",
       args: [copiedEntry],
       env: {
-        EXA_API_KEY: "packed-auto-exa-secret",
-        KEENABLE_API_KEY: "packed-auto-keenable-secret",
-        YDC_API_KEY: "packed-auto-youcom-secret",
+        EXA_API_KEY: "example-packed-auto-exa-secret",
+        KEENABLE_API_KEY: "example-packed-auto-keenable-secret",
+        YDC_API_KEY: "example-packed-auto-youcom-secret",
       },
     })
     assert.equal(mcp.mcpServers.keenable, undefined)

@@ -199,9 +199,9 @@ test("DSH converts auto websearch to stdio with the absolute proxy and credentia
     { mcpManager: manager },
     {
       OMAGENTS_SEARCH_PROVIDER: "auto",
-      EXA_API_KEY: "auto-exa-secret",
-      KEENABLE_API_KEY: "auto-keenable-secret",
-      YDC_API_KEY: "auto-youcom-secret",
+      EXA_API_KEY: "example-auto-exa-secret",
+      KEENABLE_API_KEY: "example-auto-keenable-secret",
+      YDC_API_KEY: "example-auto-youcom-secret",
       GITHUB_TOKEN: "",
     },
     health
@@ -214,9 +214,9 @@ test("DSH converts auto websearch to stdio with the absolute proxy and credentia
   assert.deepEqual(websearch.args, [SEARCH_PROXY_ENTRY])
   assert.equal(isAbsolute(websearch.args[0]), true)
   assert.deepEqual(websearch.env, {
-    EXA_API_KEY: "auto-exa-secret",
-    KEENABLE_API_KEY: "auto-keenable-secret",
-    YDC_API_KEY: "auto-youcom-secret",
+    EXA_API_KEY: "example-auto-exa-secret",
+    KEENABLE_API_KEY: "example-auto-keenable-secret",
+    YDC_API_KEY: "example-auto-youcom-secret",
   })
   assert.equal(websearch.url, undefined)
   assert.equal(websearch.failOnStartupError, true)
@@ -236,7 +236,7 @@ test("DSH registers keyless Keenable through the selected provider without Exa",
     { mcpManager: manager },
     {
       OMAGENTS_SEARCH_PROVIDER: "keenable",
-      EXA_API_KEY: "unused-exa-secret",
+      EXA_API_KEY: "example-unused-exa-secret",
       KEENABLE_API_KEY: "",
     },
     health
@@ -262,9 +262,9 @@ test("DSH registers keyed direct You.com without the proxy", async () => {
     { mcpManager: manager },
     {
       OMAGENTS_SEARCH_PROVIDER: "youcom",
-      EXA_API_KEY: "unused-exa-secret",
-      KEENABLE_API_KEY: "unused-keenable-secret",
-      YDC_API_KEY: "direct-youcom-secret",
+      EXA_API_KEY: "example-unused-exa-secret",
+      KEENABLE_API_KEY: "example-unused-keenable-secret",
+      YDC_API_KEY: "example-direct-youcom-secret",
       GITHUB_TOKEN: "",
     },
     health
@@ -274,7 +274,7 @@ test("DSH registers keyed direct You.com without the proxy", async () => {
   assert.equal(youdotcom.config.transport, "streamable-http")
   assert.equal(youdotcom.config.serverName, "youdotcom")
   assert.equal(youdotcom.config.url, "https://api.you.com/mcp")
-  assert.deepEqual(youdotcom.config.headers, { Authorization: "Bearer direct-youcom-secret" })
+  assert.deepEqual(youdotcom.config.headers, { Authorization: "Bearer example-direct-youcom-secret" })
   assert.equal(
     manager.registrations.some((entry) => entry.name === "websearch" || entry.name === "keenable"),
     false
@@ -311,7 +311,7 @@ test("DSH does not override a user-configured youdotcom", async () => {
   const health = healthyRecords()
   const dispose = registerDshMcp(
     { mcpManager: manager },
-    { OMAGENTS_SEARCH_PROVIDER: "youcom", YDC_API_KEY: "unused-youcom-secret" },
+    { OMAGENTS_SEARCH_PROVIDER: "youcom", YDC_API_KEY: "example-unused-youcom-secret" },
     health
   )
 
