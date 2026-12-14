@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "playwright": "^1.65.0",
-    "prettier": "^3.9.9",
+    "prettier": "^3.10.2",
     "zod": "4.6.6"
   },
   "overrides": {
