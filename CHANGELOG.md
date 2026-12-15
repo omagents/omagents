@@ -5,11 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.19.0] - 2026-12-15
+
+### Added
+
+- **Durable Job Board v2 Core:** versioned snapshots, immutable per-parent semantic events, UTF-8 segmented delivery records, exact attempt correlation, recovery barriers, revert/supersession handling, retention tombstones, and checkpoint encoding now provide a flush-confirmed foundation for recoverable background-task delivery. Existing stores upgrade in memory without an open-time rewrite, and legacy OpenCode V1, Codex, and DSH notification behavior remains unchanged.
+
+- **Inactive OpenCode V2 durable candidate adapter:** an internal host-port composition now covers durable dispatch, exact successful-primary message ID/hash acknowledgement, typed capacity barriers, compaction checkpoints, crash/restart recovery, fork/revert handling, and global semantic/segment ordering. Production `setupV2()` still supplies no candidate port, so this release does not activate candidate delivery, change the default Board path, or claim released-host support; activation remains blocked until a released host provides both final post-hook successful-primary IDs+hashes and typed, attempt-correlated capacity errors.
 
 ### Security
 
-- **CI actions pinned to immutable SHAs:** every third-party GitHub Actions reference in `ci.yml` and `publish.yml` now pins the full 40-character commit SHA with the release tag as a trailing comment (`actions/checkout` v5.1.0, `actions/setup-node` v5.0.0, `actions/setup-python` v6.3.0) instead of floating major tags, and a new root `.github/dependabot.yml` schedules weekly `github-actions` and `npm` update pull requests. This satisfies the operational-security rules of the external plugin catalog scanner (awesome-ai-plugins) that scores this repository before accepting its listing.
+- **CI actions pinned to immutable SHAs:** every third-party GitHub Actions reference in `ci.yml` and `publish.yml` now pins the full 40-character commit SHA with the release tag as a trailing comment instead of floating major tags, and a new root `.github/dependabot.yml` schedules weekly `github-actions` and `npm` update pull requests. This satisfies the operational-security rules of the external plugin catalog scanner (awesome-ai-plugins) that scores this repository before accepting its listing.
 
 - **Synthetic test credentials are now scanner-legible:** all fixture secrets across the test suites use the `example-` value prefix (for example `example-exa-secret`) — the convention external secret scanners recognize as non-secrets — so the same values keep passing catalog scans without weakening any assertion. `.env` is now git-ignored so real local credentials can never be committed accidentally.
 
