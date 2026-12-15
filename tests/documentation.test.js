@@ -623,6 +623,105 @@ test("README and AGENTS search guards reject every removed semantic clause", () 
   }
 })
 
+const INACTIVE_DURABLE_GUIDE_MODULES = {
+  "packages/core/AGENTS.md": [
+    "src/job-board/event-payload.js",
+    "src/job-board/checkpoint.js",
+    "src/job-board/job-board.js",
+    "src/job-board/records.js",
+    "src/storage/schema.js",
+    "src/storage/json-job-store.js",
+  ],
+  "packages/opencode/AGENTS.md": [
+    "src/durable-v2/host-port.js",
+    "src/durable-v2/request-proof.js",
+    "src/durable-v2/controller.js",
+    "src/durable-v2/checkpoint-adapter.js",
+    "src/durable-v2/instructions.js",
+    "src/parallel.js",
+    "not package-root exports",
+  ],
+}
+
+test("inactive durable V2 guides preserve module ownership and both rollout blockers", () => {
+  for (const [file, modules] of Object.entries(INACTIVE_DURABLE_GUIDE_MODULES)) {
+    const text = read(file)
+    for (const required of [
+      ...modules,
+      "internal/offline",
+      "final successful-primary message IDs and hashes",
+      "typed, attempt-correlated capacity errors",
+      "No released-host compatibility or production activation is claimed.",
+      "a candidate parent never falls back to legacy",
+      "setupParallelV2(ctx)",
+      "without a candidate port",
+    ]) {
+      assert.ok(text.includes(required), `${file} omits inactive candidate boundary: ${required}`)
+    }
+  }
+})
+
+const PUBLIC_ROLLOUT_FILES = [...READMES, ...PACKAGE_MANIFESTS, "packages/opencode/bin/install.js"]
+
+function assertNoUnsupportedRolloutClaim(file, text) {
+  assert.doesNotMatch(
+    text,
+    /\b(?:candidate\s+(?:activation|mode|protocol)|durable[- ]candidate|durable[- ]v2)\b/i,
+    `${file} must not advertise an unsupported candidate default or host`
+  )
+  for (const identifier of [
+    "candidateHost",
+    "onCandidateController",
+    "lastSuccessfulPrimary",
+    "typedCapacityErrors",
+    "successfulPrimaryHash",
+    "SESSION_INPUT_TOO_LARGE",
+    "OMAGENTS_CANDIDATE",
+    "OMAGENTS_DURABLE_V2",
+  ]) {
+    assert.ok(
+      !text.includes(identifier),
+      `${file} exposes internal candidate identifier ${identifier}`
+    )
+  }
+}
+
+test("public documentation and configuration expose no candidate rollout claim or switch", () => {
+  for (const file of PUBLIC_ROLLOUT_FILES) assertNoUnsupportedRolloutClaim(file, read(file))
+  for (const claim of [
+    "Candidate mode is now the default.",
+    "The durable candidate is supported on this host.",
+    "Enable candidate activation with OMAGENTS_CANDIDATE=1.",
+  ]) {
+    assert.throws(
+      () => assertNoUnsupportedRolloutClaim("rollout fixture", claim),
+      /must not advertise|exposes internal candidate/
+    )
+  }
+})
+
+test("public-rollout guard rejects spaced Durable V2 claims only in candidate scope", async (t) => {
+  for (const claim of [
+    "Durable V2 is now the default.",
+    "Durable V2 is supported on OpenCode 2.5.1.",
+    "Enable Durable V2 with candidateMode=true.",
+  ]) {
+    await t.test(claim, () => {
+      assert.throws(
+        () => assertNoUnsupportedRolloutClaim("spaced rollout fixture", claim),
+        /must not advertise/,
+        `public-rollout guard accepted: ${claim}`
+      )
+    })
+  }
+  assert.doesNotThrow(() =>
+    assertNoUnsupportedRolloutClaim(
+      "unrelated documentation fixture",
+      "OpenCode 2.5.1 remains supported and the default durable Board is unchanged."
+    )
+  )
+})
+
 test("release guidance keeps four versions aligned and publishes Core before sequential hosts", () => {
   assert.deepEqual(
     PACKAGE_MANIFESTS.map((file) => readJson(file).version),

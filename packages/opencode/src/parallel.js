@@ -22,6 +22,8 @@ import {
   buildOpenCodeJobBoardContext,
   buildTuiState,
 } from "./job-presenters.js"
+import { assertCandidateHostPort } from "./durable-v2/host-port.js"
+import { DURABLE_V2_SYSTEM_PROMPT } from "./durable-v2/instructions.js"
 import { getJobStorePath, getTuiStatePath } from "./job-store-paths.js"
 
 const HOST = "opencode"
@@ -222,6 +224,7 @@ function acquireBoardRuntime(entry, ctx, query) {
   entry.runtimePromise ??= entry.promise
     .then(async (board) => {
       entry.board = board
+      entry.storageDurable = entry.owned
       entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
       try {
         await board.reconcile({ query })
@@ -235,6 +238,7 @@ function acquireBoardRuntime(entry, ctx, query) {
       warnIfDebug("[omagents] job store initialization failed:", error.message)
       const board = new JobBoard()
       entry.board = board
+      entry.storageDurable = false
       entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
       return { board }
     })
@@ -261,6 +265,199 @@ function createBoardRuntime(ctx, query) {
   return runtime
 }
 
+const MAX_CANDIDATE_DIAGNOSTICS = 100
+
+function durableStoreRequiredError() {
+  const error = new Error("Candidate activation and dispatch require durable storage")
+  error.code = "ERR_DURABLE_STORE_REQUIRED"
+  return error
+}
+
+function isCandidateParent(board, parentSessionId) {
+  if (typeof parentSessionId !== "string" || !parentSessionId) return false
+  try {
+    return board.getParentProtocol(parentSessionId).mode === "candidate"
+  } catch {
+    return false
+  }
+}
+
+function candidateParents(board) {
+  return (board.snapshot().parents || [])
+    .filter((parent) => parent.mode === "candidate")
+    .map((parent) => parent.parentSessionId)
+}
+
+function reportCandidateDiagnostic(entry, { code, parentSessionId, message }) {
+  const diagnostics = (entry.candidateDiagnostics ||= [])
+  const existing = diagnostics.find(
+    (diagnostic) => diagnostic.code === code && diagnostic.parentSessionId === parentSessionId
+  )
+  if (existing) {
+    existing.occurrences += 1
+    return
+  }
+  diagnostics.push({ code, parentSessionId, message, occurrences: 1 })
+  if (diagnostics.length > MAX_CANDIDATE_DIAGNOSTICS) diagnostics.shift()
+}
+
+function reportUnsupportedCandidate(entry, parentSessionId) {
+  reportCandidateDiagnostic(entry, {
+    code: "ERR_CANDIDATE_HOST_UNSUPPORTED",
+    parentSessionId,
+    message: "Candidate recovery is paused because the supported host port is unavailable",
+  })
+}
+
+function observeCandidateWork(promise) {
+  Promise.resolve(promise).catch((error) => {
+    warnIfDebug("[omagents] v2 candidate work failed:", error?.message || error)
+  })
+}
+
+function supportedCandidateHost(host) {
+  try {
+    return assertCandidateHostPort(host)
+  } catch {
+    return null
+  }
+}
+
+function currentCandidateHost(entry) {
+  return supportedCandidateHost(entry.candidateHost)
+}
+
+function requireCurrentCandidateHost(entry) {
+  const host = currentCandidateHost(entry)
+  if (!host) throw new TypeError("candidate host port is unavailable")
+  return host
+}
+
+async function attachCandidateHost(runtime, host) {
+  const { entry } = runtime
+  const supported = supportedCandidateHost(host)
+  if (!supported) return null
+
+  const attachment = { host: supported }
+  const attachments = (entry.candidateAttachments ||= new Map())
+  attachments.set(attachment, supported)
+  entry.candidateAttachment = attachment
+  entry.candidateHost = supported
+  if (entry.candidateController) return attachment
+
+  // Keep the inactive candidate's package imports off the source-only adapter load path.
+  const { createDurableV2Controller } = await import("./durable-v2/controller.js")
+  if (entry.candidateController) return attachment
+
+  const dynamicHost = {
+    get hostVersion() {
+      return entry.candidateHost?.hostVersion
+    },
+    get capabilities() {
+      return entry.candidateHost?.capabilities
+    },
+    getModelRef(...args) {
+      return requireCurrentCandidateHost(entry).getModelRef(...args)
+    },
+    getCompactionEpoch(...args) {
+      return requireCurrentCandidateHost(entry).getCompactionEpoch(...args)
+    },
+    synthetic(...args) {
+      return requireCurrentCandidateHost(entry).synthetic(...args)
+    },
+    supportsInstructionEntries() {
+      const host = currentCandidateHost(entry)
+      return ["readInstructionEntries", "writeInstructionEntry", "deleteInstructionEntry"].every(
+        (method) => typeof host?.[method] === "function"
+      )
+    },
+    readInstructionEntries(...args) {
+      return requireCurrentCandidateHost(entry).readInstructionEntries(...args)
+    },
+    writeInstructionEntry(...args) {
+      return requireCurrentCandidateHost(entry).writeInstructionEntry(...args)
+    },
+    deleteInstructionEntry(...args) {
+      return requireCurrentCandidateHost(entry).deleteInstructionEntry(...args)
+    },
+  }
+  const controller = createDurableV2Controller({
+    board: entry.board,
+    host: dynamicHost,
+    storageDurable: entry.storageDurable === true,
+    onDiagnostic: (diagnostic) => reportCandidateDiagnostic(entry, diagnostic),
+  })
+  const requireDurable = () => {
+    if (entry.storageDurable !== true) throw durableStoreRequiredError()
+  }
+  entry.candidateController = {
+    async activate(parentSessionId) {
+      requireDurable()
+      return controller.activate(parentSessionId)
+    },
+    async trigger(parentSessionId, reason) {
+      requireDurable()
+      return controller.trigger(parentSessionId, reason)
+    },
+    async handleCompactionCompleted(parentSessionId, epoch) {
+      requireDurable()
+      return controller.handleCompactionCompleted(parentSessionId, epoch)
+    },
+    handleFork: (input) => controller.handleFork(input),
+    async handleRevert(input) {
+      requireDurable()
+      return controller.handleRevert(input)
+    },
+    handleInboxDelivered: (event) => controller.handleInboxDelivered(event),
+    observeContext: (input) => controller.observeContext(input),
+    handleExperimentalIdle: (event) => controller.handleExperimentalIdle(event),
+    handlePrimaryFailure: (error, parentSessionId) =>
+      controller.handlePrimaryFailure(error, parentSessionId),
+    handleUnprovedSuccessfulIdle: (parentSessionId) =>
+      controller.handleUnprovedSuccessfulIdle(parentSessionId),
+    dispose: () => controller.dispose(),
+  }
+  return attachment
+}
+
+function detachCandidateHost(entry, attachment) {
+  if (!attachment || !entry.candidateAttachments?.has(attachment)) return
+  entry.candidateAttachments.delete(attachment)
+  if (entry.candidateAttachment !== attachment) return
+  const current = [...entry.candidateAttachments.keys()].at(-1) || null
+  entry.candidateAttachment = current
+  entry.candidateHost = current?.host || null
+}
+
+function recoverCandidateParents(runtime, controller) {
+  const { entry, board } = runtime
+  for (const parentSessionId of candidateParents(board)) {
+    if (!controller || !currentCandidateHost(entry)) {
+      reportUnsupportedCandidate(entry, parentSessionId)
+      continue
+    }
+    const activationFailed = () =>
+      reportCandidateDiagnostic(entry, {
+        code: "ERR_CANDIDATE_ACTIVATION",
+        parentSessionId,
+        message: "Candidate recovery activation failed; dispatch remains paused",
+      })
+    let activation
+    try {
+      // Core's existing-candidate branch is idempotent and does not repeat the
+      // legacy projection. The controller needs this to recreate memory-only
+      // parent state before its single post-reconciliation setup pass.
+      activation = controller.activate(parentSessionId)
+    } catch (error) {
+      if (error?.code !== "ERR_DURABLE_STORE_REQUIRED") activationFailed()
+      continue
+    }
+    Promise.resolve(activation).catch((error) => {
+      if (error?.code !== "ERR_DURABLE_STORE_REQUIRED") activationFailed()
+    })
+  }
+}
+
 async function releaseBoardRuntime(runtime) {
   const { entry } = runtime
   entry.references = Math.max(0, entry.references - 1)
@@ -283,6 +480,7 @@ async function releaseBoardRuntime(runtime) {
     const { board } = await runtime.ready
     entry.unsubscribe?.()
     try {
+      await entry.candidateController?.dispose()
       await board.close()
     } finally {
       if (boardEntriesByPath.get(entry.filePath) === entry) {
@@ -743,6 +941,19 @@ export function createParallelHooks(ctx) {
 const V2_SUBAGENT_COMPLETION_RE =
   /<subagent\s+sessionID="([^"]+)"\s+state="(completed|error|failed|cancelled|interrupted)"[^>]*>([\s\S]*?)<\/subagent>/
 
+function hasV2SyntheticOrigin(message, part, event) {
+  return (
+    event?.synthetic === true ||
+    event?.origin === "native" ||
+    message?.synthetic === true ||
+    message?.origin === "native" ||
+    message?.info?.synthetic === true ||
+    message?.info?.origin === "native" ||
+    part?.synthetic === true ||
+    part?.origin === "native"
+  )
+}
+
 function extractV2ChildSessionID(result) {
   if (!result || typeof result !== "object") return undefined
   if (typeof result.metadata?.sessionID === "string" && result.metadata.sessionID) {
@@ -760,14 +971,6 @@ function extractV2ResultStatus(result) {
   if (typeof result.metadata?.status === "string") return result.metadata.status
   if (typeof result.output?.status === "string") return result.output.status
   return undefined
-}
-
-function scanV2CompletionText(board, text) {
-  if (typeof text !== "string" || !text.includes("<subagent")) return
-  const match = V2_SUBAGENT_COMPLETION_RE.exec(text)
-  if (!match) return
-  const [, sessionID, state, body] = match
-  markHostTerminal(board, sessionID, state, { resultSummary: body?.trim() || undefined })
 }
 
 function handleV2Event(board, pendingCalls, event, tuiStatePath) {
@@ -819,7 +1022,7 @@ function handleV2Event(board, pendingCalls, event, tuiStatePath) {
 }
 
 /** Register the Core-backed parallel engine with an OpenCode 2.x context. */
-export async function setupParallelV2(ctx) {
+export async function setupParallelV2(ctx, options = {}) {
   if (!ctx || typeof ctx.tool?.hook !== "function" || typeof ctx.session?.hook !== "function") {
     return
   }
@@ -827,6 +1030,362 @@ export async function setupParallelV2(ctx) {
   const pendingCalls = new Map()
   const runtime = createBoardRuntime(ctx, (job) => queryV2Session(ctx, job))
   const { board } = await runtime.ready
+  const entry = runtime.entry
+  const hasCandidateOption = Object.hasOwn(options, "candidateHost")
+  const candidateAttachment = hasCandidateOption
+    ? await attachCandidateHost({ entry, board }, options.candidateHost)
+    : null
+  if (hasCandidateOption) options.onCandidateController?.(entry.candidateController)
+  if (candidateAttachment) {
+    // Every genuine supported attachment gets one idempotent existing-candidate
+    // recovery activation. The controller and its per-parent queues stay shared.
+    recoverCandidateParents({ entry, board }, entry.candidateController)
+  } else if (!currentCandidateHost(entry)) {
+    recoverCandidateParents({ entry, board }, undefined)
+  }
+
+  let closed = false
+  const parentTails = new Map()
+  const pendingHumanTurns = (entry.pendingHumanTurns ||= new Map())
+  const pendingHumanPasses = (entry.pendingHumanPasses ||= new Map())
+  const seenHumanMessages = (entry.seenHumanMessages ||= new Set())
+
+  function enqueueCandidate(parentSessionId, work) {
+    if (closed || !isCandidateParent(board, parentSessionId)) return Promise.resolve(undefined)
+    const previous = parentTails.get(parentSessionId) || Promise.resolve()
+    const result = previous.then(() => (closed ? undefined : work()))
+    const tail = result.catch((error) => {
+      warnIfDebug("[omagents] v2 candidate parent work failed:", error?.message || error)
+    })
+    parentTails.set(parentSessionId, tail)
+    void tail.finally(() => {
+      if (parentTails.get(parentSessionId) === tail) parentTails.delete(parentSessionId)
+    })
+    return result
+  }
+
+  function requestCandidatePass(parentSessionId, reason) {
+    if (closed || !isCandidateParent(board, parentSessionId)) return
+    const controller = entry.candidateController
+    if (!controller || !currentCandidateHost(entry)) {
+      reportUnsupportedCandidate(entry, parentSessionId)
+      return
+    }
+    try {
+      observeCandidateWork(controller.trigger(parentSessionId, reason))
+    } catch (error) {
+      warnIfDebug("[omagents] v2 candidate trigger failed:", error?.message || error)
+    }
+  }
+
+  function commitCandidate(parentSessionId, operation) {
+    return enqueueCandidate(parentSessionId, async () => {
+      const committed = await operation()
+      if (committed?.event) requestCandidatePass(parentSessionId, "semantic-commit")
+      return committed
+    })
+  }
+
+  function registerV2Launch(hostTaskId, parentSessionId, agent, description) {
+    if (!isCandidateParent(board, parentSessionId)) {
+      return registerLaunch(board, hostTaskId, parentSessionId, agent, description)
+    }
+    return commitCandidate(parentSessionId, () =>
+      board.appendSemanticEvent({
+        type: "launch",
+        launch: {
+          host: HOST,
+          hostTaskId,
+          parentSessionId,
+          agent,
+          description,
+        },
+      })
+    )
+  }
+
+  function markV2Terminal(hostTaskId, state, { resultSummary, error } = {}) {
+    const job = findHostJob(board, hostTaskId)
+    if (!job) return undefined
+    if (!isCandidateParent(board, job.parentSessionId)) {
+      return markHostTerminal(board, hostTaskId, state, { resultSummary, error })
+    }
+    const terminalState = state === "error" ? "failed" : state
+    const terminalError =
+      error ??
+      (terminalState === "failed" && resultSummary ? { message: resultSummary } : undefined)
+    return commitCandidate(job.parentSessionId, () =>
+      board.appendSemanticEvent({
+        type: "terminal",
+        idOrAlias: job.id,
+        state: terminalState,
+        ...(resultSummary !== undefined ? { resultSummary } : {}),
+        ...(terminalError !== undefined ? { error: terminalError } : {}),
+      })
+    )
+  }
+
+  function requestV2Cancellation(job) {
+    if (!isCandidateParent(board, job.parentSessionId)) {
+      return board.requestCancellation(job.id)
+    }
+    return commitCandidate(job.parentSessionId, () =>
+      board.appendSemanticEvent({ type: "cancellation", idOrAlias: job.id })
+    )
+  }
+
+  async function scanV2Text(text, authenticated = true) {
+    if (!authenticated || typeof text !== "string" || !text.includes("<subagent")) return
+    const match = V2_SUBAGENT_COMPLETION_RE.exec(text)
+    if (!match) return
+    const [, sessionID, state, body] = match
+    await markV2Terminal(sessionID, state, { resultSummary: body?.trim() || undefined })
+  }
+
+  async function readCandidateHostContext(parentSessionId) {
+    const host = currentCandidateHost(entry)
+    if (!entry.candidateController || !host) return null
+    try {
+      const [modelRef, compactionEpoch] = await Promise.all([
+        host.getModelRef(parentSessionId),
+        host.getCompactionEpoch(parentSessionId),
+      ])
+      return { modelRef, compactionEpoch, hostVersion: host.hostVersion }
+    } catch {
+      reportUnsupportedCandidate(entry, parentSessionId)
+      return null
+    }
+  }
+
+  function humanDelivery(event, parentSessionId) {
+    const message = event?.message
+    const id = message?.id ?? event?.messageId ?? event?.messageID
+    const role = message?.role ?? event?.role
+    const parts = [
+      ...(Array.isArray(message?.parts) ? message.parts : []),
+      ...(Array.isArray(message?.content) ? message.content : []),
+    ]
+    if (
+      typeof id !== "string" ||
+      !id ||
+      role !== "user" ||
+      hasV2SyntheticOrigin(message, undefined, event) ||
+      parts.some((part) => hasV2SyntheticOrigin(undefined, part))
+    ) {
+      return null
+    }
+    const text = [event?.text, message?.text, ...(message?.parts || []).map((part) => part?.text)]
+      .filter((part) => typeof part === "string")
+      .join("\n")
+    if (text.startsWith("OMAGENTS_DURABLE_EVENT_V1\n")) return null
+    const key = JSON.stringify([parentSessionId, id])
+    if (seenHumanMessages.has(key)) return pendingHumanPasses.get(key) || null
+    seenHumanMessages.add(key)
+    if (seenHumanMessages.size > 200)
+      seenHumanMessages.delete(seenHumanMessages.values().next().value)
+    const human = { key, id, parentSessionId, baseline: null, turnPublished: false }
+    pendingHumanPasses.set(key, human)
+    return human
+  }
+
+  function requestAcceptedHumanPass(human) {
+    if (pendingHumanPasses.get(human.key) !== human) return
+    const controller = entry.candidateController
+    if (!controller || !currentCandidateHost(entry)) {
+      reportUnsupportedCandidate(entry, human.parentSessionId)
+      return
+    }
+
+    // The accepted pass belongs to the shared entry, not the setup that happened
+    // to receive it. A surviving setup can claim it after the origin queue closes.
+    pendingHumanPasses.delete(human.key)
+    try {
+      observeCandidateWork(controller.trigger(human.parentSessionId, "human-message"))
+    } catch (error) {
+      warnIfDebug("[omagents] v2 candidate trigger failed:", error?.message || error)
+    }
+  }
+
+  function routeCandidateInbox(event, parentSessionId) {
+    const human = humanDelivery(event, parentSessionId)
+    if (human && !human.turnPublished) {
+      human.turnPublished = true
+      // Publish synchronously: the matching primary context can run before the
+      // delivered-event queue or either host-context read has completed.
+      pendingHumanTurns.set(human.key, human)
+      human.baseline = readCandidateHostContext(parentSessionId)
+    }
+
+    return enqueueCandidate(parentSessionId, async () => {
+      if (entry.candidateController) await entry.candidateController.handleInboxDelivered(event)
+      else reportUnsupportedCandidate(entry, parentSessionId)
+      if (human) requestAcceptedHumanPass(human)
+    })
+  }
+
+  async function observeHumanCapacityChange(parentSessionId, messages) {
+    for (const message of messages) {
+      if (message?.role !== "user") continue
+      const id = message?.id ?? message?.info?.id
+      const key = JSON.stringify([parentSessionId, id])
+      const pending = pendingHumanTurns.get(key)
+      if (!pending) continue
+
+      // Claim before awaiting so concurrent/repeated renders cannot consume the
+      // same human turn. Other message IDs and parents retain independent state.
+      pendingHumanTurns.delete(key)
+      const baseline = await pending.baseline
+      const current = await readCandidateHostContext(parentSessionId)
+      if (!baseline || !current) continue
+      if (current.modelRef !== baseline.modelRef || current.hostVersion !== baseline.hostVersion) {
+        requestCandidatePass(parentSessionId, "capacity-context-change")
+      }
+    }
+  }
+
+  function routeV2Event(event) {
+    const type = event?.type
+    if (typeof type !== "string") return
+    const data = event?.data && typeof event.data === "object" ? event.data : {}
+    const sessionID =
+      (typeof event?.sessionID === "string" && event.sessionID) ||
+      (typeof data.sessionID === "string" && data.sessionID) ||
+      undefined
+    const job = sessionID ? findHostJob(board, sessionID) : undefined
+    const candidateParent = sessionID && isCandidateParent(board, sessionID)
+    const candidateJob = job && isCandidateParent(board, job.parentSessionId)
+
+    if (type === "session.inbox.delivered" && candidateParent) {
+      observeCandidateWork(routeCandidateInbox(event, sessionID))
+      return
+    }
+    if (type === "session.compaction.completed" && candidateParent) {
+      const epoch = data.epoch ?? event.epoch ?? data.compactionEpoch ?? event.compactionEpoch
+      observeCandidateWork(
+        enqueueCandidate(sessionID, async () => {
+          const controller = entry.candidateController
+          if (!controller) {
+            reportUnsupportedCandidate(entry, sessionID)
+            return
+          }
+          await controller.handleCompactionCompleted(sessionID, epoch)
+        })
+      )
+      return
+    }
+    if (type === "session.fork") {
+      const parentSessionId = data.parentSessionId ?? event.parentSessionId ?? sessionID
+      const forkSessionId = data.forkSessionId ?? event.forkSessionId
+      if (
+        typeof forkSessionId === "string" &&
+        typeof parentSessionId === "string" &&
+        isCandidateParent(board, parentSessionId)
+      ) {
+        const controller = entry.candidateController
+        if (controller && currentCandidateHost(entry)) {
+          observeCandidateWork(controller.handleFork({ parentSessionId, forkSessionId }))
+        } else {
+          reportUnsupportedCandidate(entry, parentSessionId)
+        }
+        return
+      }
+    }
+    if (type === "session.revert") {
+      const parentSessionId = data.parentSessionId ?? event.parentSessionId ?? sessionID
+      if (typeof parentSessionId === "string" && isCandidateParent(board, parentSessionId)) {
+        observeCandidateWork(
+          enqueueCandidate(parentSessionId, async () => {
+            const controller = entry.candidateController
+            if (!controller) {
+              reportUnsupportedCandidate(entry, parentSessionId)
+              return
+            }
+            await controller.handleRevert({
+              parentSessionId,
+              affectedEventIds: data.affectedEventIds ?? event.affectedEventIds,
+              affectedAttemptIds: data.affectedAttemptIds ?? event.affectedAttemptIds,
+              affectedMessageIds: data.affectedMessageIds ?? event.affectedMessageIds,
+              ambiguous: data.ambiguous ?? event.ambiguous,
+            })
+          })
+        )
+        return
+      }
+    }
+    if (type === "experimental.idle" && candidateParent) {
+      observeCandidateWork(
+        enqueueCandidate(sessionID, async () => {
+          const controller = entry.candidateController
+          if (!controller) {
+            reportUnsupportedCandidate(entry, sessionID)
+            return
+          }
+          if (event?.lastSuccessfulPrimary) {
+            const acknowledged = await controller.handleExperimentalIdle(event)
+            if (acknowledged.length === 0) {
+              await controller.handleUnprovedSuccessfulIdle(sessionID)
+            }
+          } else {
+            await controller.handleUnprovedSuccessfulIdle(sessionID)
+          }
+        })
+      )
+      return
+    }
+    if (
+      ["session.execution.failed", "session.execution.interrupted"].includes(type) &&
+      candidateParent &&
+      !job
+    ) {
+      observeCandidateWork(
+        enqueueCandidate(sessionID, async () => {
+          const controller = entry.candidateController
+          if (!controller) {
+            reportUnsupportedCandidate(entry, sessionID)
+            return
+          }
+          await controller.handlePrimaryFailure(data.error, sessionID)
+        })
+      )
+      return
+    }
+    if (type === "session.idle" && (candidateParent || candidateJob)) {
+      if (!candidateParent) board.acknowledgeInjected(sessionID)
+      if (job?.executionState === "running") {
+        observeCandidateWork(markV2Terminal(sessionID, "completed"))
+      }
+      return
+    }
+    if (type.startsWith("session.execution.") && candidateJob) {
+      if (type === "session.execution.succeeded") {
+        observeCandidateWork(markV2Terminal(sessionID, "completed"))
+      } else if (type === "session.execution.failed") {
+        const message = typeof data.error?.message === "string" ? data.error.message : undefined
+        observeCandidateWork(
+          markV2Terminal(sessionID, "failed", {
+            ...(message ? { error: { message } } : {}),
+          })
+        )
+      } else if (type === "session.execution.interrupted") {
+        observeCandidateWork(markV2Terminal(sessionID, "interrupted"))
+      }
+      return
+    }
+    if (type === "session.deleted" && candidateJob) {
+      if (["running", "cancelling"].includes(job.executionState)) {
+        observeCandidateWork(
+          markV2Terminal(sessionID, "interrupted", {
+            error: { code: "HOST_MISSING", message: "host session was deleted" },
+          })
+        )
+      }
+      for (const [key, pending] of pendingCalls) {
+        if (pending.parentSessionId === sessionID) pendingCalls.delete(key)
+      }
+      return
+    }
+    handleV2Event(board, pendingCalls, event, runtime.tuiStatePath)
+  }
 
   await ctx.tool.hook("execute.before", (event) => {
     try {
@@ -847,7 +1406,7 @@ export async function setupParallelV2(ctx) {
     }
   })
 
-  await ctx.tool.hook("execute.after", (event) => {
+  await ctx.tool.hook("execute.after", async (event) => {
     try {
       if (event.tool !== "subagent") return
       const pending = pendingCalls.get(event.id)
@@ -858,18 +1417,18 @@ export async function setupParallelV2(ctx) {
       const result = event.result
       const childID = extractV2ChildSessionID(result)
       if (!childID) return
-      registerLaunch(board, childID, pending.parentSessionId, pending.agentType, pending.label)
+      await registerV2Launch(childID, pending.parentSessionId, pending.agentType, pending.label)
       const status = extractV2ResultStatus(result)
       if (["completed", "error", "failed", "cancelled", "interrupted"].includes(status)) {
         const text = typeof result?.output?.output === "string" ? result.output.output : undefined
-        markHostTerminal(board, childID, status, { resultSummary: text })
+        await markV2Terminal(childID, status, { resultSummary: text })
       }
     } catch (error) {
       warnIfDebug("[omagents] v2 execute.after hook failed:", error.message)
     }
   })
 
-  await ctx.session.hook("context", (event) => {
+  await ctx.session.hook("context", async (event) => {
     try {
       event.system = event.system || []
       if (
@@ -882,11 +1441,45 @@ export async function setupParallelV2(ctx) {
 
       const messages = event.messages
       if (!Array.isArray(messages) || messages.length === 0) return
+      const candidate = isCandidateParent(board, event.sessionID)
+      const requestKind = event.requestKind || "primary"
+      if (
+        !candidate &&
+        requestKind === "primary" &&
+        event.sessionID &&
+        entry.candidateController &&
+        currentCandidateHost(entry)
+      ) {
+        await entry.candidateController.handleFork({ forkSessionId: event.sessionID })
+      }
+      if (candidate && requestKind === "primary") {
+        if (
+          !event.system.some(
+            (part) => part?.type === "text" && part.text === DURABLE_V2_SYSTEM_PROMPT
+          )
+        ) {
+          event.system.push({ type: "text", text: DURABLE_V2_SYSTEM_PROMPT })
+        }
+      }
       for (const message of messages) {
         if (message.role !== "user") continue
         for (const part of message.content || []) {
-          if (part?.type === "text") scanV2CompletionText(board, part.text)
+          if (part?.type === "text") {
+            await scanV2Text(part.text, !candidate || hasV2SyntheticOrigin(message, part, event))
+          }
         }
+      }
+
+      if (candidate) {
+        if (requestKind === "primary") {
+          entry.candidateController?.observeContext({
+            parentSessionId: event.sessionID,
+            requestKind,
+            messages,
+          })
+          await observeHumanCapacityChange(event.sessionID, messages)
+        }
+        return
       }
 
       let lastUser = null
@@ -909,7 +1502,7 @@ export async function setupParallelV2(ctx) {
     try {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
         try {
-          handleV2Event(board, pendingCalls, event, runtime.tuiStatePath)
+          routeV2Event(event)
         } catch (error) {
           warnIfDebug("[omagents] v2 event handling failed:", error.message)
         }
@@ -937,7 +1530,11 @@ export async function setupParallelV2(ctx) {
         additionalProperties: false,
       },
       execute: async (args) => ({
-        content: JSON.stringify(buildLegacyParallelStatus(board, args?.session_id), null, 2),
+        content: JSON.stringify(
+          buildLegacyParallelStatus(board, args?.session_id, entry.candidateDiagnostics || []),
+          null,
+          2
+        ),
       }),
     })
 
@@ -982,7 +1579,7 @@ export async function setupParallelV2(ctx) {
               content: `Host did not accept cancellation for task '${job.alias}' (${job.hostTaskId}).`,
             }
           }
-          board.requestCancellation(job.id)
+          await requestV2Cancellation(job)
           return {
             content: `Cancellation requested for task '${job.alias}' (${job.hostTaskId}).`,
           }
@@ -1020,6 +1617,8 @@ export async function setupParallelV2(ctx) {
   return async () => {
     if (cleaned) return
     cleaned = true
+    closed = true
+    detachCandidateHost(entry, candidateAttachment)
     controller.abort()
     await releaseBoardRuntime(runtime)
   }

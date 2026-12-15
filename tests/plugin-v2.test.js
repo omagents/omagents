@@ -5,6 +5,9 @@ import os from "os"
 import path from "path"
 import { importModule } from "./import-module.js"
 import { pathToFileURL } from "node:url"
+import { JobBoard, JsonJobStore } from "@omagents/core"
+import { createDurableV2Controller } from "../packages/opencode/src/durable-v2/controller.js"
+import { hashRequestMessage } from "../packages/opencode/src/durable-v2/request-proof.js"
 
 let freshModuleId = 0
 function importFreshModule(filePath) {
@@ -683,6 +686,9 @@ function makeInstalledCopy(t, { includeSuperpowers = true } = {}) {
   for (const f of fs.readdirSync(PLUGINS_DIR).filter((file) => file.endsWith(".js"))) {
     fs.copyFileSync(path.join(PLUGINS_DIR, f), path.join(moduleDir, f))
   }
+  fs.cpSync(path.join(PLUGINS_DIR, "durable-v2"), path.join(moduleDir, "durable-v2"), {
+    recursive: true,
+  })
   const coreSource = path.join(ROOT, "packages", "core")
   fs.cpSync(coreSource, coreDir, {
     recursive: true,
@@ -835,6 +841,295 @@ test("websearch registration keeps automatic protocol negotiation", async (t) =>
       !("protocol" in captured.mcps.websearch),
       "websearch must not pin a protocol revision"
     )
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
+  }
+})
+
+// Inactive candidate composition only: this root deliberately does not call
+// setupV2(), setupParallelV2(), or any production wiring. The fake host captures
+// final request IDs/hashes after every registered hook, using a real file-backed
+// Core Board for delivery state.
+async function makeCandidateHookComposition(t) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-v2-candidate-hooks-"))
+  const filePath = path.join(directory, "job-board.json")
+  const parentSessionId = "candidate-hook-parent"
+  fs.writeFileSync(
+    filePath,
+    `${JSON.stringify(
+      {
+        version: 1,
+        revision: 1,
+        jobs: [
+          {
+            id: "job-1",
+            host: "host-a",
+            hostTaskId: "host-task-1",
+            parentSessionId,
+            childName: "child-1",
+            alias: "exp-1",
+            agent: "explore",
+            description: "candidate hook composition",
+            executionState: "running",
+            launchedAt: 1,
+            updatedAt: 1,
+            revision: 1,
+          },
+        ],
+      },
+      null,
+      2
+    )}\n`,
+    "utf8"
+  )
+  const store = new JsonJobStore({ filePath, clock: () => 10 })
+  const board = await JobBoard.open({
+    store,
+    clock: () => 10,
+    idGenerator: () => "unused-job-id",
+  })
+  const syntheticCalls = []
+  const host = {
+    hostVersion: "fake-composition-host",
+    capabilities: {
+      successfulPrimaryHash: "opencode-request-message-sha256-v1",
+      typedCapacityErrors: true,
+    },
+    getModelRef: () => "model-a",
+    getCompactionEpoch: () => "epoch-a",
+    synthetic: async (input) => {
+      syntheticCalls.push(structuredClone(input))
+      return { messageId: "candidate-message" }
+    },
+  }
+  const controller = createDurableV2Controller({
+    board,
+    host,
+    storageDurable: true,
+    idGenerator: () => "1".padStart(36, "0"),
+  })
+  t.after(async () => {
+    await controller.dispose()
+    await board.close().catch(() => {})
+    fs.rmSync(directory, { recursive: true, force: true })
+  })
+
+  await controller.activate(parentSessionId)
+  const event = board.listSemanticEvents(parentSessionId)[0]
+  const segment = event.segments[0]
+  const attempt = segment.attempts[0]
+  const text = syntheticCalls[0].text
+  assert.strictEqual(
+    await controller.handleInboxDelivered({
+      type: "session.inbox.delivered",
+      sessionID: parentSessionId,
+      message: {
+        id: attempt.messageId,
+        role: "user",
+        parts: [{ type: "text", text }],
+      },
+    }),
+    true
+  )
+  const candidateMessage = {
+    id: attempt.messageId,
+    role: "user",
+    parts: [{ type: "text", text }],
+  }
+  const hooks = []
+
+  return {
+    board,
+    eventId: event.eventId,
+    parentSessionId,
+    candidateMessage,
+    useObserver() {
+      hooks.push((request) =>
+        controller.observeContext({
+          parentSessionId,
+          requestKind: "primary",
+          messages: request.messages,
+        })
+      )
+    },
+    use(hook) {
+      hooks.push(hook)
+    },
+    async finish() {
+      const request = {
+        messages: [
+          {
+            id: "ordinary-primary",
+            role: "user",
+            parts: [{ type: "text", text: "ordinary primary request" }],
+          },
+          candidateMessage,
+        ],
+      }
+      for (const hook of hooks) await hook(request)
+
+      // Fake final host capture: only the final post-hook messages participate.
+      const finalMessages = request.messages
+      const acknowledged = await controller.handleExperimentalIdle({
+        type: "experimental.idle",
+        sessionID: parentSessionId,
+        lastSuccessfulPrimary: {
+          hashAlgorithm: "opencode-request-message-sha256-v1",
+          messageIDs: finalMessages.map((message) => message.id),
+          messageHashes: Object.fromEntries(
+            finalMessages.map((message) => [message.id, hashRequestMessage(message)])
+          ),
+        },
+      })
+      return { acknowledged, finalMessages }
+    },
+  }
+}
+
+test("fake candidate composition acknowledges only the exact final post-hook request", async (t) => {
+  const current = await makeCandidateHookComposition(t)
+  current.useObserver()
+  current.use((request) => {
+    // Stored-only metadata is not model-visible and does not change final proof.
+    request.messages[1].metadata = { rewrittenByLaterHook: true }
+  })
+  const { acknowledged } = await current.finish()
+  assert.deepStrictEqual(acknowledged, [`${current.eventId}/0`])
+  assert.strictEqual(
+    current.board.listSemanticEvents(current.parentSessionId)[0].state,
+    "acknowledged"
+  )
+})
+
+test("fake candidate composition fails closed for earlier and later model-visible rewrites", async (t) => {
+  const cases = [
+    [
+      "earlier segment rewrite",
+      (current) => {
+        current.use((request) => {
+          request.messages[1].parts[0].text += "\nearlier hook"
+        })
+        current.useObserver()
+      },
+    ],
+    [
+      "later deletion",
+      (current) => {
+        current.useObserver()
+        current.use((request) => request.messages.splice(1, 1))
+      },
+    ],
+    [
+      "later same-ID rewrite",
+      (current) => {
+        current.useObserver()
+        current.use((request) => {
+          request.messages[1].parts[0].text += "\nlater hook"
+        })
+      },
+    ],
+    [
+      "later model-visible part addition",
+      (current) => {
+        current.useObserver()
+        current.use((request) => {
+          request.messages[1].parts.push({ type: "text", text: "added later" })
+        })
+      },
+    ],
+    [
+      "later model-visible reorder",
+      (current) => {
+        current.useObserver()
+        current.use((request) => {
+          request.messages[1].parts.push({ type: "text", text: "added then reordered" })
+          request.messages[1].parts.reverse()
+        })
+      },
+    ],
+  ]
+
+  for (const [name, register] of cases) {
+    const current = await makeCandidateHookComposition(t)
+    register(current)
+    const before = structuredClone(current.board.snapshot())
+    const { acknowledged } = await current.finish()
+    assert.deepStrictEqual(acknowledged, [], name)
+    assert.deepStrictEqual(current.board.snapshot(), before, name)
+    assert.strictEqual(
+      current.board.listSemanticEvents(current.parentSessionId)[0].state,
+      "injected",
+      name
+    )
+  }
+})
+
+test("production V2 lifecycle port events stay inert without an explicit candidate host", async (t) => {
+  const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
+  const { ctx, captured } = makeFakeV2Context(t)
+  const queue = []
+  const waiters = new Set()
+  const notify = () => {
+    for (const resolve of waiters) resolve()
+    waiters.clear()
+  }
+  ctx.event.subscribe = ({ signal } = {}) => {
+    signal?.addEventListener("abort", notify, { once: true })
+    return {
+      async *[Symbol.asyncIterator]() {
+        while (!signal?.aborted || queue.length > 0) {
+          if (queue.length > 0) {
+            yield queue.shift()
+            continue
+          }
+          await new Promise((resolve) => waiters.add(resolve))
+        }
+      },
+    }
+  }
+  const cleanup = await mod.default.setup(ctx)
+  try {
+    const parent = "production-lifecycle-parent"
+    for (const event of [
+      {
+        type: "session.compaction.completed",
+        data: { sessionID: parent, epoch: "production-epoch-b" },
+      },
+      {
+        type: "session.fork",
+        data: { parentSessionId: parent, forkSessionId: "production-fork" },
+      },
+      {
+        type: "session.revert",
+        data: { parentSessionId: parent, ambiguous: true },
+      },
+    ]) {
+      queue.push(event)
+      notify()
+    }
+    await runSessionHook(captured, "compaction", {
+      sessionID: parent,
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "compact" }] }],
+    })
+    await runSessionHook(captured, "context", {
+      sessionID: parent,
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "ordinary turn" }] }],
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    await new Promise((resolve) => setImmediate(resolve))
+
+    const filePath = ctx.omagents.jobStorePath
+    const snapshot = fs.existsSync(filePath)
+      ? JSON.parse(fs.readFileSync(filePath, "utf8"))
+      : { parents: [], deliveries: [], checkpoints: [] }
+    assert.ok(
+      (snapshot.parents || []).every((entry) => entry.mode !== "candidate"),
+      "production events never activate a candidate parent"
+    )
+    assert.deepStrictEqual(snapshot.deliveries || [], [])
+    assert.deepStrictEqual(snapshot.checkpoints || [], [])
   } finally {
     if (typeof cleanup === "function") await cleanup()
   }

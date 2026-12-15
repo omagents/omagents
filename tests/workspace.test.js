@@ -3,6 +3,7 @@ import assert from "node:assert"
 import { runNpm } from "./npm-launcher.js"
 import fs from "node:fs"
 import path from "node:path"
+import * as core from "../packages/core/src/index.js"
 
 const ROOT = path.resolve(import.meta.dirname, "..")
 
@@ -24,15 +25,103 @@ test("root is private and exposes the OpenCode workspace package", () => {
 
 test("OpenCode depends on Core and Core bundles pinned Superpowers assets", () => {
   const pkg = readJson("packages/opencode/package.json")
-  const core = readJson("packages/core/package.json")
+  const corePackage = readJson("packages/core/package.json")
 
   assert.equal(pkg.type, "module")
   assert.equal(pkg.main, "src/index.js")
   assert.deepEqual(pkg.bin, { omagents: "bin/install.js" })
   assert.equal(pkg.dependencies["@omagents/core"], "0.18.5")
   assert.equal(pkg.dependencies.superpowers, undefined)
-  assert.ok(core.dependencies.superpowers.includes("#22f0b463e7a5e579904dd6211a520321035526f7"))
-  assert.ok(core.bundledDependencies.includes("superpowers"))
+  assert.ok(
+    corePackage.dependencies.superpowers.includes("#22f0b463e7a5e579904dd6211a520321035526f7")
+  )
+  assert.ok(corePackage.bundledDependencies.includes("superpowers"))
+})
+
+test("Core exposes durable Board primitives without new storage internals", () => {
+  const functions = [
+    "JobBoard",
+    "JsonJobStore",
+    "canonicalJson",
+    "normalizeEventError",
+    "buildSemanticPayload",
+    "renderEventSegment",
+    "parseEventSegment",
+    "checkpointShardKey",
+    "buildCheckpoint",
+    "validateCheckpoint",
+  ]
+  for (const name of functions) assert.equal(typeof core[name], "function", name)
+
+  assert.equal(core.EVENT_PAYLOAD_SCHEMA_VERSION, 1)
+  assert.equal(core.EVENT_SENTINEL, "OMAGENTS_DURABLE_EVENT_V1")
+  assert.equal(core.EVENT_SEGMENT_LIMIT_BYTES, 32 * 1024)
+  assert.equal(core.CHECKPOINT_MANIFEST_KEY, "omagents.job-board")
+  assert.equal(core.CHECKPOINT_ENCODING, "omagents-checkpoint-utf8-json-v1")
+  assert.equal(core.CHECKPOINT_VALUE_BUDGET_BYTES, 240 * 1024)
+
+  for (const name of [
+    "emptyJobSnapshot",
+    "upgradeJobSnapshot",
+    "validateJobSnapshot",
+    "createJobRecord",
+    "createParentProtocolRecord",
+  ]) {
+    assert.equal(name in core, false, `${name} must remain internal`)
+  }
+})
+
+function assertInactiveProductionEntry(source) {
+  const setupStart = source.indexOf("async function setupV2(ctx)")
+  const setupEnd = source.indexOf("export default", setupStart)
+  assert.ok(setupStart >= 0 && setupEnd > setupStart, "setupV2() must remain inspectable")
+  const setup = source.slice(setupStart, setupEnd)
+
+  assert.match(setup, /cleanupParallel = await setupParallelV2\(ctx\)/)
+  assert.doesNotMatch(setup, /setupParallelV2\(ctx\s*,/)
+  assert.doesNotMatch(setup, /candidateHost|onCandidateController|durable-v2/)
+  assert.doesNotMatch(
+    source,
+    /candidate|durable[-_ ]?v2/i,
+    "the complete production entry must not import or wire a durable candidate"
+  )
+  assert.match(
+    source.slice(setupEnd),
+    /^export default\s*\{\s*id:\s*"omagents",\s*server:\s*OmagentsPlugin,\s*setup:\s*setupV2,?\s*\};?\s*$/,
+    "the exported descriptor must end the entry with exactly setup: setupV2"
+  )
+}
+
+test("production setupV2 keeps the legacy parallel port without candidate activation", () => {
+  const source = fs.readFileSync(path.join(ROOT, "packages", "opencode", "src", "index.js"), "utf8")
+  assertInactiveProductionEntry(source)
+})
+
+test("production-inactivity guard rejects alternate setup wiring and entry imports", async (t) => {
+  const source = fs.readFileSync(path.join(ROOT, "packages", "opencode", "src", "index.js"), "utf8")
+  const fixtures = [
+    [
+      "candidate-injecting setup wrapper",
+      source.replace("setup: setupV2,", "setup: async (ctx) => setupV2(ctx, { candidateHost }),"),
+    ],
+    [
+      "top-level candidate import",
+      `import { createDurableV2Controller } from "./durable-v2/controller.js"\n${source}`,
+    ],
+    [
+      "candidate port argument control",
+      source.replace("setupParallelV2(ctx)", "setupParallelV2(ctx, { candidateHost })"),
+    ],
+  ]
+  for (const [name, fixture] of fixtures) {
+    await t.test(name, () => {
+      assert.throws(
+        () => assertInactiveProductionEntry(fixture),
+        /candidate|durable|setup: setupV2/i,
+        `production-inactivity guard accepted ${name}`
+      )
+    })
+  }
 })
 
 test("formatting checks stay wired into CI and the release gate from one source", () => {

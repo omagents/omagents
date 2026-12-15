@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 
 import { JsonJobStore } from "../src/index.js"
+import { validateJobSnapshot } from "../src/storage/schema.js"
 
 function createJob(overrides = {}) {
   return {
@@ -20,15 +21,82 @@ function createJob(overrides = {}) {
     launchedAt: 1_000,
     updatedAt: 1_000,
     revision: 1,
+    semanticRevision: 0,
     ...overrides,
   }
 }
 
 function createSnapshot(overrides = {}) {
   return {
-    version: 1,
+    version: 2,
     revision: 1,
     jobs: [createJob()],
+    parents: [
+      {
+        parentSessionId: "parent-1",
+        mode: "legacy",
+        nextSemanticRevision: 1,
+        checkpointSequence: 0,
+      },
+    ],
+    deliveries: [],
+    checkpoints: [],
+    tombstones: [],
+    ...overrides,
+  }
+}
+
+function createEmptySnapshot() {
+  return {
+    version: 2,
+    revision: 0,
+    jobs: [],
+    parents: [],
+    deliveries: [],
+    checkpoints: [],
+    tombstones: [],
+  }
+}
+
+function createCandidateSnapshot(overrides = {}) {
+  return {
+    version: 2,
+    revision: 1,
+    jobs: [
+      createJob({
+        executionState: "completed",
+        notificationState: "pending",
+        resultSummary: "done",
+        terminalAt: 1_000,
+        semanticRevision: 1,
+        outcomeRevision: 1,
+      }),
+    ],
+    parents: [
+      {
+        parentSessionId: "parent-1",
+        mode: "candidate",
+        nextSemanticRevision: 2,
+        checkpointSequence: 0,
+        activatedAt: 1_000,
+      },
+    ],
+    deliveries: [
+      {
+        eventId: "job-1:1",
+        parentSessionId: "parent-1",
+        jobId: "job-1",
+        semanticRevision: 1,
+        kind: "terminal",
+        payloadText: "{}",
+        semanticHash: "a".repeat(64),
+        state: "pending",
+        generation: 0,
+        segments: [{ index: 0, count: 1, state: "pending", attempts: [] }],
+      },
+    ],
+    checkpoints: [],
+    tombstones: [],
     ...overrides,
   }
 }
@@ -46,7 +114,7 @@ test("missing storage loads an empty versioned snapshot and round-trips nested p
   const filePath = join(directory, "nested folder", "job board.json")
   const store = new JsonJobStore({ filePath, clock: () => 1_000 })
 
-  assert.deepEqual(await store.load(), { version: 1, revision: 0, jobs: [] })
+  assert.deepEqual(await store.load(), createEmptySnapshot())
 
   const snapshot = createSnapshot({
     revision: 4,
@@ -67,6 +135,71 @@ test("missing storage loads an empty versioned snapshot and round-trips nested p
   const reopened = new JsonJobStore({ filePath, clock: { now: () => 2_000 } })
   assert.deepEqual(await reopened.load(), snapshot)
   await reopened.close()
+})
+
+test("version 2 is valid and versions 3 through 107 are unsupported", async (t) => {
+  const directory = await createTempDirectory(t)
+  const filePath = join(directory, "jobs.json")
+  const store = new JsonJobStore({ filePath, clock: () => 1_000 })
+  const snapshot = createCandidateSnapshot()
+  await store.save(snapshot)
+
+  for (let version = 3; version <= 107; version += 1) {
+    await assert.rejects(store.save({ ...createEmptySnapshot(), version }), /unsupported version/)
+  }
+
+  assert.deepEqual(JSON.parse(await fs.readFile(filePath, "utf8")), snapshot)
+  await assert.rejects(store.close(), /unsupported version/)
+})
+
+test("load upgrades v1 in memory without rewriting the store", async (t) => {
+  const directory = await createTempDirectory(t)
+  const filePath = join(directory, "jobs.json")
+  const legacyJob = createJob()
+  delete legacyJob.semanticRevision
+  const legacySnapshot = { version: 1, revision: 1, jobs: [legacyJob] }
+  const contents = JSON.stringify(legacySnapshot, null, 2)
+  await fs.writeFile(filePath, contents, "utf8")
+  const store = new JsonJobStore({ filePath, clock: () => 1_000 })
+
+  assert.deepEqual(await store.load(), createSnapshot())
+  assert.equal(await fs.readFile(filePath, "utf8"), contents)
+  await store.close()
+  assert.equal(await fs.readFile(filePath, "utf8"), contents)
+})
+
+test("load strips v2-only outcome revisions from valid v1 jobs without quarantine or rewrite", async (t) => {
+  const directory = await createTempDirectory(t)
+  const filePath = join(directory, "jobs.json")
+  const legacyJob = createJob({
+    executionState: "completed",
+    notificationState: "injected",
+    resultSummary: "legacy result",
+    terminalAt: 2_000,
+    updatedAt: 2_000,
+    revision: 7,
+    outcomeRevision: 7,
+  })
+  delete legacyJob.semanticRevision
+  const legacySnapshot = { version: 1, revision: 9, jobs: [legacyJob] }
+  const contents = JSON.stringify(legacySnapshot, null, 2)
+  await fs.writeFile(filePath, contents, "utf8")
+  const store = new JsonJobStore({ filePath, clock: () => 1_000 })
+
+  const loaded = await store.load()
+  const expectedJob = { ...legacyJob, semanticRevision: 0 }
+  delete expectedJob.outcomeRevision
+  assert.deepEqual(loaded, createSnapshot({ revision: 9, jobs: [expectedJob] }))
+  assert.equal(loaded.jobs[0].executionState, "completed")
+  assert.equal(loaded.jobs[0].resultSummary, "legacy result")
+  assert.equal(loaded.jobs[0].notificationState, "injected")
+  assert.equal(loaded.jobs[0].revision, 7)
+  assert.doesNotThrow(() => validateJobSnapshot(loaded))
+  assert.deepEqual(store.diagnostics, [])
+  assert.equal(await fs.readFile(filePath, "utf8"), contents)
+  await store.close()
+  assert.equal(await fs.readFile(filePath, "utf8"), contents)
+  assert.deepEqual(await fs.readdir(directory), ["jobs.json"])
 })
 
 test("every save uses a same-directory temporary file and atomic replacement", async (t) => {
@@ -170,7 +303,7 @@ test("pre-queue validation failures remain visible after later valid saves", asy
     store.save(createSnapshot({ jobs: [createJob({ executionState: "done" })] })),
     /executionState/
   )
-  await assert.rejects(store.save({ version: 2, revision: 2, jobs: [] }), /version/)
+  await assert.rejects(store.save({ version: 3, revision: 2, jobs: [] }), /version/)
   assert.deepEqual(JSON.parse(await fs.readFile(filePath, "utf8")), createSnapshot())
 
   const recovered = createSnapshot({
@@ -257,10 +390,30 @@ test("queued I/O failures remain visible after the write queue recovers", async 
 })
 
 test("corrupt JSON and malformed schemas are preserved with visible diagnostics", async (t) => {
+  const malformedCandidate = (mutate) => {
+    const snapshot = createCandidateSnapshot()
+    mutate(snapshot)
+    return JSON.stringify(snapshot)
+  }
   const cases = [
     ["invalid JSON", '{"version":1,"revision":'],
     ["malformed job record", JSON.stringify({ version: 1, revision: 1, jobs: [{}] })],
     ["unsupported schema version", JSON.stringify({ version: 99, revision: 0, jobs: [] })],
+    ["malformed parent record", JSON.stringify(createCandidateSnapshot({ parents: [{}] }))],
+    ["malformed delivery record", JSON.stringify(createCandidateSnapshot({ deliveries: [{}] }))],
+    [
+      "malformed segment record",
+      malformedCandidate((snapshot) => (snapshot.deliveries[0].segments = [{}])),
+    ],
+    [
+      "malformed attempt record",
+      malformedCandidate((snapshot) => {
+        snapshot.deliveries[0].segments[0].currentAttemptId = "attempt-1"
+        snapshot.deliveries[0].segments[0].attempts = [{}]
+      }),
+    ],
+    ["malformed checkpoint record", JSON.stringify(createCandidateSnapshot({ checkpoints: [{}] }))],
+    ["malformed tombstone record", JSON.stringify(createCandidateSnapshot({ tombstones: [{}] }))],
   ]
 
   for (const [name, contents] of cases) {
@@ -268,12 +421,13 @@ test("corrupt JSON and malformed schemas are preserved with visible diagnostics"
       const directory = await createTempDirectory(t)
       const filePath = join(directory, "jobs.json")
       const backupPath = `${filePath}.corrupt-1700000000000`
-      await fs.writeFile(filePath, contents, "utf8")
       const warnings = []
       t.mock.method(console, "warn", (message) => warnings.push(String(message)))
       const store = new JsonJobStore({ filePath, clock: () => 1_700_000_000_000 })
+      await store.save(createEmptySnapshot())
+      await fs.writeFile(filePath, contents, "utf8")
 
-      assert.deepEqual(await store.load(), { version: 1, revision: 0, jobs: [] })
+      assert.deepEqual(await store.load(), createEmptySnapshot())
       assert.equal(await fs.readFile(backupPath, "utf8"), contents)
       await assert.rejects(fs.access(filePath), { code: "ENOENT" })
       assert.equal(store.diagnostics.length, 1)
@@ -284,13 +438,9 @@ test("corrupt JSON and malformed schemas are preserved with visible diagnostics"
       assert.match(warnings[0], /corrupt/i)
       assert.match(warnings[0], /jobs\.json\.corrupt-1700000000000/)
 
-      await store.save({ version: 1, revision: 0, jobs: [] })
+      await store.save(createEmptySnapshot())
       await store.close()
-      assert.deepEqual(JSON.parse(await fs.readFile(filePath, "utf8")), {
-        version: 1,
-        revision: 0,
-        jobs: [],
-      })
+      assert.deepEqual(JSON.parse(await fs.readFile(filePath, "utf8")), createEmptySnapshot())
     })
   }
 })
@@ -364,7 +514,7 @@ test("store diagnostics cap write failures but retain corrupt-store diagnostics"
   const store = new JsonJobStore({ filePath, clock: () => 2_000 })
   await store.load()
 
-  for (let version = 2; version <= 106; version += 1) {
+  for (let version = 3; version <= 107; version += 1) {
     await assert.rejects(store.save({ version, revision: version, jobs: [] }))
   }
 

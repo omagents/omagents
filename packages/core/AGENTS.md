@@ -18,6 +18,17 @@ Core must remain host-neutral. Do not import OpenCode, Codex, DSH, Cordis, React
 
 Execution and notification state are separate. Terminal states never regress, `interrupted` is not success, and cancellation admission alone is not `cancelled`. Consumers share one Board; do not create a second task database.
 
+## Inactive OpenCode V2 Durable Candidate
+
+The durable-V2 additions are **internal/offline** primitives, not a production rollout or a second Board. Their ownership stays host-neutral:
+
+- `src/job-board/event-payload.js`: canonical full-event payloads, deterministic segmentation/rendering, parsing, and error normalization.
+- `src/job-board/checkpoint.js`: deterministic checkpoint manifests and shards plus complete-tree validation.
+- `src/job-board/job-board.js` and `src/job-board/records.js`: semantic event, delivery, acknowledgement, retention, and per-parent protocol state.
+- `src/storage/schema.js` and `src/storage/json-job-store.js`: non-dispatching schema migration, validation, durable serialization, atomic persistence, and recovery. Opening or upgrading a store does not activate a candidate parent.
+
+Core contains no OpenCode host-port implementation or SDK dependency. No released-host compatibility or production activation is claimed. A future exact released host must provide both final successful-primary message IDs and hashes after all context hooks and typed, attempt-correlated capacity errors; either missing contract blocks activation. Production `setupV2(ctx)` still calls `setupParallelV2(ctx)` without a candidate port. Before activation a parent remains legacy; after activation a candidate parent never falls back to legacy injection or acknowledgement when host support disappears.
+
 ## Skills and Assets
 
 `SKILL.md` is the fallback and `SKILL.<host>.md` is a complete override, not a runtime search-and-replace fragment. Do not add runtime host detection. Preserve native host delegation forms and the pinned Superpowers commit.

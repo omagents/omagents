@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import { basename, dirname, resolve } from "node:path"
 
-import { emptyJobSnapshot, validateJobSnapshot } from "./schema.js"
+import { emptyJobSnapshot, upgradeJobSnapshot, validateJobSnapshot } from "./schema.js"
 
 const MAX_DIAGNOSTICS = 100
 
@@ -55,7 +55,7 @@ export class JsonJobStore {
     }
 
     try {
-      return validateJobSnapshot(JSON.parse(contents))
+      return upgradeJobSnapshot(JSON.parse(contents))
     } catch (error) {
       const backupPath = await this.#preserveCorruptFile()
       const diagnostic = {

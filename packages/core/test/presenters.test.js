@@ -3,12 +3,13 @@ import assert from "node:assert/strict"
 
 import { JobBoard, buildJobBoardContext, buildParallelStatus, buildPsText } from "../src/index.js"
 
-function createHarness() {
+function createHarness({ store } = {}) {
   let now = 1_000
   let nextId = 0
   const board = new JobBoard({
     clock: () => now,
     idGenerator: () => `job-${++nextId}`,
+    store,
   })
 
   return {
@@ -27,6 +28,72 @@ function launch(overrides = {}) {
     agent: "explore",
     description: "Research presenters",
     ...overrides,
+  }
+}
+
+class MemoryStore {
+  constructor() {
+    this.snapshot = { version: 1, revision: 0, jobs: [] }
+    this.saveCalls = []
+  }
+
+  async load() {
+    return structuredClone(this.snapshot)
+  }
+
+  save(snapshot) {
+    this.snapshot = structuredClone(snapshot)
+    this.saveCalls.push(structuredClone(snapshot))
+    return Promise.resolve()
+  }
+
+  async flush() {}
+
+  async close() {}
+}
+
+async function deliverEvent(board, event, number, { acknowledge = false } = {}) {
+  const attemptId = String(number).padStart(36, "0")
+  const prepared = await board.prepareAttempt({
+    parentSessionId: event.parentSessionId,
+    eventId: event.eventId,
+    segmentIndex: 0,
+    attemptId,
+  })
+  assert.ok(prepared)
+  await board.recordAdmission({
+    parentSessionId: event.parentSessionId,
+    eventId: event.eventId,
+    segmentIndex: 0,
+    attemptId,
+    outcome: { status: "admitted", messageId: `message-${number}` },
+  })
+  const current = board
+    .listSemanticEvents(event.parentSessionId)
+    .find((delivery) => delivery.eventId === event.eventId)
+  const segment = current.segments[0]
+  const attempt = segment.attempts.find((entry) => entry.attemptId === attemptId)
+  const identity = {
+    parentSessionId: current.parentSessionId,
+    eventId: current.eventId,
+    semanticRevision: current.semanticRevision,
+    semanticHash: current.semanticHash,
+    segmentIndex: 0,
+    segmentCount: segment.count,
+    generation: current.generation,
+    attemptId,
+    messageId: attempt.messageId,
+    payloadHash: attempt.payloadHash,
+  }
+  assert.equal(await board.markSegmentDelivered(identity), true)
+  if (acknowledge) {
+    assert.equal(
+      await board.acknowledgeSegmentAttempt({
+        ...identity,
+        proof: { hashAlgorithm: "sha256", requestHash: "f".repeat(64) },
+      }),
+      true
+    )
   }
 }
 
@@ -184,4 +251,93 @@ test("all presenters are read-only with respect to pending model notifications",
   assert.equal(job.notificationState, "pending")
   assert.equal(board.revision, revision)
   assert.deepEqual(board.listPendingOutcomes("parent-1"), [job])
+})
+
+test("candidate status preserves latest-outcome pendingOutcomes semantics across event history", async () => {
+  const store = new MemoryStore()
+  const { board } = createHarness({ store })
+  const job = board.registerLaunch(launch())
+  const [launchEvent] = await board.activateCandidateParent("parent-1")
+  const cancellation = (
+    await board.appendSemanticEvent({ type: "cancellation", idOrAlias: job.id })
+  ).event
+  const terminal = (
+    await board.appendSemanticEvent({
+      type: "terminal",
+      idOrAlias: job.id,
+      state: "completed",
+      resultSummary: "complete result",
+    })
+  ).event
+
+  const beforeRead = board.snapshot()
+  const saveCount = store.saveCalls.length
+  let status = buildParallelStatus(board, "parent-1")
+  assert.equal(status.pendingOutcomes, 1)
+  assert.equal(status.tasks[0].semanticRevision, terminal.semanticRevision)
+  assert.equal(status.tasks[0].outcomeRevision, terminal.semanticRevision)
+  assert.equal(status.tasks[0].notificationState, "pending")
+  assert.deepEqual(board.snapshot(), beforeRead)
+  assert.equal(store.saveCalls.length, saveCount)
+
+  await deliverEvent(board, launchEvent, 1, { acknowledge: true })
+  await deliverEvent(board, cancellation, 2, { acknowledge: true })
+  status = buildParallelStatus(board, "parent-1")
+  assert.equal(status.pendingOutcomes, 1)
+  assert.equal(status.tasks[0].notificationState, "pending")
+
+  await deliverEvent(board, terminal, 3)
+  status = buildParallelStatus(board, "parent-1")
+  assert.equal(status.pendingOutcomes, 0)
+  assert.equal(status.tasks[0].notificationState, "injected")
+
+  const injectedEvents = board.listSemanticEvents("parent-1")
+  await board.acknowledgeSegmentAttempt({
+    parentSessionId: terminal.parentSessionId,
+    eventId: terminal.eventId,
+    semanticRevision: terminal.semanticRevision,
+    semanticHash: terminal.semanticHash,
+    segmentIndex: 0,
+    segmentCount: 1,
+    generation: terminal.generation,
+    attemptId: String(3).padStart(36, "0"),
+    messageId: "message-3",
+    payloadHash: injectedEvents.find((event) => event.eventId === terminal.eventId).segments[0]
+      .attempts[0].payloadHash,
+    proof: { hashAlgorithm: "sha256", requestHash: "f".repeat(64) },
+  })
+  status = buildParallelStatus(board, "parent-1")
+  assert.equal(status.pendingOutcomes, 0)
+  assert.equal(status.tasks[0].notificationState, "acknowledged")
+  await board.close()
+})
+
+test("status retains a complete large result while context previews and reads stay bounded and inert", async () => {
+  const store = new MemoryStore()
+  const { board } = createHarness({ store })
+  const resultSummary = "complete-λ-result\n".repeat(200)
+  const job = board.registerLaunch(launch())
+  board.markTerminal(job.id, { state: "completed", resultSummary })
+  await board.activateCandidateParent("parent-1")
+  const beforeRead = board.snapshot()
+  const saveCount = store.saveCalls.length
+
+  const status = buildParallelStatus(board, "parent-1")
+  const context = buildJobBoardContext(board, "parent-1")
+  const psText = buildPsText(board, "parent-1")
+
+  assert.equal(status.tasks[0].resultSummary, resultSummary)
+  assert.equal(status.tasks[0].semanticRevision, 1)
+  assert.equal(status.tasks[0].outcomeRevision, 1)
+  assert.equal(status.tasks[0].notificationState, "pending")
+  assert.equal(status.pendingOutcomes, 1)
+  assert.ok(context.includes(`  Result: ${resultSummary.slice(0, 500)}`))
+  assert.equal(context.includes(resultSummary.slice(0, 501)), false)
+  assert.equal(context.includes(resultSummary), false)
+  assert.match(psText, /completed/)
+  assert.deepEqual(board.snapshot(), beforeRead)
+  assert.equal(store.saveCalls.length, saveCount)
+  assert.equal(board.get(job.id).notificationState, "pending")
+  assert.equal(board.listSemanticEvents("parent-1")[0].state, "pending")
+  await board.close()
 })

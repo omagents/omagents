@@ -21,6 +21,15 @@ export function isTerminalState(state) {
   return TERMINAL_STATE_SET.has(state)
 }
 
+export function createParentProtocolRecord(parentSessionId) {
+  return {
+    parentSessionId,
+    mode: "legacy",
+    nextSemanticRevision: 1,
+    checkpointSequence: 0,
+  }
+}
+
 export function createJobRecord(launch, { id, alias, timestamp }) {
   return {
     id,
@@ -35,5 +44,6 @@ export function createJobRecord(launch, { id, alias, timestamp }) {
     launchedAt: timestamp,
     updatedAt: timestamp,
     revision: 0,
+    semanticRevision: 0,
   }
 }

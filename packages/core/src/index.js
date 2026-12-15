@@ -1,5 +1,23 @@
 export { JobBoard } from "./job-board/job-board.js"
 export {
+  buildSemanticPayload,
+  canonicalJson,
+  EVENT_PAYLOAD_SCHEMA_VERSION,
+  EVENT_SEGMENT_LIMIT_BYTES,
+  EVENT_SENTINEL,
+  normalizeEventError,
+  parseEventSegment,
+  renderEventSegment,
+} from "./job-board/event-payload.js"
+export {
+  buildCheckpoint,
+  CHECKPOINT_ENCODING,
+  CHECKPOINT_MANIFEST_KEY,
+  CHECKPOINT_VALUE_BUDGET_BYTES,
+  checkpointShardKey,
+  validateCheckpoint,
+} from "./job-board/checkpoint.js"
+export {
   buildJobBoardContext,
   buildParallelStatus,
   buildPsText,

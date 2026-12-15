@@ -23,6 +23,19 @@ The installer takes no positional argument. Only conventional `--help`, `--versi
 
 The repository `.opencode/plugins/index.js` is only a development re-export. Never move product implementation back into `.opencode/plugins/`, and never remove the self-repository dedup guard; otherwise npm and local copies activate together.
 
+## Inactive Durable V2 Candidate
+
+The `src/durable-v2/` modules are **internal/offline** adapter code and not package-root exports:
+
+- `src/durable-v2/host-port.js` validates an explicitly injected internal port and its two required capabilities; it is not released-host feature detection.
+- `src/durable-v2/request-proof.js` owns final-request hashing, exact candidate matching, successful-primary proof parsing, and typed capacity classification without provider parsing.
+- `src/durable-v2/controller.js` owns per-parent candidate admission, acknowledgement, recovery, and capacity barriers over Core state.
+- `src/durable-v2/checkpoint-adapter.js` adapts Core checkpoints to an injected instruction-entry port; it does not define a released OpenCode API.
+- `src/durable-v2/instructions.js` owns the constant candidate-only model instructions.
+- `src/parallel.js` owns native lifecycle integration and the shared Board runtime. It loads the candidate controller only for an explicit internal port; production supplies none.
+
+No released-host compatibility or production activation is claimed. A future exact released host must supply both final successful-primary message IDs and hashes after all context hooks and typed, attempt-correlated capacity errors. Offline fake ports prove neither contract. Production `setupV2(ctx)` continues to call `setupParallelV2(ctx)` without a candidate port, so new production parents remain legacy. After any future per-parent activation, a candidate parent never falls back to legacy injection or acknowledgement if host support disappears; dispatch pauses with a bounded capability diagnostic instead.
+
 ## Verification
 
 ```bash

@@ -122,6 +122,85 @@ assert.ok(captured.commands.some((command) => command.name === "ps"))
 assert.ok(captured.mcps.context7)
 if (typeof cleanup === "function") await cleanup()
 
+// These direct imports are inert package-surface checks. They do not construct
+// a controller, activate a parent, or inject a candidate port into setupV2().
+const coreDurableModules = {
+  "src/job-board/event-payload.js": {
+    buildSemanticPayload: "function",
+    canonicalJson: "function",
+    normalizeEventError: "function",
+    parseEventSegment: "function",
+    renderEventSegment: "function",
+  },
+  "src/job-board/checkpoint.js": {
+    buildCheckpoint: "function",
+    checkpointShardKey: "function",
+    validateCheckpoint: "function",
+  },
+}
+for (const [relativePath, expectedExports] of Object.entries(coreDurableModules)) {
+  const imported = await import(pathToFileURL(path.join(corePackage, relativePath)).href)
+  for (const [name, type] of Object.entries(expectedExports)) {
+    assert.equal(typeof imported[name], type, relativePath + " must export " + name)
+    assert.equal(core[name], imported[name], "Core root export " + name + " must match its module")
+  }
+}
+
+function assertOpenCodePackageRootSurface(openCode, durableModules) {
+  assert.deepEqual(Object.keys(openCode).sort(), ["OmagentsPlugin", "default"], "packed OpenCode root must expose exactly default and OmagentsPlugin")
+  assert.deepEqual(Object.keys(openCode.default).sort(), ["id", "server", "setup"], "packed OpenCode descriptor must expose exactly id, server, and setup")
+  const candidateValues = new Set(durableModules.flatMap((imported) => Object.values(imported)))
+  const rootValues = Object.entries(openCode).concat(Object.entries(openCode.default).map(([name, value]) => ["default." + name, value]))
+  for (const [name, value] of rootValues) {
+    assert.equal(candidateValues.has(value), false, "packed OpenCode root must not expose candidate value " + name)
+  }
+  for (const imported of durableModules) {
+    for (const name of Object.keys(imported)) {
+      assert.equal(name in openCode, false, "packed OpenCode root must not expose candidate " + name)
+    }
+  }
+}
+const probeServer = async () => {}
+const probeSetup = async () => {}
+const probeCandidate = () => {}
+const validProbeRoot = { default: { id: "omagents", server: probeServer, setup: probeSetup }, OmagentsPlugin: probeServer }
+const probeCandidateModules = [{ createDurableV2Controller: probeCandidate }]
+assert.doesNotThrow(() => assertOpenCodePackageRootSurface(validProbeRoot, probeCandidateModules))
+for (const invalidRoot of [
+  { ...validProbeRoot, activate: probeCandidate },
+  { default: { ...validProbeRoot.default, activate: probeCandidate }, OmagentsPlugin: probeServer },
+  { default: { ...validProbeRoot.default, setup: probeCandidate }, OmagentsPlugin: probeServer },
+]) {
+  assert.throws(() => assertOpenCodePackageRootSurface(invalidRoot, probeCandidateModules))
+}
+
+const openCodePackage = installed("@omagents/omagents")
+const openCodeDurableModules = {
+  "src/durable-v2/checkpoint-adapter.js": { createCheckpointAdapter: "function" },
+  "src/durable-v2/controller.js": { createDurableV2Controller: "function" },
+  "src/durable-v2/host-port.js": { assertCandidateHostPort: "function" },
+  "src/durable-v2/instructions.js": { DURABLE_V2_SYSTEM_PROMPT: "string" },
+  "src/durable-v2/request-proof.js": {
+    classifyCandidateFailure: "function",
+    hashRequestMessage: "function",
+    readCandidateRequestMessage: "function",
+    readSuccessfulPrimaryProof: "function",
+  },
+}
+const openCodeDurableImports = []
+for (const [relativePath, expectedExports] of Object.entries(openCodeDurableModules)) {
+  const imported = await import(pathToFileURL(path.join(openCodePackage, relativePath)).href)
+  openCodeDurableImports.push(imported)
+  for (const [name, type] of Object.entries(expectedExports)) {
+    assert.equal(typeof imported[name], type, relativePath + " must export " + name)
+  }
+}
+assertOpenCodePackageRootSurface(opencode, openCodeDurableImports)
+const candidateRootExports = Object.values(openCodeDurableModules)
+  .flatMap((expectedExports) => Object.keys(expectedExports))
+  .filter((name) => name in opencode)
+assert.deepEqual(candidateRootExports, [], "candidate internals must not become package-root exports")
+
 function runCli(packageName, relativeCli, cwd) {
   fs.mkdirSync(cwd, { recursive: true })
   const result = spawnSync(process.execPath, [path.join(installed(packageName), relativeCli)], {
@@ -171,6 +250,9 @@ console.log(JSON.stringify({
   omagentsSkills: 19,
   openCodeV1: true,
   openCodeV2: true,
+  coreDurableModules: Object.keys(coreDurableModules).length,
+  openCodeDurableModules: Object.keys(openCodeDurableModules).length,
+  openCodeCandidateRootExports: candidateRootExports.length,
   openCodeCli: true,
   codexCli: true,
   coreSearchProxy: true,
@@ -327,6 +409,9 @@ test(
         omagentsSkills: 19,
         openCodeV1: true,
         openCodeV2: true,
+        coreDurableModules: 2,
+        openCodeDurableModules: 5,
+        openCodeCandidateRootExports: 0,
         openCodeCli: true,
         codexCli: true,
         coreSearchProxy: true,

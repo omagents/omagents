@@ -1086,3 +1086,133 @@ test("corrupt stores are preserved and exposed through host diagnostics", async 
     await cleanup?.()
   }
 })
+
+test("twenty fresh candidate setup/delivery/no-ack cycles bound attempts and reject stale evidence", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const parentSessionId = "candidate-restart-parent"
+  const job = {
+    id: "candidate-restart-job",
+    host: "host-a",
+    hostTaskId: "candidate-restart-child",
+    parentSessionId,
+    childName: "candidate-restart-child",
+    alias: "exp-restart",
+    agent: "explore",
+    description: "Exercise durable candidate restart recovery",
+    executionState: "completed",
+    notificationState: "pending",
+    resultSummary: "complete restart result",
+    launchedAt: 1_000,
+    updatedAt: 2_000,
+    terminalAt: 2_000,
+    revision: 1,
+  }
+  fs.writeFileSync(
+    filePath,
+    `${JSON.stringify({ version: 1, revision: 1, jobs: [job] }, null, 2)}\n`,
+    "utf8"
+  )
+
+  const { JobBoard, JsonJobStore, parseEventSegment } = await importModule(
+    path.join(ROOT, "packages", "core", "src", "index.js")
+  )
+  const { createDurableV2Controller } = await importModule(
+    path.join(ROOT, "packages", "opencode", "src", "durable-v2", "controller.js")
+  )
+  let nextAttempt = 0
+  const staleEvidence = []
+
+  for (let cycle = 0; cycle < 20; cycle += 1) {
+    const store = new JsonJobStore({ filePath, clock: () => 9_000 + cycle })
+    const board = await JobBoard.open({
+      store,
+      clock: () => 9_000 + cycle,
+      idGenerator: () => "unused-job-id",
+    })
+    const calls = []
+    const host = {
+      hostVersion: "host-a",
+      capabilities: {
+        successfulPrimaryHash: "opencode-request-message-sha256-v1",
+        typedCapacityErrors: true,
+      },
+      getModelRef: () => "model-a",
+      getCompactionEpoch: () => "epoch-a",
+      synthetic: async (input) => {
+        calls.push(input)
+        return { messageId: `restart-message-${cycle}` }
+      },
+    }
+    const controller = createDurableV2Controller({
+      board,
+      host,
+      storageDurable: true,
+      idGenerator: () => String(++nextAttempt).padStart(36, "0"),
+    })
+
+    await controller.activate(parentSessionId)
+    assert.equal(calls.length, 1)
+    const currentEvent = board.listSemanticEvents(parentSessionId)[0]
+    const currentSegment = currentEvent.segments[0]
+    const currentAttempt = currentSegment.attempts[0]
+    const envelope = parseEventSegment(calls[0].text)
+    assert.equal(envelope.semanticRevision, 1)
+    assert.equal(envelope.attemptId, currentAttempt.attemptId)
+    assert.equal(
+      envelope.redeliveryOf,
+      cycle === 0 ? null : staleEvidence.at(-1).envelope.attemptId
+    )
+
+    for (const stale of staleEvidence) {
+      assert.equal(
+        await controller.handleInboxDelivered({
+          type: "session.inbox.delivered",
+          sessionID: parentSessionId,
+          message: {
+            id: stale.messageId,
+            role: "user",
+            parts: [{ type: "text", text: stale.text }],
+          },
+        }),
+        false,
+        `stale attempt ${stale.envelope.attemptId} at cycle ${cycle}`
+      )
+    }
+
+    const messageId = `restart-message-${cycle}`
+    assert.equal(
+      await controller.handleInboxDelivered({
+        type: "session.inbox.delivered",
+        sessionID: parentSessionId,
+        message: {
+          id: messageId,
+          role: "user",
+          parts: [{ type: "text", text: calls[0].text }],
+        },
+      }),
+      true
+    )
+    const delivered = board.listSemanticEvents(parentSessionId)[0]
+    assert.equal(delivered.state, "injected")
+    assert.equal(delivered.semanticRevision, 1)
+    assert.equal(delivered.segments.length, 1)
+    assert.equal(delivered.segments[0].attempts.length, 1)
+    assert.equal(delivered.segments[0].attempts[0].acknowledgedAt, undefined)
+    assert.equal(delivered.segments[0].currentAttemptId, currentAttempt.attemptId)
+    assert.equal(board.getParentProtocol(parentSessionId).nextSemanticRevision, 2)
+    assert.equal(board.get(job.id).executionState, "completed")
+    assert.equal(board.get(job.id).notificationState, "injected")
+
+    staleEvidence.push({ text: calls[0].text, messageId, envelope })
+    await controller.dispose()
+    await board.close()
+  }
+
+  assert.equal(nextAttempt, 20)
+  const persisted = JSON.parse(fs.readFileSync(filePath, "utf8"))
+  assert.equal(persisted.deliveries.length, 1)
+  assert.equal(persisted.deliveries[0].segments[0].attempts.length, 1)
+  assert.equal(persisted.deliveries[0].segments[0].attempts[0].acknowledgedAt, undefined)
+  assert.equal(persisted.parents[0].nextSemanticRevision, 2)
+})

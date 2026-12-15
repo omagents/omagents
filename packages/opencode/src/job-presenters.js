@@ -18,7 +18,7 @@ function serializeDiagnostic(diagnostic) {
   }
 }
 
-export function buildLegacyParallelStatus(board, sessionId) {
+export function buildLegacyParallelStatus(board, sessionId, candidateDiagnostics = []) {
   const scope = sessionId || undefined
   const status = buildParallelStatus(board, scope)
   const tasks = status.tasks.map((job) => ({
@@ -36,7 +36,7 @@ export function buildLegacyParallelStatus(board, sessionId) {
       .length,
     error: tasks.filter((job) => job.state === "error").length,
     tasks,
-    diagnostics: board.diagnostics.map(serializeDiagnostic),
+    diagnostics: [...board.diagnostics, ...candidateDiagnostics].map(serializeDiagnostic),
   }
 }
 
