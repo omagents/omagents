@@ -7,8 +7,9 @@ const BUN_VIRTUAL_PATH = /(^|[\\/])\$bunfs([\\/]|$)/
 export const DEFAULT_TASK_TIMEOUT_MS = 60 * 60 * 1000
 
 /**
- * Resolve the per-child task timeout. Missing, unparsable, or non-positive
- * values disable the timer, so an operator can opt out of the ceiling.
+ * Resolve the per-child task timeout. Missing or unparsable values fall back to
+ * the default, and only a non-positive number disables the timer, so an operator
+ * can opt out of the ceiling explicitly.
  */
 export function resolveTaskTimeout(value) {
   if (value === undefined || value === null || value === "") return DEFAULT_TASK_TIMEOUT_MS

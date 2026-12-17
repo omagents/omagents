@@ -231,7 +231,9 @@ catalog. The contract is deliberately shorter than the full body.
 Open Core's `JsonJobStore` at
 `$PI_CODING_AGENT_DIR/omagents/job-board.json` and a Core `JobBoard` with
 `host: "pi"`. The path, record fields, and notification semantics reuse the
-existing Board contract; no new persistence format is introduced.
+existing Board contract; no new persistence format is introduced. Only the
+lock owner opens this store; a secondary process uses Core's store-less
+`JobBoard` in memory (see Restart behavior).
 
 ### `subagent` tool
 
@@ -257,7 +259,8 @@ Parameters: `description`, `prompt`, `cwd?`.
    - non-zero exit, spawn error, or aborted stop reason → `failed`;
    - no outcome within the task timeout (`OMAGENTS_PI_TASK_TIMEOUT_MS`, default
      one hour; a non-positive value disables it) → `failed` with
-     `CHILD_TIMEOUT`, after the same `SIGTERM` then `SIGKILL` escalation;
+     `CHILD_TIMEOUT`: the deadline sends `SIGTERM` and records the failure, then
+     `SIGKILL` follows five seconds later;
    - cancellation requested → `cancelled` after the child exits;
    - a parent shutdown or restart with no reattachable child → `interrupted`.
 
@@ -285,8 +288,10 @@ terminal event.
 outcomes:
 
 ```text
-[OmAgents Job Board]
-<!-- omagents-job-board -->
+### Background Job Board
+SENTINEL: omagents-job-board-v1
+Do not poll running jobs. Outcomes are delivered here when the child exits.
+
 #### Running
 - <alias> / <id> / pi / running
   Objective: <description>
@@ -297,23 +302,35 @@ outcomes:
   Error: <error>
 ```
 
-The block reuses Core's heading and sentinel plus the stored outcome line and
-detail fields, so it matches the Board text of the other hosts instead of
-inventing a second notice shape. It is delivered once, and its pending IDs are
-marked `injected` right after the block enters the request. Pi has no native
-acknowledgement boundary, so the adapter never marks `acknowledged` and never
-claims that the model read or the provider included the notice.
-`parallel_status` remains the authoritative complete read.
+The block uses Core's exported `JOB_BOARD_HEADING`, `JOB_BOARD_SENTINEL`,
+`JOB_BOARD_PENDING_HEADING`, and the stored outcome line and detail fields, so
+it matches the Board text of the other hosts instead of inventing a second
+notice shape. It is delivered once, and its pending IDs are marked `injected`
+right after the block enters the request. Pi has no native acknowledgement
+boundary, so the adapter never marks `acknowledged` and never claims that the
+model read or the provider included the notice. `parallel_status` remains the
+authoritative complete read.
 
 ### Restart behavior
 
 The profile Board has one durable writer. Opening the Board claims
 `<config-dir>/omagents/job-board.lock` (pid, hostname, acquisition time, mode
-`0600`). If the lock names another process that is still alive on this host,
-the session keeps an in-memory Board for its own children: it never reconciles,
+`0600`). The lock is published atomically from a fully written temporary file,
+so a competing starter can never observe an empty lock and take over a live
+writer. If the lock names another process that is still alive on this host, the
+session keeps an in-memory Board for its own children: it never reconciles,
 never writes the profile file, and reports the isolation once. A lock whose
-owner is gone — or whose file is unreadable — is taken over, so a crashed
-process never blocks the next session.
+owner is gone is taken over by an atomic rename and re-check, so a crashed
+process never blocks the next session. An unreadable or empty lock is treated
+as held for a short grace window before takeover, covering a publish in
+progress and filesystems without hard links.
+
+If the lock cannot be created or removed at all — for example a read-only
+config directory — the session falls back to the same in-memory Board and
+reports the reason once, instead of failing every Board tool. A lock naming a
+live process on a different host cannot be probed for liveness and is treated
+as live; the documented recovery is to delete `job-board.lock` manually once no
+Pi process is running on that host.
 
 Only the writer reconciles. On `session_start`, any job left in `running` or
 `cancelling` in the profile file becomes `interrupted` with an explicit

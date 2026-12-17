@@ -310,6 +310,31 @@ test("/ps prints the calling session's board without a model prompt", async (t) 
   assert.equal(other.notices[0][0], "No background tasks.")
 })
 
+test("an isolated board warns once and /ps explains that jobs are not persisted", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-extension-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(configDir, "omagents"), { recursive: true })
+  fs.writeFileSync(
+    path.join(configDir, "omagents", "job-board.lock"),
+    `${JSON.stringify({ pid: 424242, hostname: os.hostname(), acquiredAt: "now" })}\n`
+  )
+
+  const errorSpy = t.mock.method(console, "error", () => {})
+  const pi = createFakePi()
+  const options = makeOptions(t, { configDir, processAlive: () => true })
+  extension(pi, options)
+  const ctx = makeCtx("p1")
+
+  await start(pi, ctx)
+  await start(pi, ctx)
+  assert.equal(errorSpy.mock.callCount(), 1)
+  assert.match(errorSpy.mock.calls[0].arguments.join(" "), /keeps its jobs in memory/)
+
+  await pi.commands.ps.handler("", ctx)
+  assert.match(ctx.notices[0][0], /In-memory Job Board/)
+  assert.match(ctx.notices[0][0], /not persisted/)
+})
+
 test("a child role keeps skills and MCP but registers no board tools or command", async (t) => {
   const pi = createFakePi()
   extension(

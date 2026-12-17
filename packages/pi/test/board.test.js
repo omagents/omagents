@@ -6,7 +6,12 @@ import { test } from "node:test"
 
 import * as core from "@omagents/core"
 
-import { createPiBoard, JOB_BOARD_LOCK } from "../src/board.js"
+import {
+  createPiBoard,
+  claimJobBoardLock,
+  JOB_BOARD_LOCK,
+  releaseJobBoardLock,
+} from "../src/board.js"
 
 function makeConfigDir(t) {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-board-"))
@@ -166,18 +171,58 @@ test("the owner is the only durable writer and releases its lock on dispose", as
   assert.equal(fs.existsSync(lockPath), false)
 })
 
-test("a second process keeps an in-memory board and never interrupts the owner's jobs", async (t) => {
+test("dispose releases the lock even when flush and close fail", async (t) => {
   const configDir = makeConfigDir(t)
-  const fake = createFakeRunner()
-  const owner = await createPiBoard({ core, configDir, runner: fake })
-  const job = owner.launch({ parentSessionId: "p1", description: "scan", prompt: "do it" })
-  await owner.board.flush()
+  const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
+  const piBoard = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  piBoard.board.flush = async () => {
+    throw new Error("flush boom")
+  }
+  piBoard.board.close = async () => {
+    throw new Error("close boom")
+  }
+
+  await assert.rejects(piBoard.dispose(), /flush boom/)
+  assert.equal(fs.existsSync(lockPath), false)
+})
+
+test("a second board in the same process is isolated and cannot release the first lock", async (t) => {
+  const configDir = makeConfigDir(t)
+  const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
+  const first = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  const second = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+
+  assert.equal(first.persistence, "durable")
+  assert.equal(second.persistence, "isolated")
+  assert.equal(second.owner.pid, process.pid)
+
+  await second.dispose()
+  assert.equal(fs.existsSync(lockPath), true)
+
+  await first.dispose()
+  assert.equal(fs.existsSync(lockPath), false)
+})
+
+test("a lock held by a live process keeps its jobs untouched and is never overwritten", async (t) => {
+  const configDir = makeConfigDir(t)
+  const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
+  const store = new core.JsonJobStore({
+    filePath: path.join(configDir, "omagents", "job-board.json"),
+  })
+  const seed = await core.JobBoard.open({ store })
+  const job = seed.registerLaunch({
+    host: "pi",
+    hostTaskId: "live-1",
+    parentSessionId: "p1",
+    agent: "pi",
+    description: "still running",
+  })
+  await seed.flush()
+  await seed.close()
 
   // A live owner in another PID stands in for a second Pi process on this host.
-  fs.writeFileSync(
-    path.join(configDir, "omagents", JOB_BOARD_LOCK),
-    `${JSON.stringify({ pid: 424242, hostname: os.hostname(), acquiredAt: "now" })}\n`
-  )
+  const lockContent = `${JSON.stringify({ pid: 424242, hostname: os.hostname(), acquiredAt: "now" })}\n`
+  fs.writeFileSync(lockPath, lockContent)
   const secondary = await createPiBoard({
     core,
     configDir,
@@ -187,7 +232,6 @@ test("a second process keeps an in-memory board and never interrupts the owner's
 
   assert.equal(secondary.persistence, "isolated")
   assert.equal(secondary.board.get(job.id), undefined)
-  assert.equal(job.executionState, "running")
 
   const own = secondary.launch({ parentSessionId: "p2", description: "other", prompt: "go" })
   assert.equal(secondary.board.get(own.id).executionState, "running")
@@ -201,37 +245,74 @@ test("a second process keeps an in-memory board and never interrupts the owner's
     stored.jobs.some((entry) => entry.id === own.id),
     false
   )
-
-  await owner.dispose()
+  assert.equal(fs.readFileSync(lockPath, "utf8"), lockContent)
 })
 
-test("a stale lock from a dead process is claimed and its jobs are reconciled", async (t) => {
+test("a stale lock is taken over and its unfinished jobs are reconciled", async (t) => {
   const configDir = makeConfigDir(t)
   const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
-  fs.mkdirSync(path.dirname(lockPath), { recursive: true })
+  const store = new core.JsonJobStore({
+    filePath: path.join(configDir, "omagents", "job-board.json"),
+  })
+  const seed = await core.JobBoard.open({ store })
+  const job = seed.registerLaunch({
+    host: "pi",
+    hostTaskId: "orphan-1",
+    parentSessionId: "p1",
+    agent: "pi",
+    description: "orphaned",
+  })
+  await seed.flush()
+  await seed.close()
+
   fs.writeFileSync(
     lockPath,
     `${JSON.stringify({ pid: 424242, hostname: os.hostname(), acquiredAt: "old" })}\n`
   )
-
-  const recorder = await createPiBoard({
-    core,
-    configDir,
-    runner: createFakeRunner(),
-    processAlive: () => false,
-  })
-  assert.equal(recorder.persistence, "durable")
-  const job = recorder.launch({ parentSessionId: "p1", description: "stale", prompt: "go" })
-  await recorder.dispose()
-
   const recovered = await createPiBoard({
     core,
     configDir,
     runner: createFakeRunner(),
     processAlive: () => false,
   })
+
   assert.equal(recovered.persistence, "durable")
   assert.equal(recovered.board.get(job.id).executionState, "interrupted")
   assert.match(recovered.board.get(job.id).error.message, /HOST_RESTARTED/)
+  assert.equal(JSON.parse(fs.readFileSync(lockPath, "utf8")).pid, process.pid)
   await recovered.dispose()
+})
+
+test("an empty or partial lock is held during the grace window, then taken over", (t) => {
+  const configDir = makeConfigDir(t)
+  const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true })
+  fs.writeFileSync(lockPath, "")
+  fs.utimesSync(lockPath, new Date(), new Date())
+
+  const held = claimJobBoardLock({ lockPath, processAlive: () => false })
+  assert.equal(held.owned, false)
+  assert.equal(fs.existsSync(lockPath), true)
+
+  // Age the file past the grace window to represent an abandoned artifact.
+  fs.utimesSync(lockPath, new Date(0), new Date(0))
+  const claimed = claimJobBoardLock({ lockPath })
+  assert.equal(claimed.owned, true)
+  assert.equal(JSON.parse(fs.readFileSync(lockPath, "utf8")).pid, process.pid)
+  releaseJobBoardLock(lockPath)
+  assert.equal(fs.existsSync(lockPath), false)
+})
+
+test("an unusable config directory degrades to the in-memory board", async (t) => {
+  const parent = makeConfigDir(t)
+  const configDir = path.join(parent, "not-a-directory")
+  fs.writeFileSync(configDir, "blocked")
+
+  const piBoard = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  assert.equal(piBoard.persistence, "isolated")
+  assert.ok(piBoard.lockError instanceof Error)
+
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  assert.equal(piBoard.board.get(job.id).executionState, "running")
+  await piBoard.dispose()
 })

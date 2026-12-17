@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawn as spawnProcess } from "node:child_process"
 import { test } from "node:test"
 
 import {
@@ -11,13 +12,21 @@ import {
 
 const FIXTURE = new URL("./fixtures/fake-pi-child.mjs", import.meta.url).pathname
 
-function startFixture(mode, { killTimeoutMs, taskTimeoutMs } = {}) {
+function startFixture(mode, { killTimeoutMs, taskTimeoutMs, spawn } = {}) {
+  const children = []
   const runner = createChildRunner({
     env: { ...process.env, OMAGENTS_PI_FIXTURE_MODE: mode },
     execPath: process.execPath,
     scriptPath: FIXTURE,
     killTimeoutMs,
     taskTimeoutMs,
+    spawn:
+      spawn ??
+      ((command, args, options) => {
+        const child = spawnProcess(command, args, options)
+        children.push(child)
+        return child
+      }),
   })
   const exits = []
   const events = []
@@ -28,7 +37,7 @@ function startFixture(mode, { killTimeoutMs, taskTimeoutMs } = {}) {
     onEvent: (event) => events.push(event),
     onExit: (event) => exits.push(event),
   })
-  return { handle, exits, events }
+  return { handle, exits, events, children }
 }
 
 async function waitFor(predicate, timeoutMs = 5000) {
@@ -104,11 +113,15 @@ test("cancel is a no-op after the child already exited", async () => {
 })
 
 test("a child that never settles is failed by the task timeout", async () => {
-  const { exits } = startFixture("hang", { taskTimeoutMs: 80, killTimeoutMs: 80 })
+  const { exits, children } = startFixture("hang", { taskTimeoutMs: 80, killTimeoutMs: 80 })
   await waitFor(() => exits.length === 1)
 
   assert.equal(exits[0].state, "failed")
   assert.equal(exits[0].error.code, "CHILD_TIMEOUT")
+  // The fixture ignores SIGTERM, so the deadline only guarantees termination
+  // because the runner escalates to SIGKILL afterwards.
+  await waitFor(() => children[0].exitCode !== null || children[0].signalCode !== null)
+  assert.ok(children[0].exitCode !== null || children[0].signalCode !== null)
 })
 
 test("the task timeout defaults to one hour and non-positive values disable it", () => {

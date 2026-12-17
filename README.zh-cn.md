@@ -173,7 +173,7 @@ DSH 软件包安装完整的 Host 和 Web Client，而不是仅有 skills 的 pl
 
 Pi 软件包注册 `subagent`、`parallel_status`、`cancel_task` 和 `/ps`。每次 `subagent` 调用都会以 `OMAGENTS_PI_ROLE=subagent` 启动一个独立的 `pi` 子进程并立即返回，因此一条 assistant 消息可以同时启动多个 lane。记录持久化在 `<config-dir>/omagents/job-board.json`，其中 config 目录为 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。
 
-完成和失败由子进程结果决定，绝不依据空闲状态推断；若子进程在 `OMAGENTS_PI_TASK_TIMEOUT_MS`（默认一小时，非正值禁用）内没有产生结果，则会以 `CHILD_TIMEOUT` 失败，并经历同样的升级流程。取消会发送 `SIGTERM`，五秒后升级为 `SIGKILL`，并在子进程退出前保持 `cancelling`。每个 profile 只有一个持久写入者：打开 Job Board 时会占用 `omagents/job-board.lock`，第二个仍在运行的 Pi 进程只为自己的任务维护内存 Board，不会核对或覆盖 profile 文件；锁的持有者已消失时会被接管。父进程重启会将未完成任务核对为 `interrupted`；OmAgents 绝不会重新附着旧进程或推断成功。Pi 没有确认边界，因此终态结果只注入一次并保持 `injected`；`parallel_status` 是权威完整读取接口。
+完成和失败由子进程结果决定，绝不依据空闲状态推断；若子进程在 `OMAGENTS_PI_TASK_TIMEOUT_MS`（默认一小时，非正值禁用）内没有产生结果，则会以 `CHILD_TIMEOUT` 失败：截止时间发送 `SIGTERM` 并记录失败，五秒后再发送 `SIGKILL`。取消会发送 `SIGTERM`，五秒后升级为 `SIGKILL`，并在子进程退出前保持 `cancelling`。每个 profile 只有一个持久写入者：打开 Job Board 时会占用 `omagents/job-board.lock`，第二个仍在运行的 Pi 进程只为自己的任务维护内存 Board，不会核对或覆盖 profile 文件；锁的持有者已消失时会被接管。锁以原子方式发布；若 config 目录不可写，则同样回退到内存 Board。父进程重启会将未完成任务核对为 `interrupted`；OmAgents 绝不会重新附着旧进程或推断成功。Pi 没有确认边界，因此终态结果只注入一次并保持 `injected`；`parallel_status` 是权威完整读取接口。
 
 ## 架构
 

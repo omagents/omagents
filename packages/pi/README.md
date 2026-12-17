@@ -47,13 +47,17 @@ is `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
 - Completion, failure, and cancellation are decided by the child process outcome,
   never by inactivity. A child that produces no outcome within
   `OMAGENTS_PI_TASK_TIMEOUT_MS` (default one hour; non-positive disables) is
-  `failed` with `CHILD_TIMEOUT` after `SIGTERM` → `SIGKILL` escalation.
+  `failed` with `CHILD_TIMEOUT`: the deadline sends `SIGTERM` and records the
+  failure, then `SIGKILL` follows five seconds later.
 - Cancellation sends `SIGTERM`, escalates to `SIGKILL` after five seconds, and stays
   `cancelling` until the child exits.
 - The profile has one durable writer: opening the Board claims
-  `omagents/job-board.lock`. A second live Pi process keeps an in-memory Board for
-  its own jobs instead of reconciling or overwriting the profile file. A lock whose
-  owner is gone is taken over.
+  `omagents/job-board.lock`. The lock is published atomically, and an unwritable
+  config directory falls back to the same in-memory Board. A second live Pi process
+  keeps an in-memory Board for its own jobs instead of reconciling or overwriting the
+  profile file. A lock whose owner is gone is taken over; if a crash on another host
+  leaves a lock that cannot be probed, delete `omagents/job-board.lock` manually once
+  no Pi process is running.
 - A parent restart reconciles unfinished jobs to `interrupted`; OmAgents never
   reattaches to an old process or infers success.
 - Terminal outcomes are injected once and marked `injected`. Pi has no

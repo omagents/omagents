@@ -17,7 +17,8 @@ function assistant(content, stopReason, extra = {}) {
 }
 
 if (mode === "hang") {
-  // Ignore SIGTERM so the runner must escalate to SIGKILL.
+  // On POSIX, ignore SIGTERM so the runner must escalate to SIGKILL. Windows
+  // terminates the process on kill("SIGTERM") regardless.
   process.on("SIGTERM", () => {})
   setInterval(() => {}, 1000)
 } else if (mode === "silent") {

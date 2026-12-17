@@ -173,7 +173,7 @@ DSH 패키지는 skills만 제공하는 plugin이 아니라 완전한 Host와 We
 
 Pi 패키지는 `subagent`, `parallel_status`, `cancel_task`, `/ps`를 등록합니다. 각 `subagent` 호출은 `OMAGENTS_PI_ROLE=subagent`로 독립적인 `pi` 자식 프로세스를 시작하고 즉시 반환하므로 하나의 assistant 메시지에서 여러 lane을 시작할 수 있습니다. 레코드는 `<config-dir>/omagents/job-board.json`에 영구 저장되며, config 디렉터리는 `PI_CODING_AGENT_DIR` 또는 `~/.pi/agent`입니다.
 
-완료와 실패는 자식 프로세스 결과로 결정되며 비활성 상태로 추론하지 않습니다. 자식이 `OMAGENTS_PI_TASK_TIMEOUT_MS`(기본 1시간, 0 이하는 비활성) 안에 결과를 내지 않으면 `CHILD_TIMEOUT`으로 실패하며 동일한 escalation을 거칩니다. 취소는 `SIGTERM`을 보내고 5초 후 `SIGKILL`로 escalate하며 자식이 종료될 때까지 `cancelling` 상태를 유지합니다. profile마다 영구 기록자는 하나뿐입니다. Job Board를 열면 `omagents/job-board.lock`을 획득하며, 두 번째로 실행 중인 Pi 프로세스는 자신의 job만 메모리 Board로 다루고 profile 파일을 조정하거나 덮어쓰지 않습니다. lock 소유자가 사라진 경우에는 인계됩니다. 부모 재시작은 미완료 job을 `interrupted`로 조정합니다. OmAgents는 이전 프로세스에 다시 연결하거나 성공을 추론하지 않습니다. Pi에는 acknowledgement 경계가 없으므로 종료 결과는 한 번만 주입되고 `injected`로 유지됩니다. `parallel_status`가 권위 있는 전체 읽기입니다.
+완료와 실패는 자식 프로세스 결과로 결정되며 비활성 상태로 추론하지 않습니다. 자식이 `OMAGENTS_PI_TASK_TIMEOUT_MS`(기본 1시간, 0 이하는 비활성) 안에 결과를 내지 않으면 `CHILD_TIMEOUT`으로 실패합니다. 기한에 `SIGTERM`을 보내 실패를 기록하고 5초 후 `SIGKILL`을 보냅니다. 취소는 `SIGTERM`을 보내고 5초 후 `SIGKILL`로 escalate하며 자식이 종료될 때까지 `cancelling` 상태를 유지합니다. profile마다 영구 기록자는 하나뿐입니다. Job Board를 열면 `omagents/job-board.lock`을 획득하며, 두 번째로 실행 중인 Pi 프로세스는 자신의 job만 메모리 Board로 다루고 profile 파일을 조정하거나 덮어쓰지 않습니다. lock 소유자가 사라진 경우에는 인계됩니다. lock은 원자적으로 게시되며, config 디렉터리에 쓸 수 없으면 동일한 메모리 Board로 폴백합니다. 부모 재시작은 미완료 job을 `interrupted`로 조정합니다. OmAgents는 이전 프로세스에 다시 연결하거나 성공을 추론하지 않습니다. Pi에는 acknowledgement 경계가 없으므로 종료 결과는 한 번만 주입되고 `injected`로 유지됩니다. `parallel_status`가 권위 있는 전체 읽기입니다.
 
 ## 아키텍처
 

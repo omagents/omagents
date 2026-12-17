@@ -8,6 +8,18 @@ export const JOB_BOARD_LOCK = "job-board.lock"
 
 const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted"])
 
+// A zero-length or partial lock file is usually a publish in progress, so it is
+// treated as held until this window has passed.
+const LOCK_GRACE_MS = 2000
+
+// Hard links are unavailable on some filesystems (FAT, some network mounts).
+const LINK_UNSUPPORTED = new Set(["EPERM", "ENOSYS", "EXDEV", "EOPNOTSUPP", "ENOTSUP"])
+
+// Two board instances in one process share a config directory, so the first
+// claim owns the lock. Without this registry a second instance would treat the
+// same-pid lock as its own and later delete it while the first still writes.
+const heldLocks = new Set()
+
 function restartError() {
   return {
     code: HOST_RESTARTED,
@@ -39,11 +51,107 @@ function readLockOwner(lockPath) {
   }
 }
 
-function isForeignOwner({ owner, pid, hostname, processAlive }) {
-  if (!owner || owner.pid === pid) return false
+function sameLockOwner(left, right) {
+  if (!left || !right) return !left && !right
+  if (left.pid !== right.pid) return false
+  if ((left.hostname ?? "") !== (right.hostname ?? "")) return false
+  return (left.acquiredAt ?? "") === (right.acquiredAt ?? "")
+}
+
+function lockAgeMs(lockPath, nowMs) {
+  try {
+    return nowMs - fs.statSync(lockPath).mtimeMs
+  } catch {
+    return Number.POSITIVE_INFINITY
+  }
+}
+
+/**
+ * Publish a complete lock file without ever overwriting an existing one.
+ *
+ * `writeFileSync(..., { flag: "wx" })` creates the file before writing it, so a
+ * competing starter can read an empty/partial lock and take it over. Linking a
+ * fully-written temporary file makes publication atomic: `EEXIST` means a
+ * complete lock already exists.
+ */
+function publishLockFile(lockPath, content) {
+  const tempPath = `${lockPath}.${process.pid}.${randomUUID()}.tmp`
+  fs.writeFileSync(tempPath, content, { mode: 0o600 })
+  try {
+    try {
+      fs.linkSync(tempPath, lockPath)
+      return true
+    } catch (error) {
+      if (error?.code === "EEXIST") return false
+      if (!LINK_UNSUPPORTED.has(error?.code)) throw error
+    }
+
+    // Filesystems without hard links still get an exclusive create, and the
+    // grace window covers the brief moment when the copy is incomplete.
+    try {
+      fs.copyFileSync(tempPath, lockPath, fs.constants.COPYFILE_EXCL)
+      try {
+        fs.chmodSync(lockPath, 0o600)
+      } catch {
+        // Mode is best-effort on Windows and exotic filesystems.
+      }
+      return true
+    } catch (error) {
+      if (error?.code === "EEXIST") return false
+      throw error
+    }
+  } finally {
+    try {
+      fs.unlinkSync(tempPath)
+    } catch {
+      // The temporary file is disposable.
+    }
+  }
+}
+
+function isForeignOwner({ owner, pid, hostname, processAlive, lockPath }) {
+  if (heldLocks.has(lockPath)) return true
+  if (!owner) return false
+  if (owner.pid === pid) return false
   // A lock from another host cannot be checked for liveness; treat it as live.
   if (owner.hostname !== undefined && owner.hostname !== hostname) return true
   return processAlive(owner.pid)
+}
+
+function moveLockForTakeover(lockPath) {
+  const claimPath = `${lockPath}.${process.pid}.${randomUUID()}.claim`
+  try {
+    fs.renameSync(lockPath, claimPath)
+  } catch (error) {
+    if (error?.code === "ENOENT") return { moved: false }
+    throw error
+  }
+  return { moved: true, claimPath, owner: readLockOwner(claimPath) }
+}
+
+function restoreLock(lockPath, claimPath) {
+  try {
+    fs.linkSync(claimPath, lockPath)
+  } catch (error) {
+    if (error?.code === "EEXIST") {
+      // A third process republished while we verified; leave its lock in place
+      // rather than overwriting a live writer.
+    } else if (LINK_UNSUPPORTED.has(error?.code)) {
+      try {
+        fs.copyFileSync(claimPath, lockPath, fs.constants.COPYFILE_EXCL)
+      } catch (copyError) {
+        if (copyError?.code !== "EEXIST") throw copyError
+      }
+    } else {
+      throw error
+    }
+  } finally {
+    try {
+      fs.unlinkSync(claimPath)
+    } catch {
+      // The claim file is disposable.
+    }
+  }
 }
 
 /**
@@ -53,7 +161,7 @@ function isForeignOwner({ owner, pid, hostname, processAlive }) {
  * other's live jobs to `interrupted` and overwrite each other's snapshots. The
  * lock makes one process the durable writer; every other process keeps an
  * in-memory board for the rest of its session. A lock whose owner is gone is
- * taken over, so a crashed process never blocks the next one.
+ * taken over atomically, so a crashed process never blocks the next one.
  */
 export function claimJobBoardLock({
   lockPath,
@@ -61,33 +169,44 @@ export function claimJobBoardLock({
   hostname = os.hostname(),
   processAlive = defaultProcessAlive,
   now = () => new Date().toISOString(),
+  nowMs = () => Date.now(),
 } = {}) {
   if (!lockPath) throw new TypeError("claimJobBoardLock requires lockPath")
   fs.mkdirSync(path.dirname(lockPath), { recursive: true })
+  const content = `${JSON.stringify({ pid, hostname, acquiredAt: now() })}\n`
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      fs.writeFileSync(lockPath, `${JSON.stringify({ pid, hostname, acquiredAt: now() })}\n`, {
-        flag: "wx",
-        mode: 0o600,
-      })
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (publishLockFile(lockPath, content)) {
+      heldLocks.add(lockPath)
       return { owned: true, owner: { pid, hostname } }
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error
     }
 
-    const owner = readLockOwner(lockPath)
-    if (isForeignOwner({ owner, pid, hostname, processAlive })) {
-      return { owned: false, owner }
+    const observed = readLockOwner(lockPath)
+    if (!observed) {
+      if (lockAgeMs(lockPath, nowMs()) < LOCK_GRACE_MS) {
+        return { owned: false, owner: undefined, reason: "held" }
+      }
+    } else if (isForeignOwner({ owner: observed, pid, hostname, processAlive, lockPath })) {
+      return { owned: false, owner: observed, reason: "held" }
+    }
+
+    // Move the stale lock out of the way atomically, then confirm that what we
+    // moved is still the lock we judged stale. If another process replaced it in
+    // between, restore it and stay a reader instead of clobbering a live writer.
+    const moved = moveLockForTakeover(lockPath)
+    if (!moved.moved) continue
+    if (!sameLockOwner(moved.owner, observed)) {
+      restoreLock(lockPath, moved.claimPath)
+      return { owned: false, owner: moved.owner, reason: "held" }
     }
     try {
-      fs.unlinkSync(lockPath)
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error
+      fs.unlinkSync(moved.claimPath)
+    } catch {
+      // Already discarded.
     }
   }
 
-  return { owned: false, owner: readLockOwner(lockPath) }
+  return { owned: false, owner: readLockOwner(lockPath), reason: "held" }
 }
 
 /** Release the lock only when it still names this process. */
@@ -95,6 +214,7 @@ export function releaseJobBoardLock(
   lockPath,
   { pid = process.pid, hostname = os.hostname() } = {}
 ) {
+  heldLocks.delete(lockPath)
   const owner = readLockOwner(lockPath)
   if (
     owner &&
@@ -122,7 +242,8 @@ export function releaseJobBoardLock(
  *
  * A secondary process (someone else owns the profile lock) still gets a working
  * Board for its own children through Core's store-less `JobBoard`; it just never
- * touches the profile file, so no second storage format is introduced.
+ * touches the profile file, so no second storage format is introduced. The same
+ * fallback covers an unusable config directory, which is reported once.
  */
 export async function createPiBoard({
   core,
@@ -140,38 +261,54 @@ export async function createPiBoard({
   if (!core?.JobBoard || !core?.JsonJobStore) throw new TypeError("createPiBoard requires core")
 
   const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
-  const ownership = claimJobBoardLock({ lockPath, pid, hostname, processAlive, now })
-  const store = ownership.owned
-    ? new core.JsonJobStore({
-        filePath: path.join(configDir, "omagents", "job-board.json"),
-        clock,
-      })
-    : undefined
+  let ownership
+  let lockError = null
+  try {
+    ownership = claimJobBoardLock({ lockPath, pid, hostname, processAlive, now })
+  } catch (error) {
+    // A read-only or otherwise unusable config directory must not remove the
+    // Board: fall back to the in-memory Board and report the reason once.
+    ownership = { owned: false, owner: null, reason: "unavailable" }
+    lockError = error
+  }
 
   let board
+  let store
   try {
+    store = ownership.owned
+      ? new core.JsonJobStore({
+          filePath: path.join(configDir, "omagents", "job-board.json"),
+          clock,
+        })
+      : undefined
     board = store
       ? await core.JobBoard.open({ store, clock, idGenerator })
       : new core.JobBoard({ clock, idGenerator })
+
+    // Only the lock owner may reconcile: another live Pi process is still
+    // executing its children, so its `running` jobs are not orphans. A lock
+    // whose owner is gone is claimed above, and its unfinished jobs become
+    // `interrupted`; never infer success or reattach.
+    if (ownership.owned) {
+      for (const job of board.list()) {
+        if (job.executionState !== "running" && job.executionState !== "cancelling") continue
+        board.markTerminal(job.id, { state: "interrupted", error: restartError() })
+      }
+    }
   } catch (error) {
-    if (ownership.owned) releaseJobBoardLock(lockPath, { pid, hostname })
+    if (ownership.owned) {
+      try {
+        releaseJobBoardLock(lockPath, { pid, hostname })
+      } catch {
+        // Preserve the original failure; a leftover lock is reported next time.
+      }
+    }
     throw error
   }
 
   const handles = new Map()
   let disposed
   let closed = false
-
-  // Only the lock owner may reconcile: another live Pi process is still
-  // executing its children, so its `running` jobs are not orphans. A lock whose
-  // owner is gone is claimed above, and its unfinished jobs become
-  // `interrupted`; never infer success or reattach.
-  if (ownership.owned) {
-    for (const job of board.list()) {
-      if (job.executionState !== "running" && job.executionState !== "cancelling") continue
-      board.markTerminal(job.id, { state: "interrupted", error: restartError() })
-    }
-  }
 
   function settle(jobId, event) {
     if (closed) return
@@ -315,15 +452,26 @@ export async function createPiBoard({
         board.markTerminal(job.id, { state: "interrupted", error: restartError() })
       }
       handles.clear()
+
+      let failure
       try {
         await board.flush()
-      } finally {
+      } catch (error) {
+        failure = error
+      }
+      try {
+        await board.close()
+      } catch (error) {
+        failure ??= error
+      }
+      if (ownership.owned) {
         try {
-          await board.close()
-        } finally {
-          if (ownership.owned) releaseJobBoardLock(lockPath, { pid, hostname })
+          releaseJobBoardLock(lockPath, { pid, hostname })
+        } catch (error) {
+          failure ??= error
         }
       }
+      if (failure) throw failure
     })()
     return disposed
   }
@@ -339,6 +487,7 @@ export async function createPiBoard({
     dispose,
     persistence: ownership.owned ? "durable" : "isolated",
     owner: ownership.owner ?? null,
+    lockError,
     lockPath,
   }
 }

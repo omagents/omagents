@@ -50,7 +50,9 @@ export default function omagentsPiExtension(pi, options = {}) {
           if (board.persistence === "isolated" && !ownershipReported) {
             ownershipReported = true
             console.error(
-              `[omagents] The Pi Job Board at ${board.lockPath} is owned by ${ownerLabel(board)}; this session keeps its jobs in memory and never writes to that file.`
+              board.lockError
+                ? `[omagents] The Pi Job Board at ${board.lockPath} is unavailable (${board.lockError.message}); this session keeps its jobs in memory and never writes to that file.`
+                : `[omagents] The Pi Job Board at ${board.lockPath} is owned by ${ownerLabel(board)}; this session keeps its jobs in memory and never writes to that file.`
             )
           }
           return board
@@ -151,7 +153,9 @@ export default function omagentsPiExtension(pi, options = {}) {
             if (board && parentSessionId) {
               text = board.snapshotText(parentSessionId)
               if (board.persistence === "isolated") {
-                text += `\n\nIn-memory Job Board: ${board.lockPath} is owned by ${ownerLabel(board)}, so these jobs are not persisted.`
+                text += board.lockError
+                  ? `\n\nIn-memory Job Board: ${board.lockPath} is unavailable (${board.lockError.message}), so these jobs are not persisted.`
+                  : `\n\nIn-memory Job Board: ${board.lockPath} is owned by ${ownerLabel(board)}, so these jobs are not persisted.`
               }
             }
           } catch (error) {

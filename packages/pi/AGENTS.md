@@ -43,11 +43,16 @@ and `packages/core/AGENTS.md` first.
 - Exit classification is strict: zero exit without a final assistant response is
   `failed`. Cancellation alone is not `cancelled`; only the child exit confirms it.
   A child that produces no outcome within `OMAGENTS_PI_TASK_TIMEOUT_MS` (default one
-  hour; non-positive disables) is `failed` with `CHILD_TIMEOUT`.
+  hour; non-positive disables) is `failed` with `CHILD_TIMEOUT`: the deadline records
+  the failure and sends `SIGTERM`, then `SIGKILL` five seconds later.
 - One durable writer per config directory: opening the Board claims
-  `omagents/job-board.lock`. A second live Pi process keeps an in-memory Board for
-  its own children and never reconciles or writes the profile file. Never scan PIDs
-  to infer success, reattach pipes, or adopt another process's job.
+  `omagents/job-board.lock`, published atomically from a temporary hard link. A second
+  live Pi process keeps an in-memory Board for its own children and never reconciles
+  or writes the profile file. An unwritable config directory falls back to the same
+  in-memory Board instead of removing the Board. An unreadable or empty lock is held
+  for a short grace window before takeover. Never scan PIDs to infer success, reattach
+  pipes, or adopt another process's job. If a lock from an unprobeable host survives a
+  crash, delete it manually once no Pi process is running.
 - Restart reconciliation marks unfinished jobs `interrupted` with a `HOST_RESTARTED`
   diagnostic, and only the lock owner performs it.
 - Pi has no acknowledgement boundary. New outcomes become `injected` only; the adapter

@@ -173,7 +173,7 @@ DSHパッケージは、skillsだけのpluginではなく、完全なHostとWeb 
 
 Piパッケージは`subagent`、`parallel_status`、`cancel_task`、`/ps`を登録します。各`subagent`呼び出しは`OMAGENTS_PI_ROLE=subagent`で独立した`pi`子プロセスを起動して即座に返るため、1つのassistantメッセージから複数のlaneを開始できます。レコードは`<config-dir>/omagents/job-board.json`に永続化されます。configディレクトリは`PI_CODING_AGENT_DIR`または`~/.pi/agent`です。
 
-完了と失敗は子プロセスの結果で決まり、無活動から推測されることはありません。子プロセスが`OMAGENTS_PI_TASK_TIMEOUT_MS`（既定は1時間、0以下で無効）以内に結果を出さない場合は`CHILD_TIMEOUT`で失敗し、同じ昇格手順を通ります。キャンセルは`SIGTERM`を送り、5秒後に`SIGKILL`へ昇格し、子プロセスが終了するまで`cancelling`のままです。profileごとに永続ライターは1つだけです。Job Boardを開くと`omagents/job-board.lock`を取得し、2つ目の稼働中Piプロセスは自分のjobだけをメモリ上のBoardで扱い、profileファイルを照合も上書きもしません。ロックの所有者が消えている場合は引き継がれます。親の再起動は未完了jobを`interrupted`に照合します。OmAgentsは古いプロセスへ再接続したり、成功を推測したりしません。Piにはacknowledgement境界がないため、終端結果は一度だけ注入され`injected`のままです。`parallel_status`が権威ある完全な読み取り手段です。
+完了と失敗は子プロセスの結果で決まり、無活動から推測されることはありません。子プロセスが`OMAGENTS_PI_TASK_TIMEOUT_MS`（既定は1時間、0以下で無効）以内に結果を出さない場合は`CHILD_TIMEOUT`で失敗します。期限で`SIGTERM`を送って失敗を記録し、5秒後に`SIGKILL`を送ります。キャンセルは`SIGTERM`を送り、5秒後に`SIGKILL`へ昇格し、子プロセスが終了するまで`cancelling`のままです。profileごとに永続ライターは1つだけです。Job Boardを開くと`omagents/job-board.lock`を取得し、2つ目の稼働中Piプロセスは自分のjobだけをメモリ上のBoardで扱い、profileファイルを照合も上書きもしません。ロックの所有者が消えている場合は引き継がれます。ロックはアトミックに公開され、configディレクトリに書き込めない場合も同じメモリ上のBoardにフォールバックします。親の再起動は未完了jobを`interrupted`に照合します。OmAgentsは古いプロセスへ再接続したり、成功を推測したりしません。Piにはacknowledgement境界がないため、終端結果は一度だけ注入され`injected`のままです。`parallel_status`が権威ある完全な読み取り手段です。
 
 ## アーキテクチャ
 
