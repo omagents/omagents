@@ -1,7 +1,17 @@
 # @omagents/omagents-pi
 
-OmAgents for [Pi](https://pi.dev): 34 bundled skills, the shared MCP catalog, a persistent
-Python base, a compact Superpowers routing contract, and a real background Job Board.
+**Run Pi subagents in the background — durable, cancellable, restart-safe. No tmux.**
+
+[![npm version](https://img.shields.io/npm/v/@omagents/omagents-pi.svg)](https://www.npmjs.com/package/@omagents/omagents-pi)
+[![Pi package](https://img.shields.io/badge/pi.dev-package-8B5CF6)](https://pi.dev/packages/@omagents/omagents-pi)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
+OmAgents for [Pi](https://pi.dev) adds a durable background-job layer to Pi without replacing
+Pi's native tools or launching a second harness. Each `subagent` call starts a real `pi` child
+session, returns a Job Board ID immediately, and keeps its state on disk. One install also adds
+34 skills, the shared MCP catalog, and a persistent Python base.
+
+![OmAgents for Pi — background subagents that survive the session](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/pi/pi-package-cover.png)
 
 ## Install
 
@@ -14,6 +24,48 @@ writes the package entry into `~/.pi/agent/settings.json`; this package never ed
 that file itself. Start a new Pi session afterwards.
 
 Only `--help` and `--version` are accepted. There is no positional host argument.
+
+## 30-second demo
+
+[![Watch the OmAgents for Pi demo](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/pi/pi-demo-poster.png)](https://github.com/omagents/omagents/raw/refs/heads/main/docs/assets/pi/pi-demo.mp4)
+
+Rendered from a real Pi 1.10.0 session (v0.21.1): start a background `pi` child,
+check `/ps` while it runs, then read the durable outcome after the child exits. The
+commands and outputs come from the live run; the animation is a faithful rendering,
+not a screen capture. ([MP4](https://github.com/omagents/omagents/raw/refs/heads/main/docs/assets/pi/pi-demo.mp4) · [GIF](https://github.com/omagents/omagents/raw/refs/heads/main/docs/assets/pi/pi-demo.gif))
+
+```text
+> Call subagent once: “Summarize repo” — run sleep 25; echo demo complete
+  ● subagent("Summarize repo")
+    Started background subagent pi-1 (9c48490d-...)
+    It runs in its own pi process. Continue other work.
+$ /ps
+ | Alias | Agent | Status  | Elapsed | Description    |
+ | pi-1  | pi    | running | 5s      | Summarize repo |
+$ /ps
+ | Alias | Agent | Status    | Elapsed | Description    |
+ | pi-1  | pi    | completed | 30s     | Summarize repo |
+ Outcomes
+ - pi-1 / 9c48490d-... / completed / pending
+   Result: demo complete
+```
+
+## Why it exists
+
+Pi is deliberately minimal: skills, MCP, and a TUI, with no built-in durable job
+layer. OmAgents adds one while keeping Pi's native tools and session semantics.
+
+- **Real `pi` children, not fake tasks.** Every subagent is a separate `pi` child
+  session with its own context. Completion, failure, and cancellation are decided by
+  the child process outcome, never by inactivity.
+- **A Job Board that tells the truth.** Jobs persist to
+  `<config-dir>/omagents/job-board.json`. Cancellation stays `cancelling` until the
+  child exits. Restart Pi and unfinished jobs become `interrupted`, never
+  `completed`. Terminal outcomes are injected once and stay `injected` because Pi
+  has no acknowledgement boundary.
+- **The batteries, loaded lazily.** 34 skills (19 OmAgents + 15 pinned Superpowers),
+  the shared MCP catalog, PATH setup, and a first-use Python base — with skill bodies
+  and large MCP schemas kept out of the resident prompt.
 
 ## What it adds
 
@@ -71,14 +123,14 @@ is `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
 
 ## Configuration
 
-| Variable                   | Effect                                            |
-| -------------------------- | ------------------------------------------------- |
-| `OMAGENTS_SEARCH_PROVIDER` | `auto` (default), `exa`, `keenable`, or `youcom`  |
-| `EXA_API_KEY`              | Authenticates the explicit Exa route              |
-| `KEENABLE_API_KEY`         | Selects the keyed Keenable endpoint               |
-| `YDC_API_KEY`              | Selects the keyed You.com endpoint                |
-| `GITHUB_TOKEN`             | Selects the GitHub MCP server; otherwise grep.app |
-| `PI_CODING_AGENT_DIR`      | Overrides the Pi config directory                 |
+| Variable                      | Effect                                                      |
+| ----------------------------- | ----------------------------------------------------------- |
+| `OMAGENTS_SEARCH_PROVIDER`    | `auto` (default), `exa`, `keenable`, or `youcom`            |
+| `EXA_API_KEY`                 | Authenticates the explicit Exa route                        |
+| `KEENABLE_API_KEY`            | Selects the keyed Keenable endpoint                         |
+| `YDC_API_KEY`                 | Selects the keyed You.com endpoint                          |
+| `GITHUB_TOKEN`                | Selects the GitHub MCP server; otherwise grep.app           |
+| `PI_CODING_AGENT_DIR`         | Overrides the Pi config directory                           |
 | `OMAGENTS_PI_TASK_TIMEOUT_MS` | Per-child deadline; default one hour, non-positive disables |
 
 Automatic search routing can disclose the same query or URL to Exa, Keenable, and

@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.21.2] - 2026-12-17
+
+### Added
+
+- **Pi package gallery metadata:** `@omagents/omagents-pi` now declares `pi.image` and `pi.video` pointing at absolute raw-GitHub assets under `docs/assets/pi/` — a 1600×900 cover, a 30-second demo rendered from a real Pi 1.10.0 session transcript, a poster, and a GIF — and adds Pi discovery keywords (`pi-coding-agent`, `pi-extension`, `subagents`, `background-agents`, `job-board`, `superpowers`). The cover and demo are never shipped in the npm tarball.
+- **Pi README and launch kit:** the Pi README now leads with the background-subagent value proposition, install command, 30-second demo, and the honest Job Board semantics, and `docs/promotion/pi-launch.md` collects positioning, channel copy, a launch checklist, and guardrails.
+
+### Changed
+
+- **Pi package description:** the npm/pi.dev description now reads “Background Pi subagents with a durable Job Board — plus 34 skills, MCP servers, and Python tooling.”
+- **Five-package version alignment:** all five packages, the workspace lockfile, documentation version references, and tests align at `0.21.2`.
+
 ## [0.21.1] - 2026-12-17
 
 ### Fixed

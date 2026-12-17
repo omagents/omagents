@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>OmAgents for Pi — 30 second demo</title>
+    <style>
+      :root {
+        --bg: #080b18;
+        --panel: #0d1226;
+        --panel-2: #111832;
+        --line: rgba(148, 163, 255, 0.18);
+        --text: #e8ecff;
+        --dim: #8f9bc4;
+        --violet: #8b5cf6;
+        --indigo: #6366f1;
+        --gold: #fcd34d;
+        --green: #4ade80;
+        --cyan: #67e8f9;
+        --mono: "JetBrains Mono", "Fira Code", "SFMono-Regular", Menlo, Consolas, monospace;
+        --sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        width: 1280px;
+        height: 720px;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--sans);
+      }
+
+      .stage {
+        position: relative;
+        width: 1280px;
+        height: 720px;
+        overflow: hidden;
+        background:
+          radial-gradient(900px 520px at 12% -8%, rgba(99, 102, 241, 0.32), transparent 62%),
+          radial-gradient(820px 520px at 100% 8%, rgba(139, 92, 246, 0.26), transparent 60%),
+          radial-gradient(700px 480px at 55% 112%, rgba(252, 211, 77, 0.1), transparent 62%),
+          var(--bg);
+      }
+
+      .grid {
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(rgba(148, 163, 255, 0.055) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(148, 163, 255, 0.055) 1px, transparent 1px);
+        background-size: 44px 44px;
+        mask-image: radial-gradient(ellipse at center, black 25%, transparent 78%);
+      }
+
+      .topbar {
+        position: absolute;
+        top: 26px;
+        left: 40px;
+        right: 40px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        z-index: 5;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        font-size: 19px;
+      }
+
+      .brand img {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        box-shadow: 0 8px 24px rgba(99, 102, 241, 0.35);
+      }
+
+      .brand .muted {
+        color: var(--dim);
+        font-weight: 500;
+      }
+
+      .pkg {
+        font-family: var(--mono);
+        font-size: 13px;
+        color: var(--dim);
+        border: 1px solid var(--line);
+        background: rgba(13, 18, 38, 0.72);
+        padding: 7px 12px;
+        border-radius: 999px;
+      }
+
+      .terminal {
+        position: absolute;
+        left: 40px;
+        right: 40px;
+        top: 92px;
+        bottom: 66px;
+        border: 1px solid rgba(148, 163, 255, 0.24);
+        border-radius: 18px;
+        background: linear-gradient(180deg, rgba(17, 24, 50, 0.97), rgba(8, 12, 28, 0.98));
+        box-shadow:
+          0 30px 80px rgba(0, 0, 0, 0.55),
+          inset 0 1px 0 rgba(255, 255, 255, 0.05);
+        overflow: hidden;
+      }
+
+      .term-head {
+        height: 42px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 16px;
+        border-bottom: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.025);
+      }
+
+      .dot {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+      }
+
+      .dot.r {
+        background: #ff5f57;
+      }
+      .dot.y {
+        background: #febc2e;
+      }
+      .dot.g {
+        background: #28c840;
+      }
+
+      .term-title {
+        margin-left: 8px;
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: 12px;
+      }
+
+      .term-body {
+        position: absolute;
+        inset: 42px 0 0 0;
+        padding: 0;
+        font-family: var(--mono);
+        font-size: 17.5px;
+        line-height: 1.55;
+      }
+
+      .scene {
+        position: absolute;
+        inset: 0;
+        padding: 22px 28px;
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      .line {
+        white-space: pre-wrap;
+        opacity: 0;
+        transform: translateY(6px);
+        will-change: opacity, transform;
+      }
+
+      .cmd {
+        color: var(--text);
+        font-weight: 600;
+      }
+
+      .cmd .prompt {
+        color: var(--green);
+        margin-right: 8px;
+      }
+
+      .out {
+        color: #c9d2f5;
+      }
+
+      .out.dim {
+        color: var(--dim);
+      }
+
+      .out.ok {
+        color: var(--green);
+      }
+
+      .out.big {
+        font-size: 30px;
+        font-weight: 800;
+        color: var(--gold);
+        line-height: 1.2;
+        margin: 2px 0;
+      }
+
+      .spacer {
+        height: 12px;
+      }
+
+      .user {
+        color: var(--cyan);
+        padding-left: 2px;
+      }
+
+      .user .arrow {
+        color: var(--violet);
+        font-weight: 800;
+        margin-right: 6px;
+      }
+
+      .user code {
+        color: var(--gold);
+        background: rgba(252, 211, 77, 0.08);
+        border: 1px solid rgba(252, 211, 77, 0.18);
+        border-radius: 6px;
+        padding: 1px 6px;
+      }
+
+      .tool {
+        color: #c4b5fd;
+        font-weight: 700;
+      }
+
+      .tool .dot {
+        display: inline-block;
+        width: auto;
+        height: auto;
+        border-radius: 0;
+        color: var(--violet);
+        margin-right: 6px;
+      }
+
+      .table {
+        color: #dbe3ff;
+        border-left: 3px solid rgba(139, 92, 246, 0.55);
+        padding-left: 14px;
+        margin: 4px 0;
+      }
+
+      .table .head {
+        color: var(--dim);
+      }
+
+      .table .running {
+        color: var(--gold);
+        font-weight: 700;
+      }
+
+      .table .done {
+        color: var(--green);
+        font-weight: 700;
+      }
+
+      .note {
+        position: absolute;
+        left: 28px;
+        right: 28px;
+        bottom: 16px;
+        border: 1px solid rgba(252, 211, 77, 0.28);
+        background: linear-gradient(90deg, rgba(252, 211, 77, 0.1), rgba(252, 211, 77, 0.03));
+        border-radius: 12px;
+        padding: 13px 16px;
+        color: #fde68a;
+        font-family: var(--sans);
+        font-size: 16px;
+        opacity: 0;
+      }
+
+      .note code {
+        font-family: var(--mono);
+        color: var(--gold);
+      }
+
+      .intro {
+        position: absolute;
+        inset: 0;
+        z-index: 20;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        background:
+          radial-gradient(800px 480px at 50% 40%, rgba(99, 102, 241, 0.34), transparent 64%),
+          rgba(8, 11, 24, 0.9);
+        backdrop-filter: blur(3px);
+      }
+
+      .intro img {
+        width: 92px;
+        height: 92px;
+        border-radius: 24px;
+        box-shadow: 0 22px 60px rgba(99, 102, 241, 0.45);
+        margin-bottom: 24px;
+      }
+
+      .intro h1 {
+        margin: 0;
+        font-size: 58px;
+        line-height: 1.04;
+        letter-spacing: -0.045em;
+        font-weight: 800;
+        max-width: 900px;
+      }
+
+      .intro h1 span {
+        background: linear-gradient(90deg, #c4b5fd, #67e8f9 55%, #fcd34d);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+
+      .intro p {
+        margin: 20px 0 0;
+        font-size: 22px;
+        color: #b9c3e8;
+        letter-spacing: -0.01em;
+      }
+
+      .intro .install {
+        margin-top: 30px;
+        font-family: var(--mono);
+        font-size: 20px;
+        color: var(--text);
+        border: 1px solid rgba(148, 163, 255, 0.3);
+        background: rgba(13, 18, 38, 0.88);
+        padding: 14px 22px;
+        border-radius: 14px;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
+      }
+
+      .intro .install b {
+        color: var(--green);
+      }
+
+      .final {
+        position: absolute;
+        inset: 0;
+        z-index: 20;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        background:
+          radial-gradient(800px 500px at 50% 42%, rgba(139, 92, 246, 0.36), transparent 64%),
+          rgba(8, 11, 24, 0.94);
+        opacity: 0;
+      }
+
+      .final img {
+        width: 78px;
+        height: 78px;
+        border-radius: 20px;
+        box-shadow: 0 18px 50px rgba(99, 102, 241, 0.45);
+        margin-bottom: 18px;
+      }
+
+      .final h2 {
+        margin: 0;
+        font-size: 46px;
+        letter-spacing: -0.04em;
+      }
+
+      .final .tag {
+        margin: 10px 0 24px;
+        color: #b9c3e8;
+        font-size: 19px;
+      }
+
+      .final .install {
+        font-family: var(--mono);
+        font-size: 22px;
+        color: var(--text);
+        border: 1px solid rgba(148, 163, 255, 0.32);
+        background: rgba(13, 18, 38, 0.9);
+        padding: 14px 24px;
+        border-radius: 14px;
+      }
+
+      .final .install b {
+        color: var(--green);
+      }
+
+      .final .urls {
+        margin-top: 20px;
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: 14px;
+        line-height: 1.8;
+      }
+
+      .caption {
+        position: absolute;
+        left: 50%;
+        bottom: 20px;
+        transform: translateX(-50%);
+        z-index: 10;
+        padding: 9px 18px;
+        border-radius: 999px;
+        border: 1px solid rgba(148, 163, 255, 0.24);
+        background: rgba(10, 14, 32, 0.86);
+        color: #cbd5ff;
+        font-size: 14px;
+        letter-spacing: 0.01em;
+        white-space: nowrap;
+        opacity: 0;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      }
+
+      .cursor {
+        display: inline-block;
+        width: 10px;
+        height: 21px;
+        vertical-align: -3px;
+        margin-left: 3px;
+        background: var(--violet);
+        border-radius: 1px;
+        animation: blink 1s steps(1) infinite;
+      }
+
+      @keyframes blink {
+        50% {
+          opacity: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <div class="grid"></div>
+
+      <div class="topbar">
+        <div class="brand">
+          <img src="../../../assets/omagents-icon.png" alt="" />
+          <span>OmAgents <span class="muted">for Pi</span></span>
+        </div>
+        <div class="pkg">pi.dev/packages/@omagents/omagents-pi</div>
+      </div>
+
+      <div class="terminal">
+        <div class="term-head">
+          <span class="dot r"></span>
+          <span class="dot y"></span>
+          <span class="dot g"></span>
+          <span class="term-title">pi — ~/project</span>
+        </div>
+        <div class="term-body">
+          <div class="scene" id="scene1">
+            <div class="line cmd" data-at="2.35" data-type="npx @omagents/omagents-pi" data-cps="28"><span class="prompt">$</span><span class="typed"></span></div>
+            <div class="line out dim" data-at="3.55">Installing npm:@omagents/omagents-pi@0.21.1...</div>
+            <div class="line out ok" data-at="4.25">Installed npm:@omagents/omagents-pi@0.21.1</div>
+            <div class="line out dim" data-at="4.8">[omagents] Start a new Pi session to load skills, MCP servers, and subagents.</div>
+            <div class="spacer"></div>
+            <div class="line out big" data-at="5.7">34</div>
+            <div class="line out dim" data-at="6.2">skills materialized · 19 OmAgents + 15 Superpowers</div>
+          </div>
+
+          <div class="scene" id="scene2">
+            <div class="line cmd" data-at="8.25" data-type="pi" data-cps="18"><span class="prompt">$</span><span class="typed"></span></div>
+            <div class="line out dim" data-at="8.85">Pi v1.10.0 · glm-flash · 34 skills · MCP connecting</div>
+            <div class="spacer"></div>
+            <div class="line user" data-at="9.45"><span class="arrow">›</span> Call subagent once: “Summarize repo” — run <code>sleep 25; echo demo complete</code></div>
+            <div class="spacer"></div>
+            <div class="line tool" data-at="10.7"><span class="dot">●</span> subagent("Summarize repo")</div>
+            <div class="line out ok" data-at="11.45">  Started background subagent pi-1 (9c48490d-...)</div>
+            <div class="line out dim" data-at="11.85">  It runs in its own pi process. Continue other work.</div>
+          </div>
+
+          <div class="scene" id="scene3">
+            <div class="line cmd" data-at="14.85" data-type="/ps" data-cps="24"><span class="prompt">$</span><span class="typed"></span></div>
+            <div class="line table" data-at="15.45"><span class="head"> | Alias | Agent | Status  | Elapsed | Description    |</span><br /> | --- | --- | --- | ---: | --- |<br /> | pi-1 | pi | <span class="running">running</span> | 5s | Summarize repo |</div>
+            <div class="spacer"></div>
+            <div class="line out dim" data-at="16.35">pi-1 is running in a separate pi process.</div>
+            <div class="line out dim" data-at="16.8">Keep working in this session — /ps is non-blocking.</div>
+          </div>
+
+          <div class="scene" id="scene4">
+            <div class="line cmd" data-at="20.85" data-type="/ps" data-cps="24"><span class="prompt">$</span><span class="typed"></span></div>
+            <div class="line table" data-at="21.45"><span class="head"> | Alias | Agent | Status | Elapsed | Description    |</span><br /> | --- | --- | --- | ---: | --- |<br /> | pi-1 | pi | <span class="done">completed</span> | 30s | Summarize repo |</div>
+            <div class="spacer"></div>
+            <div class="line out dim" data-at="22.2">Outcomes</div>
+            <div class="line out ok" data-at="22.55">- pi-1 / 9c48490d-... / completed / pending</div>
+            <div class="line out" data-at="22.95">  Result: demo complete</div>
+            <div class="note" data-at="23.9" data-dur="0.4">
+              Restart Pi → unfinished jobs become <code>interrupted</code>, never fake success.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="caption" id="cap1" data-start="2.3" data-end="7.9">One install · 34 skills · MCP · Python base</div>
+      <div class="caption" id="cap2" data-start="8.2" data-end="14.4">Real pi child process — not a fake task</div>
+      <div class="caption" id="cap3" data-start="14.7" data-end="20.4">Check progress with /ps while work continues</div>
+      <div class="caption" id="cap4" data-start="20.7" data-end="26.9">Durable outcomes · cancel · restart-safe</div>
+
+      <div class="intro" id="intro">
+        <img src="../../../assets/omagents-icon.png" alt="" />
+        <h1>Background subagents<br /><span>for Pi.</span></h1>
+        <p>Durable. Cancellable. Restart-safe. No tmux.</p>
+        <div class="install"><b>$</b> npx @omagents/omagents-pi</div>
+      </div>
+
+      <div class="final" id="final">
+        <img src="../../../assets/omagents-icon.png" alt="" />
+        <h2>OmAgents for Pi</h2>
+        <div class="tag">Real background pi subagents with a durable Job Board.</div>
+        <div class="install"><b>$</b> npx @omagents/omagents-pi</div>
+        <div class="urls">
+          pi.dev/packages/@omagents/omagents-pi<br />
+          github.com/omagents/omagents
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const DURATION = 30.0
+      const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v))
+      const ease = (v) => v * v * (3 - 2 * v)
+
+      const items = [...document.querySelectorAll("[data-at]")]
+      const scenes = [
+        { el: document.getElementById("scene1"), start: 2.15, end: 8.0 },
+        { el: document.getElementById("scene2"), start: 8.0, end: 14.5 },
+        { el: document.getElementById("scene3"), start: 14.5, end: 20.5 },
+        { el: document.getElementById("scene4"), start: 20.5, end: 27.0 },
+      ]
+      const captions = [...document.querySelectorAll(".caption")]
+      const intro = document.getElementById("intro")
+      const final = document.getElementById("final")
+
+      function fadeWindow(t, start, end, d = 0.35) {
+        if (t < start || t > end) return 0
+        return ease(clamp(Math.min((t - start) / d, (end - t) / d)))
+      }
+
+      window.__setTime = function setTime(t) {
+        // Scenes crossfade inside the terminal.
+        for (const scene of scenes) {
+          scene.el.style.opacity = fadeWindow(t, scene.start, scene.end, 0.3).toFixed(3)
+        }
+
+        // Lines fade/slide in; command lines type themselves.
+        for (const el of items) {
+          const at = Number(el.dataset.at)
+          const dur = Number(el.dataset.dur ?? 0.3)
+          const p = ease(clamp((t - at) / dur))
+          el.style.opacity = p.toFixed(3)
+          el.style.transform = `translateY(${((1 - p) * 7).toFixed(2)}px)`
+
+          if (el.dataset.type) {
+            const text = el.dataset.type
+            const cps = Number(el.dataset.cps ?? 30)
+            const n = Math.max(0, Math.min(text.length, Math.floor((t - at) * cps)))
+            const typed = el.querySelector(".typed")
+            typed.textContent = text.slice(0, n)
+            let cursor = el.querySelector(".cursor")
+            if (t >= at && n < text.length) {
+              if (!cursor) {
+                cursor = document.createElement("span")
+                cursor.className = "cursor"
+                typed.after(cursor)
+              }
+            } else if (cursor) {
+              cursor.remove()
+            }
+            // Once typing is done, show a faint cursor on the active command.
+            if (t >= at && n >= text.length && !cursor) {
+              cursor = document.createElement("span")
+              cursor.className = "cursor"
+              typed.after(cursor)
+            }
+          }
+        }
+
+        for (const cap of captions) {
+          cap.style.opacity = fadeWindow(
+            t,
+            Number(cap.dataset.start),
+            Number(cap.dataset.end),
+            0.35
+          ).toFixed(3)
+        }
+
+        intro.style.opacity = (1 - fadeWindow(t, 2.15, 99, 0.45)).toFixed(3)
+        intro.style.visibility = t < 2.25 ? "visible" : "hidden"
+        final.style.opacity = fadeWindow(t, 27.0, 99, 0.45).toFixed(3)
+        final.style.visibility = t >= 27.0 ? "visible" : "hidden"
+      }
+
+      window.__duration = DURATION
+      window.__setTime(0)
+    </script>
+  </body>
+</html>

@@ -16,6 +16,18 @@ test("Pi package declares one extension, one CLI, and an exact Core dependency",
     pkg.keywords.includes("pi-package"),
     "Pi gallery discovery needs the pi-package keyword"
   )
+  for (const keyword of ["pi-coding-agent", "pi-extension", "subagents", "job-board"]) {
+    assert.ok(pkg.keywords.includes(keyword), `missing Pi discovery keyword: ${keyword}`)
+  }
+  assert.match(pkg.description, /^Background Pi subagents with a durable Job Board/)
+  assert.equal(
+    pkg.pi.image,
+    "https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/pi/pi-package-cover.png"
+  )
+  assert.equal(
+    pkg.pi.video,
+    "https://github.com/omagents/omagents/raw/refs/heads/main/docs/assets/pi/pi-demo.mp4"
+  )
   assert.equal(pkg.dependencies["@omagents/core"], pkg.version)
   assert.equal(pkg.dependencies["@earendil-works/pi-coding-agent"], undefined)
   assert.equal(pkg.peerDependencies["@earendil-works/pi-coding-agent"], "*")

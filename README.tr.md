@@ -30,7 +30,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 npx @omagents/omagents-pi
 ```
 
-Kurulumdan sonra ortamı yeniden başlatın. `@omagents/core` bağımlılık olarak otomatik kurulur; **ayrı bir eklenti olarak kurmayın**. Mevcut sürüm adayı beş paketin tamamını **0.21.1** sürümünde hizalar.
+Kurulumdan sonra ortamı yeniden başlatın. `@omagents/core` bağımlılık olarak otomatik kurulur; **ayrı bir eklenti olarak kurmayın**. Mevcut sürüm adayı beş paketin tamamını **0.21.2** sürümünde hizalar.
 
 Python tabanlı beceriler için PATH üzerinde Python 3.11+ bulunmalıdır. DSH ise Node.js 24.22.3 veya daha yeni bir sürüm (veya 26.13.1+) ile paketin test edilmiş uyumluluk aralığında bir DSH sürümü gerektirir. Pi için Pi 1.10 veya daha yeni bir sürüm gerekir.
 
