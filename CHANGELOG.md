@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **DeepSeek Harness 0.3 host line:** `@omagents/omagents-dsh` now targets DSH `>=0.3.0-rc.3 <0.3.1-0` with every pinned `@deepseek-ai/*` dependency at `0.3.0-rc.3`, Cordis `4.2.1`, and the Cordis Plugin Loader `1.2.1`; React and React DOM move to 19 and the Node floor to `^24.22.3 || >=26.13.1`. The 0.2.x line is no longer supported. The native DSH `subagent` tool no longer accepts `cwd`, so DSH tool mapping and skill overrides direct children to use the caller's workspace directory and absolute paths in the prompt. Test fixtures move to `dsh-session-store`/`dsh-session-data` session construction, the root tool registry, and the `webserver/entry-url` authenticated URL contract. Board storage path, persistence fields, notification semantics, Remote authorization, cancellation behavior, compaction-safe context, and Client UI are unchanged.
+
 ### Fixed
 
 - **OpenCode V2 restart and multi-step recovery:** pending and previously injected current outcomes remain deliverable across primary contexts and process restarts until heuristic idle acknowledgement. File-backed captures are flushed before presentation, and failed or interrupted parent turns defer acknowledgement until a later healthy primary context.

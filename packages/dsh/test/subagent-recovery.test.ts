@@ -1,14 +1,21 @@
-import { test } from "node:test"
+import { after, test } from "node:test"
 import assert from "node:assert/strict"
 
 import { Context } from "@deepseek-ai/cordis"
 import { scopeTarget } from "@deepseek-ai/dsh-scope"
-import { Session, SessionId } from "@deepseek-ai/dsh-session"
+import { SessionId } from "@deepseek-ai/dsh-session"
+import PersistedSessionDataService from "@deepseek-ai/dsh-session-data-persisted"
 import { SubagentRunId, SUBAGENT_DESCRIPTOR_VERSION } from "@deepseek-ai/dsh-subagent"
 import { JobBoard } from "@omagents/core"
 
 import { createHealthRecords } from "../dist/host/health.js"
 import { createSubagentTracker } from "../dist/host/subagent-tracker.js"
+import { sessionWithEvents } from "./session-fixtures.js"
+
+const sessionDataRoot = new Context()
+await sessionDataRoot.plugin(PersistedSessionDataService)
+const sessionDataService = sessionDataRoot.sessionData
+after(() => sessionDataRoot.fiber.dispose())
 
 function createBoard() {
   let nextId = 0
@@ -31,19 +38,19 @@ function launch(board, hostTaskId, overrides = {}) {
 }
 
 function sessionWithTurn(id, reason, { descriptor = true, end = true } = {}) {
-  const session = Session.create(SessionId(id))
-  if (descriptor) {
-    session.append("subagent/descriptor", {
-      version: SUBAGENT_DESCRIPTOR_VERSION,
-      mode: "continuable",
-      provider: "spawn",
-      label: `Recover ${id}`,
-    })
-  }
-  session.append("turn/start", { turn: 1 })
-  session.append("step/start", { turn: 1, step: 1 })
-  if (end) session.append("turn/end", { turn: 1, reason })
-  return session
+  return sessionWithEvents(sessionDataService, id, (session) => {
+    if (descriptor) {
+      session.append("subagent/descriptor", {
+        version: SUBAGENT_DESCRIPTOR_VERSION,
+        mode: "continuable",
+        provider: "spawn",
+        label: `Recover ${id}`,
+      })
+    }
+    session.append("turn/start", { turn: 1 })
+    session.append("step/start", { turn: 1, step: 1 })
+    if (end) session.append("turn/end", { turn: 1, reason })
+  })
 }
 
 async function setup(t, { agents = new Map(), readSession } = {}) {

@@ -29,13 +29,12 @@ Run from the project root:
 
 ## Phase 2: Dispatch All Three Critics Concurrently
 
-Start all three native `subagent` calls together. Each child receives a complete self-contained prompt and may receive the project root as `cwd`. Native DSH delegation is asynchronous; no launch-mode argument exists.
+Start all three native `subagent` calls together. Each child receives a complete self-contained prompt. DSH 0.3 has no `cwd` argument; each child starts in the caller's workspace directory, so name absolute paths inside the prompt. Native DSH delegation is asynchronous; no launch-mode argument exists.
 
 ```text
 subagent({
   description: "Security critic",
-  cwd: "<project-root>",
-  prompt: "You are a security critic. Review the following plan and find security issues.
+  prompt: "You are a security critic working in <project-root>. Review the following plan and find security issues.
 
 Plan:
 <insert approved plan here>
@@ -52,8 +51,7 @@ Return findings with severity (CRITICAL/HIGH/MEDIUM/LOW), exact file/line or pla
 
 subagent({
   description: "Architecture critic",
-  cwd: "<project-root>",
-  prompt: "You are an architecture critic. Review the following plan and find design issues.
+  prompt: "You are an architecture critic working in <project-root>. Review the following plan and find design issues.
 
 Plan:
 <insert approved plan here>
@@ -70,8 +68,7 @@ Return findings with severity (CRITICAL/HIGH/MEDIUM/LOW), exact design reference
 
 subagent({
   description: "Edge cases critic",
-  cwd: "<project-root>",
-  prompt: "You are an edge cases critic. Review the following plan and find unhandled scenarios.
+  prompt: "You are an edge cases critic working in <project-root>. Review the following plan and find unhandled scenarios.
 
 Plan:
 <insert approved plan here>

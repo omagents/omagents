@@ -29,7 +29,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 
 インストール後にホストを再起動してください。`@omagents/core`は依存関係として自動的にインストールされるため、**pluginとして別途インストールしないでください**。現在のリリース候補では、4つのパッケージすべてが**0.19.0**に揃っています。
 
-Pythonを使用するskillsには、PATH上のPython 3.11+が必要です。DSHにはNode.js 24.9以降と、パッケージが検証済みの互換範囲として宣言するDSHバージョンが必要です。
+Pythonを使用するskillsには、PATH上のPython 3.11+が必要です。DSHにはNode.js 24.22.3以降（または26.13.1+）と、パッケージが検証済みの互換範囲として宣言するDSHバージョンが必要です。
 
 ### 検索ProviderとオプションのAPI Keys
 

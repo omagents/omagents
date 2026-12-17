@@ -2,6 +2,7 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
+import { createRequire } from "node:module"
 import net from "node:net"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -10,7 +11,7 @@ import { test } from "node:test"
 import { chromium } from "playwright"
 
 import { ARTIFACT_ROOT, ROOT } from "../../../scripts/pack-all.js"
-import { ensureCleanRoom } from "../../../scripts/packed-harness.js"
+import { DSH_VERSION, ensureCleanRoom } from "../../../scripts/packed-harness.js"
 import { resolvePythonCommand } from "../../../scripts/python-command.js"
 
 const PARENT = "browser-parent"
@@ -19,6 +20,15 @@ const EVIDENCE = path.join(ARTIFACT_ROOT, "browser-verification.json")
 
 function importFrom(root, specifier) {
   return import(pathToFileURL(path.join(root, ...specifier.split("/"))).href)
+}
+
+function importDshDependency(profile, specifier) {
+  // 0.3 hoists the host CLI's own services (such as `dsh-client-connection`)
+  // beneath `@deepseek-ai/dsh`, so resolve them from the installed CLI package.
+  const require = createRequire(
+    path.join(profile, "node_modules", "@deepseek-ai", "dsh", "package.json")
+  )
+  return import(pathToFileURL(require.resolve(specifier)).href)
 }
 
 async function freePort() {
@@ -70,6 +80,14 @@ function runtimeOf(ctx) {
     }
   }
   throw new Error("The packed OmAgents runtime is unavailable")
+}
+
+function authenticatedEntryUrl(ctx) {
+  const entries = []
+  ctx.emit(ctx.webServer, "webserver/entry-url", ctx.webApp.getAdvertisedUrl(), entries)
+  const entry = entries.find((candidate) => candidate.open) ?? entries[0]
+  assert.ok(entry, "the Web runtime must publish an authenticated entry URL")
+  return entry.url
 }
 
 async function startHost(summary, port) {
@@ -131,6 +149,9 @@ async function startHost(summary, port) {
     assert.equal(managedProxy?.configured, true)
     assert.equal(managedProxy?.status?.state, "connected")
     assert.equal(managedProxy?.status?.toolCount, 2)
+    // `list()` is the public view (name, configured, status). The exact entry
+    // is not part of that view, so keep reading the manager's runtime entry map
+    // — it is unchanged from the 0.2 line and still feeds `register()`.
     const proxyRow = mcpManager.entries().websearch
     assert.ok(proxyRow, "the built-in websearch row must come from the packed Search Proxy")
     const packedProxyEntry = path.join(
@@ -163,16 +184,24 @@ async function startHost(summary, port) {
       )
     )
     await waitFor(() => ctx.tools.get("parallel_status"), "OmAgents parallel_status registration")
-    const url = ctx.connection.authenticatedUrl(ctx.webServer.getOrigin())
+    // 0.3 moved browser authentication to the Token plugin's
+    // `webserver/entry-url` contribution; the Web runtime only publishes the
+    // base URL. Ask the same event for the authenticated entry URL.
+    const url = authenticatedEntryUrl(ctx)
     const { scopeTarget } = await importFrom(
       profile,
       "node_modules/@deepseek-ai/dsh-scope/lib/index.js"
     )
-    const { Peer } = await importFrom(
-      profile,
-      "node_modules/@deepseek-ai/dsh-client-connection/lib/index.js"
-    )
-    return { ctx, shutdown, runtime, url, scopeTarget, Peer, mcpRows: localMcpRowCount }
+    const { Peer } = await importDshDependency(profile, "@deepseek-ai/dsh-client-connection")
+    return {
+      ctx,
+      shutdown,
+      runtime,
+      url,
+      scopeTarget,
+      Peer,
+      mcpRows: localMcpRowCount,
+    }
   } catch (error) {
     await within(running.ctx.fiber.dispose())
     throw error
@@ -265,32 +294,39 @@ function readQueue(summary, skill) {
 
 async function persistActiveLane(host, summary, lane) {
   const root = summary.profileDirectory
-  const { Session } = await importFrom(root, "node_modules/@deepseek-ai/dsh-session/lib/index.js")
+  const { Session } = await importFrom(
+    root,
+    "node_modules/@deepseek-ai/dsh-session-store/lib/index.js"
+  )
   const { SUBAGENT_DESCRIPTOR_VERSION } = await importFrom(
     root,
     "node_modules/@deepseek-ai/dsh-subagent/lib/index.js"
   )
-  const session = Session.create(lane.job.hostTaskId)
-  session.append("subagent/descriptor", {
-    version: SUBAGENT_DESCRIPTOR_VERSION,
-    mode: "continuable",
-    provider: "spawn",
-    label: lane.job.description,
-  })
-  session.append("turn/start", { turn: 1 })
-  session.append("step/start", { turn: 1, step: 1 })
+  const id = lane.job.hostTaskId
   const persistence = host.ctx.get("sessionPersistence")
   assert.ok(persistence, "DSH session persistence is required for same-run recovery")
-  const existing = await persistence.stat(lane.job.hostTaskId)
-  const handle = existing
-    ? await persistence.open(lane.job.hostTaskId, "write")
-    : await persistence.create(session.header)
-  const current = await handle.read()
-  if (current.events.length === 0) {
-    await handle.append(session.snapshotEvents())
+  const existing = await persistence.stat(id)
+  // 0.3 routes Session construction and persistence through `ctx.sessionData`:
+  // `create` owns a fresh write handle, while `open(..., { mode: "write" })`
+  // adopts a stored log (closing any interrupted turn). Flush then stores only
+  // the events appended here.
+  const data = existing
+    ? await host.ctx.sessionData.open(id, { mode: "write" })
+    : await host.ctx.sessionData.create(id)
+  const before = data.snapshotEvents()
+  const session = Session.fromData(data, { mode: existing ? "restore" : "create" })
+  if (before.length === 0) {
+    session.append("subagent/descriptor", {
+      version: SUBAGENT_DESCRIPTOR_VERSION,
+      mode: "continuable",
+      provider: "spawn",
+      label: lane.job.description,
+    })
+    session.append("turn/start", { turn: 1 })
+    session.append("step/start", { turn: 1, step: 1 })
   } else {
     const openTurns = new Set()
-    for (const event of current.events) {
+    for (const event of before) {
       if (event.type === "turn/start") openTurns.add(event.data.turn)
       else if (event.type === "turn/end") openTurns.delete(event.data.turn)
     }
@@ -298,23 +334,14 @@ async function persistActiveLane(host, summary, lane) {
       const turn =
         Math.max(
           0,
-          ...current.events
-            .filter((event) => event.type === "turn/start")
-            .map((event) => event.data.turn)
+          ...before.filter((event) => event.type === "turn/start").map((event) => event.data.turn)
         ) + 1
-      await handle.append([
-        { type: "turn/start", seq: current.events.length, time: Date.now(), data: { turn } },
-        {
-          type: "step/start",
-          seq: current.events.length + 1,
-          time: Date.now(),
-          data: { turn, step: 1 },
-        },
-      ])
+      session.append("turn/start", { turn })
+      session.append("step/start", { turn, step: 1 })
     }
   }
-  await handle.flush()
-  await handle.close()
+  await data.flush()
+  await data.close()
 }
 
 function resumeOriginalLane(host, summary, lane, skill) {
@@ -956,7 +983,7 @@ test(
         cleanRoom: summary.cleanRoot,
         profileDirectory: summary.profileDirectory,
         clientArtifact: summary.clientArtifact,
-        dshEngine: "0.2.2-rc.5",
+        dshEngine: DSH_VERSION,
         localMcpServers: host.mcpRows,
         externalModelCredentials: false,
         prepareScriptsRun: summary.prepareScriptsRun,

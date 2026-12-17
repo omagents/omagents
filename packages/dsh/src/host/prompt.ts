@@ -35,11 +35,11 @@ You can coordinate independent work with native DSH subagents and the shared Job
 For trivial work or tiny mechanical edits, act directly instead of delegating.
 </Parallel_Execution>`
 
-export const DSH_SUPERPOWERS_TOOL_MAPPING = `**Tool Mapping for DeepSeek Harness (DSH 0.2.2):**
+export const DSH_SUPERPOWERS_TOOL_MAPPING = `**Tool Mapping for DeepSeek Harness (DSH 0.3):**
 When Superpowers skills request actions, use these native DSH equivalents:
 - Ask a structured question → \`ask_user_question\` when available; otherwise ask one focused question in chat.
 - Create or update todos (including older TodoWrite references) → \`todo_write\`.
-- \`Subagent (general-purpose):\` or any implementer/reviewer/research delegation → native \`subagent\` with \`description\` and a self-contained \`prompt\`, plus optional \`cwd\`. DSH starts it asynchronously and returns its activation; do not add another host's launch arguments.
+- \`Subagent (general-purpose):\` or any implementer/reviewer/research delegation → native \`subagent\` with \`description\` and a self-contained \`prompt\`. DSH 0.3 has no \`cwd\` argument: a child starts in the caller's workspace directory, so name absolute paths inside the prompt. DSH starts it asynchronously and returns its activation; do not add another host's launch arguments.
 - Invoke a skill, including \`superpowers:<name>\` notation → native \`skill\` with the exact unqualified catalog \`name\`. DSH publishes the session catalog automatically; do not load \`using-superpowers\` again.
 - Read files → \`read\`.
 - Create or overwrite files → \`write\`; targeted literal changes → \`edit\`; multi-file or separated changes → \`apply_patch\`.

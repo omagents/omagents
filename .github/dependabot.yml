@@ -8,21 +8,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # packages/dsh targets the DSH 0.3.0 host line, which requires React
+    # 19; the pinned @deepseek-ai/* 0.3.0-rc.3 client-ui packages peer
+    # React 19, so React major updates are no longer ignored.
     ignore:
-      # packages/dsh targets the DSH 0.2.2 host line, which is React
-      # 18-based: react-dom and the pinned @deepseek-ai/* 0.2.2-rc.5
-      # client-ui packages all expect React 18. React 19 belongs to the
-      # DSH 0.2.3 line and needs a full host migration, so React major
-      # bumps must be ignored until that migration happens.
-      - dependency-name: react
-        versions: [">=19"]
-      - dependency-name: "@types/react"
-        versions: [">=19"]
-      - dependency-name: react-dom
-        versions: [">=19"]
-      - dependency-name: "@types/react-dom"
-        versions: [">=19"]
-      # The pinned @deepseek-ai/dsh-* 0.2.2-rc.5 runtime packages depend
+      # The pinned @deepseek-ai/dsh-* 0.3.0-rc.3 runtime packages depend
       # on exactly zod@4.6.6 (no range). The root override pins zod to
       # 4.6.6 to keep a single shared zod instance; bumping it desyncs the
       # offline clean-room lock (npm ci cannot satisfy the exact runtime

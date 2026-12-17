@@ -4,15 +4,16 @@ import assert from "node:assert/strict"
 import { Context } from "@deepseek-ai/cordis"
 import { agentEvents } from "@deepseek-ai/dsh-agent"
 import { createUserMessage } from "@deepseek-ai/dsh-llm"
-import { SESSION_FORMAT_VERSION, Session, SessionId } from "@deepseek-ai/dsh-session"
+import { SessionId } from "@deepseek-ai/dsh-session"
 import SkillRegistry from "@deepseek-ai/dsh-skill"
-import SystemPrompt, { renderPrompt } from "@deepseek-ai/dsh-system-prompt"
+import { renderPrompt } from "@deepseek-ai/dsh-system-prompt"
 import * as ToolSkill from "@deepseek-ai/dsh-tool-skill"
 import { JobBoard } from "@omagents/core"
 
 import { createHealthRecords } from "../dist/host/health.js"
 import { registerDshContext } from "../dist/host/register-context.js"
 import { registerDshSkills } from "../dist/host/register-skills.js"
+import { mountPromptStack, sessionWithEvents } from "./session-fixtures.js"
 
 function createToolRegistry() {
   const definitions = new Map()
@@ -28,19 +29,16 @@ function createToolRegistry() {
   }
 }
 
-function realAgent(id, { subagent = false, parentId = "superpowers-parent" } = {}) {
-  const sessionId = SessionId(id)
-  const header = subagent
+function realAgent(service, id, { subagent = false, parentId = "superpowers-parent" } = {}) {
+  const meta = subagent
     ? {
-        version: SESSION_FORMAT_VERSION,
-        id: sessionId,
         createdAt: 1,
         isSeeded: false,
         parentSession: SessionId(parentId),
-        origin: "subagent",
+        origin: "subagent" as const,
       }
     : undefined
-  const session = Session.create(sessionId, [], header)
+  const session = sessionWithEvents(service, id, () => {}, meta)
   return { id: session.id, session }
 }
 
@@ -105,12 +103,15 @@ function createDeterministicBackend(tools) {
 test("clean DSH composition routes the exact React request through real native tools before code", async (t) => {
   const root = new Context()
   t.after(() => root.fiber.dispose())
+  await mountPromptStack(root)
   await root.plugin(SkillRegistry)
-  await root.plugin(SystemPrompt, { includeHarnessIdentity: false })
   const tools = createToolRegistry()
   root.provide("agents", {})
   root.provide("tools", tools)
   root.provide("workingDirectory", {
+    host() {
+      return undefined
+    },
     async ensure() {
       return process.cwd()
     },
@@ -126,7 +127,7 @@ test("clean DSH composition routes the exact React request through real native t
     disposeSkills()
   })
 
-  const agent = realAgent("superpowers-parent")
+  const agent = realAgent(root.sessionData, "superpowers-parent")
   const assembly = await root.systemPrompt.assemble({ agent, scope: agent })
   const prompt = renderPrompt(assembly)
   const user = createUserMessage({
@@ -220,7 +221,7 @@ test("clean DSH composition routes the exact React request through real native t
     /\btask\s*\(\s*background|background\s*[:=]\s*true|OPENCODE_|\bwebfetch\b|\btodowrite\b/
   )
 
-  const child = realAgent("superpowers-child", { subagent: true })
+  const child = realAgent(root.sessionData, "superpowers-child", { subagent: true })
   assert.equal(child.session.header.origin, "subagent")
   assert.equal(child.session.origin, undefined, "real DSH Session has no direct origin accessor")
   const childAssembly = await root.systemPrompt.assemble({ agent: child, scope: child })

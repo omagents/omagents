@@ -1,13 +1,13 @@
-import { test } from "node:test"
+import { after, test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { Context } from "@deepseek-ai/cordis"
-import { Session, SessionId } from "@deepseek-ai/dsh-session"
 import { SUBAGENT_DESCRIPTOR_VERSION } from "@deepseek-ai/dsh-subagent"
-import SystemPrompt, { renderContextSnapshot, renderPrompt } from "@deepseek-ai/dsh-system-prompt"
+import PersistedSessionDataService from "@deepseek-ai/dsh-session-data-persisted"
+import { renderContextSnapshot, renderPrompt } from "@deepseek-ai/dsh-system-prompt"
 import { getCorePaths, JobBoard, JsonJobStore } from "@omagents/core"
 
 import { createHealthRecords } from "../dist/host/health.js"
@@ -18,6 +18,12 @@ import {
 } from "../dist/host/prompt.js"
 import { registerDshContext } from "../dist/host/register-context.js"
 import { createSubagentTracker } from "../dist/host/subagent-tracker.js"
+import { detachedSession, mountPromptStack, sessionWithEvents } from "./session-fixtures.js"
+
+const sessionDataRoot = new Context()
+await sessionDataRoot.plugin(PersistedSessionDataService)
+const sessionDataService = sessionDataRoot.sessionData
+after(() => sessionDataRoot.fiber.dispose())
 
 function createBoard() {
   let nextId = 0
@@ -199,7 +205,7 @@ test("committed runtime snapshot confirms only complete parent-owned outcomes", 
   board.markTerminal(otherParent.id, { state: "completed", resultSummary: "Other result" })
 
   const root = new Context()
-  await root.plugin(SystemPrompt, { includeHarnessIdentity: false })
+  await mountPromptStack(root)
   t.after(() => root.fiber.dispose())
   const health = healthyRecords()
   registerDshContext(root, board, health)
@@ -209,7 +215,7 @@ test("committed runtime snapshot confirms only complete parent-owned outcomes", 
   assert.equal(health.context.status, "ready")
 
   const text = buildDshStatePreservationContext(board, "parent-1")
-  root.emit("session/event", Session.create(SessionId("parent-1")), committedSnapshotEvent(text))
+  root.emit("session/event", detachedSession(sessionDataService, "parent-1"), committedSnapshotEvent(text))
   assert.equal(recovered.notificationState, "injected")
   assert.equal(otherParent.notificationState, "pending")
   assert.equal(health.context.status, "ready")
@@ -228,7 +234,7 @@ test("commit observer ignores incomplete, foreign, and non-runtime snapshots", a
   board.markTerminal(job.id, { state: "completed", resultSummary: "Recovered result" })
 
   const root = new Context()
-  await root.plugin(SystemPrompt, { includeHarnessIdentity: false })
+  await mountPromptStack(root)
   t.after(() => root.fiber.dispose())
   registerDshContext(root, board, healthyRecords())
 
@@ -237,17 +243,17 @@ test("commit observer ignores incomplete, foreign, and non-runtime snapshots", a
   // Objective removal leaves it pending.
   root.emit(
     "session/event",
-    Session.create(SessionId("parent-1")),
+    detachedSession(sessionDataService, "parent-1"),
     committedSnapshotEvent(text.replace(/Objective: Recovered objective/, ""))
   )
   assert.equal(job.notificationState, "pending")
 
   // A committed snapshot for another parent session does not advance it.
-  root.emit("session/event", Session.create(SessionId("parent-2")), committedSnapshotEvent(text))
+  root.emit("session/event", detachedSession(sessionDataService, "parent-2"), committedSnapshotEvent(text))
   assert.equal(job.notificationState, "pending")
 
   // A runtime snapshot without the OmAgents section does not advance it.
-  root.emit("session/event", Session.create(SessionId("parent-1")), {
+  root.emit("session/event", detachedSession(sessionDataService, "parent-1"), {
     type: "user/message" as const,
     seq: 1 as never,
     time: 1_000,
@@ -265,7 +271,7 @@ test("commit observer ignores incomplete, foreign, and non-runtime snapshots", a
   assert.equal(job.notificationState, "pending")
 
   // An ordinary user message does not advance it.
-  root.emit("session/event", Session.create(SessionId("parent-1")), {
+  root.emit("session/event", detachedSession(sessionDataService, "parent-1"), {
     type: "user/message" as const,
     seq: 2 as never,
     time: 2_000,
@@ -279,7 +285,7 @@ test("commit observer ignores incomplete, foreign, and non-runtime snapshots", a
   assert.equal(job.notificationState, "pending")
 
   // The complete committed snapshot does advance it, proving the observer is live.
-  root.emit("session/event", Session.create(SessionId("parent-1")), committedSnapshotEvent(text))
+  root.emit("session/event", detachedSession(sessionDataService, "parent-1"), committedSnapshotEvent(text))
   assert.equal(job.notificationState, "injected")
 })
 
@@ -292,13 +298,13 @@ test("commit observer is removed with context disposal", async (t) => {
   board.markTerminal(job.id, { state: "completed", resultSummary: "Recovered result" })
 
   const root = new Context()
-  await root.plugin(SystemPrompt, { includeHarnessIdentity: false })
+  await mountPromptStack(root)
   t.after(() => root.fiber.dispose())
   const dispose = registerDshContext(root, board, healthyRecords())
 
   const text = buildDshStatePreservationContext(board, "parent-1")
   dispose()
-  root.emit("session/event", Session.create(SessionId("parent-1")), committedSnapshotEvent(text))
+  root.emit("session/event", detachedSession(sessionDataService, "parent-1"), committedSnapshotEvent(text))
   assert.equal(job.notificationState, "pending")
 })
 
@@ -314,14 +320,14 @@ test("commit observer failures degrade only context health and clear on success"
     },
   }
   const root = new Context()
-  await root.plugin(SystemPrompt, { includeHarnessIdentity: false })
+  await mountPromptStack(root)
   t.after(() => root.fiber.dispose())
   const health = healthyRecords()
   registerDshContext(root, board, health)
 
   root.emit(
     "session/event",
-    Session.create(SessionId("parent-1")),
+    detachedSession(sessionDataService, "parent-1"),
     committedSnapshotEvent("SENTINEL: omagents-job-board-v1")
   )
   assert.equal(health.context.status, "degraded")
@@ -331,7 +337,7 @@ test("commit observer failures degrade only context health and clear on success"
   fail = false
   root.emit(
     "session/event",
-    Session.create(SessionId("parent-1")),
+    detachedSession(sessionDataService, "parent-1"),
     committedSnapshotEvent("SENTINEL: omagents-job-board-v1")
   )
   assert.equal(health.context.status, "ready")
@@ -356,7 +362,7 @@ test("DSH prompt has native instructions and one dynamic running/pending Board s
   )
   board.markTerminal(finished.id, { state: "completed", resultSummary: "Useful result" })
   const root = new Context()
-  await root.plugin(SystemPrompt, { includeHarnessIdentity: false })
+  await mountPromptStack(root)
   t.after(() => root.fiber.dispose())
   const health = healthyRecords()
   const dispose = registerDshContext(root, board, health)
@@ -419,7 +425,7 @@ test("required state-preservation context is restored after compactable history 
   const board = createBoard()
   board.registerLaunch(launch({ description: "Survives compaction" }))
   const root = new Context()
-  await root.plugin(SystemPrompt, { includeHarnessIdentity: false })
+  await mountPromptStack(root)
   t.after(() => root.fiber.dispose())
   registerDshContext(root, board, healthyRecords())
   const agent = { id: "parent-1", session: { id: "parent-1" } }
@@ -457,7 +463,7 @@ test("context projection failures degrade only context health and never reject m
     },
   }
   const root = new Context()
-  await root.plugin(SystemPrompt, { includeHarnessIdentity: false })
+  await mountPromptStack(root)
   t.after(() => root.fiber.dispose())
   const health = healthyRecords()
   registerDshContext(root, board, health)
@@ -520,17 +526,17 @@ test("context registrar activates late prompt service and never leaks registrati
 })
 
 function completedSession(id) {
-  const session = Session.create(SessionId(id))
-  session.append("subagent/descriptor", {
-    version: SUBAGENT_DESCRIPTOR_VERSION,
-    mode: "continuable",
-    provider: "spawn",
-    label: `Recovered ${id}`,
+  return sessionWithEvents(sessionDataService, id, (session) => {
+    session.append("subagent/descriptor", {
+      version: SUBAGENT_DESCRIPTOR_VERSION,
+      mode: "continuable",
+      provider: "spawn",
+      label: `Recovered ${id}`,
+    })
+    session.append("turn/start", { turn: 1 })
+    session.append("step/start", { turn: 1, step: 1 })
+    session.append("turn/end", { turn: 1, reason: { kind: "completed" } })
   })
-  session.append("turn/start", { turn: 1 })
-  session.append("step/start", { turn: 1, step: 1 })
-  session.append("turn/end", { turn: 1, reason: { kind: "completed" } })
-  return session
 }
 
 test("a recovered outcome is injected once and acknowledged at the real parent turn boundary", async (t) => {
@@ -565,7 +571,7 @@ test("a recovered outcome is injected once and acknowledged at the real parent t
       return { session: session.header, events: session.snapshotEvents() }
     },
   })
-  await root.plugin(SystemPrompt, { includeHarnessIdentity: false })
+  await mountPromptStack(root)
   const tracker = createSubagentTracker(root, board)
   const disposeContext = registerDshContext(root, board, healthyRecords())
   t.after(async () => {
@@ -597,7 +603,7 @@ test("a recovered outcome is injected once and acknowledged at the real parent t
   // The committed runtime snapshot, not assembly, is the delivery boundary.
   root.emit(
     "session/event",
-    Session.create(SessionId("parent-1")),
+    detachedSession(sessionDataService, "parent-1"),
     committedSnapshotEvent(buildDshStatePreservationContext(board, "parent-1"))
   )
   assert.equal(restored.notificationState, "injected")
@@ -626,7 +632,7 @@ test("a recovered outcome is injected once and acknowledged at the real parent t
   // Parent-2's outcome confirms only against parent-2's own committed snapshot.
   root.emit(
     "session/event",
-    Session.create(SessionId("parent-2")),
+    detachedSession(sessionDataService, "parent-2"),
     committedSnapshotEvent(buildDshStatePreservationContext(board, "parent-2"))
   )
   assert.equal(isolated.notificationState, "injected")

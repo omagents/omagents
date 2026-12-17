@@ -5,7 +5,7 @@ description: "Guide DSH agents to the right code intelligence tool: an actually 
 
 # DSH Code Intelligence Guide
 
-Choose tools from the current DSH session's actual tool catalog. DSH 0.2.2 does not use another host's LSP configuration or feature flags. If a native `lsp` tool is exposed by the active composition, use its advertised schema; otherwise use codegraph, search, and project-native checks.
+Choose tools from the current DSH session's actual tool catalog. DSH 0.3 does not use another host's LSP configuration or feature flags. If a native `lsp` tool is exposed by the active composition, use its advertised schema; otherwise use codegraph, search, and project-native checks.
 
 ## Decision Tree
 

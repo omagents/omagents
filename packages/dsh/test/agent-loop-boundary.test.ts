@@ -14,11 +14,13 @@ import {
   type GenerateOptions,
   type StreamChunk,
 } from "@deepseek-ai/dsh-llm"
-import { SessionId, SessionStore } from "@deepseek-ai/dsh-session"
+import { SessionId } from "@deepseek-ai/dsh-session"
+import PersistedSessionDataService from "@deepseek-ai/dsh-session-data-persisted"
 import SessionProjectionRegistry from "@deepseek-ai/dsh-session-projection"
+import SessionStore from "@deepseek-ai/dsh-session-store"
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt"
-import { projectToolSchema, ToolsService } from "@deepseek-ai/dsh-tools"
-import { executeToolBatch, ToolExecutionPipeline } from "@deepseek-ai/dsh-tools/pipeline"
+import { ToolsService } from "@deepseek-ai/dsh-tools"
+import { NativeToolRegistry } from "@deepseek-ai/dsh-tools/pipeline"
 import { JobBoard, JsonJobStore } from "@omagents/core"
 
 import { createHealthRecords } from "../dist/host/health.js"
@@ -136,26 +138,19 @@ test("a recovered outcome survives the real AgentLoop two-pass assembly and ackn
 
   // The real core stack on one Context: no mocked preStep, no direct apply().
   const root = new Context()
+  await root.plugin(PersistedSessionDataService)
   await root.plugin(SessionProjectionRegistry)
   await root.plugin(AgentRegistry)
   await root.plugin(SessionStore)
   await root.plugin(LlmRuntime)
   await root.plugin(SystemPrompt, { includeHarnessIdentity: false })
   await root.plugin(ToolsService)
-  // ToolsService requires a mounted executor. This is the real native
-  // execution path (the same pipeline @deepseek-ai/dsh-tool-executor-native
-  // installs), built from the already-declared dsh-tools exports so the test
-  // adds no extra host package.
-  const pipeline = new ToolExecutionPipeline(root)
-  root.tools.setExecutor({
-    describe: (tools) => ({
-      schemas: tools.map((definition) => projectToolSchema(definition, false)),
-    }),
-    execute: (input) => executeToolBatch(input, pipeline, () => 10),
-  })
-  // 0.2.2-rc.5 takes a declarative agent array; the test creates its agent
-  // programmatically through the registry instead.
-  await root.plugin(AgentLoop, { agents: [] })
+  // ToolsService requires a selected root registry. The native registry is the
+  // real root the 0.3 host installs; the test adds no extra host package.
+  root.tools.setRoot(new NativeToolRegistry())
+  // The 0.3 loop no longer takes a declarative agent array; the test creates
+  // its agent programmatically through the registry instead.
+  await root.plugin(AgentLoop, {})
 
   const health = createHealthRecords(() => [])
   const disposeContext = registerDshContext(root, board, health)

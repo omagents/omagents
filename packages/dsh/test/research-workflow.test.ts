@@ -164,11 +164,15 @@ async function nativeSubagentComposition(t) {
   })
   await root.plugin(ToolSubagent, { provider: "spawn" })
   const subagent = definitions.get("subagent")
-  assert.ok(subagent, "DSH 0.2.2 must expose its native subagent tool")
+  assert.ok(subagent, "DSH 0.3 must expose its native subagent tool")
   assert.equal(subagent.parameters.properties.background, undefined)
   assert.ok(subagent.parameters.properties.description)
   assert.ok(subagent.parameters.properties.prompt)
-  assert.ok(subagent.parameters.properties.cwd)
+  assert.equal(
+    subagent.parameters.properties.cwd,
+    undefined,
+    "DSH 0.3 removed the subagent cwd parameter; children start in the caller's workspace directory"
+  )
   return {
     root,
     tools,
@@ -184,8 +188,14 @@ function parent(id = "research-parent") {
   return {
     id: SessionId(id),
     options: {},
+    model: {
+      current() {
+        return {}
+      },
+    },
     session: {
       id: SessionId(id),
+      header: { id: SessionId(id), delegationDepth: 0 },
       requestHeader() {
         return undefined
       },
@@ -196,9 +206,17 @@ function parent(id = "research-parent") {
 async function startNativeLane(composition, owner, dispatch) {
   assert.equal(dispatch.action, "dispatch_subagent")
   const args = { description: dispatch.description, prompt: dispatch.prompt }
-  if (dispatch.cwd !== undefined) args.cwd = dispatch.cwd
   assert.equal(Object.hasOwn(args, "background"), false)
-  assert.equal(Object.hasOwn(args, "name"), false, "DSH has no native name argument")
+  assert.equal(
+    Object.hasOwn(args, "cwd"),
+    false,
+    "DSH 0.3 subagent has no cwd parameter; absolute paths live in the prompt"
+  )
+  assert.equal(
+    Object.hasOwn(args, "name"),
+    false,
+    "the dispatch name is a loop correlation hint, not a forwarded tool argument"
+  )
   const exec = {
     callId: `call-${dispatch.name}`,
     rootCallId: `call-${dispatch.name}`,

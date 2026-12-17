@@ -31,6 +31,7 @@ test("package identity, built ESM entry, and exact Core dependency are aligned",
   assert.equal(manifest.exports["./client"].types, "./dist/client/index.d.ts")
   assert.equal(manifest.exports["./typert"].default, "./dist/host/typert.js")
   assert.equal(manifest.dsh.client.platform, "web")
+  assert.equal(manifest.engines.node, "^24.22.3 || >=26.13.1")
 })
 
 test("DSH plugin index metadata links to the package guide and monorepo directory", async () => {
@@ -77,9 +78,9 @@ test("bundle patch inserts a bare package-root row and DSH engine range is relea
 
   const dshManifestPath = fileURLToPath(import.meta.resolve("@deepseek-ai/dsh/package.json"))
   const dshManifest = JSON.parse(await readFile(dshManifestPath, "utf8"))
-  assert.equal(dshManifest.version, "0.2.2-rc.5")
+  assert.equal(dshManifest.version, "0.3.0-rc.3")
   assert.equal(evaluatePluginCompatibility(manifest, {}, dshManifest.version), undefined)
-  for (const untested of ["0.2.1-rc.5", "0.2.3-alpha.1", "0.3.0-alpha.1"]) {
+  for (const untested of ["0.2.2-rc.5", "0.3.0-alpha.1", "0.3.0-rc.2", "0.3.1-0"]) {
     const issue = evaluatePluginCompatibility(manifest, {}, untested)
     assert.ok(issue, `${untested} must not be claimed by engines.dsh`)
     assert.equal(issue.requirements["engines.dsh"], manifest.engines.dsh)

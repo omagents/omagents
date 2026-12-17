@@ -20,7 +20,7 @@ import {
 export const CLEAN_ROOM_SUMMARY = path.join(ARTIFACT_ROOT, "clean-room.json")
 export const OFFLINE_CACHE = path.join(ARTIFACT_ROOT, "offline-npm-cache")
 const CACHE_SEAL = path.join(OFFLINE_CACHE, "omagents-seed.json")
-const DSH_VERSION = "0.2.2-rc.5"
+export const DSH_VERSION = "0.3.0-rc.3"
 const MCP_NAMES = ["agentmemory", "codegraph", "context7", "grep_app"]
 
 export const CLEAN_ROOM_PREFIX = "omagents-clean-room-"
@@ -464,7 +464,7 @@ export async function prepareCleanRoom({ pack = false, echo = true } = {}) {
     "@omagents/core": tarballDependency(artifacts.core),
     "@omagents/omagents-dsh": tarballDependency(artifacts.dsh),
     "@deepseek-ai/dsh": DSH_VERSION,
-    "@deepseek-ai/cordis-plugin-loader": "1.1.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.1",
     "@deepseek-ai/dsh-typert-loader": DSH_VERSION,
   })
 

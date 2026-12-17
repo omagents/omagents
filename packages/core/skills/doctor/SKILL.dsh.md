@@ -5,7 +5,7 @@ description: "Diagnose the OmAgents DSH Host, native skills and subagents, MCP c
 
 # Doctor: OmAgents DSH Diagnostics
 
-Verify the installed `@omagents/omagents-dsh` composition using DSH 0.2.2 contracts. Run checks in order and report PASS, WARN, or FAIL with evidence and a targeted fix. Do not use another host's configuration or lifecycle assumptions.
+Verify the installed `@omagents/omagents-dsh` composition using DSH 0.3 contracts. Run checks in order and report PASS, WARN, or FAIL with evidence and a targeted fix. Do not use another host's configuration or lifecycle assumptions.
 
 ## 1. Host and Loader Registration
 
@@ -32,7 +32,7 @@ Inspect the current session's native `<available_skills>` catalog and call `skil
 
 ## 3. Native Subagents and Job Board
 
-Start a small native `subagent` with a self-contained `description` and `prompt` (plus optional `cwd`).
+Start a small native `subagent` with a self-contained `description` and `prompt`. DSH 0.3 has no `cwd` argument; the child starts in the caller's workspace directory, so name absolute paths inside the prompt.
 
 - **PASS:** the call returns an activation immediately, a durable Job Board record appears, and native settlement supplies the terminal result without polling.
 - **PASS:** `parallel_status` returns canonical read-only JSON and `/ps` reads the calling session's Board without creating a model prompt.

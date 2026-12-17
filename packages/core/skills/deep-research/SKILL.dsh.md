@@ -22,7 +22,7 @@ The native skill result supplies this skill's absolute base directory. Call it `
 - Run the durable queue as `<python> <skill-dir>/../_shared/scripts/loop_engine.py`.
 - Only `jinja2` is provisioned automatically. Other Python packages remain on demand through `agents-python-tools`.
 
-Use DSH 0.2.2's actual tool names. `OMAGENTS_SEARCH_PROVIDER` selects `auto` (the default when `OMAGENTS_SEARCH_PROVIDER` is unset or empty), `exa`, `keenable`, or `youcom`. Explicit providers use only their own direct tools. In `auto`, OmAgents registers a local stdio `websearch` Search MCP Proxy; use only its generic search/fetch tools for the web route.
+Use DSH 0.3's actual tool names. `OMAGENTS_SEARCH_PROVIDER` selects `auto` (the default when `OMAGENTS_SEARCH_PROVIDER` is unset or empty), `exa`, `keenable`, or `youcom`. Explicit providers use only their own direct tools. In `auto`, OmAgents registers a local stdio `websearch` Search MCP Proxy; use only its generic search/fetch tools for the web route.
 
 | Evidence source | Native tools |
 |-----------------|--------------|
@@ -34,7 +34,7 @@ Use DSH 0.2.2's actual tool names. `OMAGENTS_SEARCH_PROVIDER` selects `auto` (th
 | Codegraph MCP | `mcp__codegraph__codegraph_explore` |
 | Local code | `grep`, `glob`, `read` |
 | Shell and file output | `bash`, `write` |
-| Delegation | `subagent` with `description`, `prompt`, and optional `cwd` |
+| Delegation | `subagent` with `description` and `prompt`; a child starts in the caller's workspace directory, so include absolute paths |
 | Status and cancellation | `parallel_status`, `cancel_task` |
 
 ### Auto Proxy routing and evidence
@@ -144,7 +144,7 @@ A single research pause emits an object with this contract:
 
 A batch pause has `action: "dispatch_subagents_batch"` and a `dispatches` array containing those same singular objects, alongside the legacy task/path metadata. For **every** singular object:
 
-1. Call native `subagent` with `description` and `prompt`; pass `cwd` when present.
+1. Call native `subagent` with `description` and `prompt`. Do not pass the dispatch object's `cwd`: DSH 0.3 has no `cwd` parameter and the child starts in your workspace directory; the bundled prompt already carries absolute paths.
 2. Start all independent entries in one batch concurrently. Native DSH delegation is asynchronous and needs no launch-mode argument.
 3. Treat `name` as the research/loop correlation hint, not as a native tool argument.
 4. Continue useful work while children run. Do not poll; native completion and the OmAgents Job Board deliver outcomes.
