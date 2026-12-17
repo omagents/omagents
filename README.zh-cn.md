@@ -104,7 +104,7 @@ OmAgents 的 OpenCode 插件遵循 OpenCode 的插件更新规则。
 OmAgents 不会把庞大的目录常驻在提示词中。只有紧凑的路由契约和当前 Job Board 状态始终存在。
 
 - **Skills：**所有宿主都获得相同的 34 个 skills。DSH 注册原生 skill provider，Pi 通过 `resources_discover` 注册原生惰性目录；两者都先提供每个 skill 的名称、描述和绝对路径，仅在模型选择时才加载渲染后的 `SKILL.md` 正文。完整的 `using-superpowers` 工作流从不常驻。
-- **MCP 工具：**内置 server 通过各宿主原生 MCP 支持注册。DSH 将大型目录（`agentmemory`、`github`）标记为 `on-demand`，在调用 `mcp__<server>__load_tools` 之前，其 schema 不会出现在任何 agent 的工具列表中；小型且研究关键的 server 保持 eager。Pi 以 `mcp__<server>__<tool>` 暴露同一目录，加载策略由 Pi 决定。
+- **MCP 工具：**内置 server 通过各宿主原生 MCP 支持注册。DSH 将大型目录（`agentmemory`、`github`）标记为 `on-demand`，在调用 `mcp__<server>__load_tools` 之前，其 schema 不会出现在任何 agent 的工具列表中；小型且研究关键的 server 保持 eager。Pi 以 `mcp__<server>__<tool>` 暴露同一目录，并声明 server 级 `exposure`（两个大型目录为 `deferred`，其余为 `direct`）。
 - **Python：**持久 base 在首次使用时配置，而不是在启动时；只有 `jinja2` 是自动安装的。DSH 会延迟到某个 skill 正文引用 base 解释器时才配置；Pi 在首次会话时启动且不阻塞。项目 overlay 仅在项目需要时创建。
 - **路由契约：**每次 provider 请求都会注入一份紧凑的 Superpowers 与 OmAgents 契约。它把模型路由到正确的工具和 skill，而不嵌入完整 skill 正文；如果已经存在另一个 Superpowers Pi 或 DSH bootstrap 标记，OmAgents 会跳过自己的副本。
 - **Pi Job Board：**`subagent` 启动真实的 `pi` 子进程并立即返回 Job Board ID。终态结果只注入一次并标记为 `injected`；Pi 没有确认边界，因此 OmAgents 绝不会声称 `acknowledged`。
@@ -173,7 +173,7 @@ DSH 软件包安装完整的 Host 和 Web Client，而不是仅有 skills 的 pl
 
 Pi 软件包注册 `subagent`、`parallel_status`、`cancel_task` 和 `/ps`。每次 `subagent` 调用都会以 `OMAGENTS_PI_ROLE=subagent` 启动一个独立的 `pi` 子进程并立即返回，因此一条 assistant 消息可以同时启动多个 lane。记录持久化在 `<config-dir>/omagents/job-board.json`，其中 config 目录为 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。
 
-完成和失败由子进程结果决定，绝不依据空闲状态推断。取消会发送 `SIGTERM`，五秒后升级为 `SIGKILL`，并在子进程退出前保持 `cancelling`。父进程重启会将未完成任务核对为 `interrupted`；OmAgents 绝不会重新附着旧进程或推断成功。Pi 没有确认边界，因此终态结果只注入一次并保持 `injected`；`parallel_status` 是权威完整读取接口。
+完成和失败由子进程结果决定，绝不依据空闲状态推断；若子进程在 `OMAGENTS_PI_TASK_TIMEOUT_MS`（默认一小时，非正值禁用）内没有产生结果，则会以 `CHILD_TIMEOUT` 失败，并经历同样的升级流程。取消会发送 `SIGTERM`，五秒后升级为 `SIGKILL`，并在子进程退出前保持 `cancelling`。每个 profile 只有一个持久写入者：打开 Job Board 时会占用 `omagents/job-board.lock`，第二个仍在运行的 Pi 进程只为自己的任务维护内存 Board，不会核对或覆盖 profile 文件；锁的持有者已消失时会被接管。父进程重启会将未完成任务核对为 `interrupted`；OmAgents 绝不会重新附着旧进程或推断成功。Pi 没有确认边界，因此终态结果只注入一次并保持 `injected`；`parallel_status` 是权威完整读取接口。
 
 ## 架构
 

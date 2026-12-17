@@ -29,6 +29,11 @@ export default function omagentsPiExtension(pi, options = {}) {
 
   let boardPromise
   let activeSessionId
+  let ownershipReported = false
+
+  function ownerLabel(board) {
+    return board?.owner?.pid ? `another Pi process (pid ${board.owner.pid})` : "another process"
+  }
 
   function ensureBoard() {
     if (isSubagent) return Promise.resolve(undefined)
@@ -39,10 +44,21 @@ export default function omagentsPiExtension(pi, options = {}) {
         runner,
         clock: options.clock,
         idGenerator: options.idGenerator,
-      }).catch((error) => {
-        boardPromise = undefined
-        throw error
+        processAlive: options.processAlive,
       })
+        .then((board) => {
+          if (board.persistence === "isolated" && !ownershipReported) {
+            ownershipReported = true
+            console.error(
+              `[omagents] The Pi Job Board at ${board.lockPath} is owned by ${ownerLabel(board)}; this session keeps its jobs in memory and never writes to that file.`
+            )
+          }
+          return board
+        })
+        .catch((error) => {
+          boardPromise = undefined
+          throw error
+        })
     }
     return boardPromise
   }
@@ -69,9 +85,6 @@ export default function omagentsPiExtension(pi, options = {}) {
       configDir,
       core: coreModule,
       version: options.version,
-      onError(error, definition) {
-        console.error(`[omagents] Pi skill ${definition.id} failed to render:`, error.message)
-      },
     })
     for (const failure of failures) {
       console.error(`[omagents] Pi skill ${failure.id} is unavailable:`, failure.error.message)
@@ -135,7 +148,12 @@ export default function omagentsPiExtension(pi, options = {}) {
           try {
             const board = await ensureBoard()
             const parentSessionId = currentSessionId(ctx)
-            if (board && parentSessionId) text = board.snapshotText(parentSessionId)
+            if (board && parentSessionId) {
+              text = board.snapshotText(parentSessionId)
+              if (board.persistence === "isolated") {
+                text += `\n\nIn-memory Job Board: ${board.lockPath} is owned by ${ownerLabel(board)}, so these jobs are not persisted.`
+              }
+            }
           } catch (error) {
             text = `Job Board unavailable: ${error.message}`
           }

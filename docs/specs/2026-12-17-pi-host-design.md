@@ -58,6 +58,9 @@ Two related gaps also exist in the current documentation:
 - No change to the Board storage path, persisted fields, notification
   semantics, Remote authorization, cancellation, or compaction-safe context of
   the existing hosts.
+- No multi-writer Board. One Pi process is the durable writer for a config
+  directory; a second process keeps an in-memory Board for its own jobs instead
+  of reconciling, overwriting, or sharing the profile file.
 - No MCP capability broker.
 
 ## Pi Surface (verified with `pi` 1.10.0)
@@ -232,7 +235,7 @@ existing Board contract; no new persistence format is introduced.
 
 ### `subagent` tool
 
-Parameters: `description`, `prompt`, `name?`, `cwd?`.
+Parameters: `description`, `prompt`, `cwd?`.
 
 1. Resolve the parent session ID through `ctx.sessionManager.getSessionId()` and
    the working directory through `cwd` or `ctx.cwd`.
@@ -251,7 +254,10 @@ Parameters: `description`, `prompt`, `name?`, `cwd?`.
 5. Parse JSONL `message_end` events for the final assistant text and usage.
 6. On exit:
    - normal exit with a final assistant response → `completed`;
-   - non-zero exit, spawn error, aborted stop reason, or timeout → `failed`;
+   - non-zero exit, spawn error, or aborted stop reason → `failed`;
+   - no outcome within the task timeout (`OMAGENTS_PI_TASK_TIMEOUT_MS`, default
+     one hour; a non-positive value disables it) → `failed` with
+     `CHILD_TIMEOUT`, after the same `SIGTERM` then `SIGKILL` escalation;
    - cancellation requested → `cancelled` after the child exits;
    - a parent shutdown or restart with no reattachable child → `interrupted`.
 
@@ -275,28 +281,50 @@ terminal event.
 
 ### Completion notices
 
-`context` injects one complete block for each new terminal outcome:
+`context` injects one complete block for active lanes and new terminal
+outcomes:
 
 ```text
-[omagents] Background subagent finished: <alias> (<state>)
-<result or error>
+[OmAgents Job Board]
+<!-- omagents-job-board -->
+#### Running
+- <alias> / <id> / pi / running
+  Objective: <description>
+#### Pending outcomes
+- <alias> / <id> / pi / <state>
+  Objective: <description>
+  Result: <summary>
+  Error: <error>
 ```
 
-The block uses the same complete identifying line and detail block as the
-stored outcome. It is injected once and then marked `injected`. Pi has no
-native acknowledgement boundary, so the adapter never marks `acknowledged` and
-never claims that the model read or the provider included the notice.
+The block reuses Core's heading and sentinel plus the stored outcome line and
+detail fields, so it matches the Board text of the other hosts instead of
+inventing a second notice shape. It is delivered once, and its pending IDs are
+marked `injected` right after the block enters the request. Pi has no native
+acknowledgement boundary, so the adapter never marks `acknowledged` and never
+claims that the model read or the provider included the notice.
 `parallel_status` remains the authoritative complete read.
 
 ### Restart behavior
 
-On `session_start`, any job left in `running` or `cancelling` becomes
-`interrupted` with an explicit `HOST_RESTARTED` diagnostic. The adapter does not
-scan PIDs, reattach pipes, or infer success from a missing process. This matches
-the conservative recovery contract of the other hosts.
+The profile Board has one durable writer. Opening the Board claims
+`<config-dir>/omagents/job-board.lock` (pid, hostname, acquisition time, mode
+`0600`). If the lock names another process that is still alive on this host,
+the session keeps an in-memory Board for its own children: it never reconciles,
+never writes the profile file, and reports the isolation once. A lock whose
+owner is gone — or whose file is unreadable — is taken over, so a crashed
+process never blocks the next session.
+
+Only the writer reconciles. On `session_start`, any job left in `running` or
+`cancelling` in the profile file becomes `interrupted` with an explicit
+`HOST_RESTARTED` diagnostic. Liveness is checked solely to decide whether a
+lock owner still exists; the adapter does not reattach pipes or infer success
+from a missing process. This matches the conservative recovery contract of the
+other hosts.
 
 On `session_shutdown`, live children are terminated and their jobs settle as
-`cancelled` or `interrupted`; no child is left orphaned.
+`cancelled` or `interrupted`; the writer releases its lock. No child is left
+orphaned.
 
 ## Installer
 

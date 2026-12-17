@@ -8,9 +8,6 @@ export const SUBAGENT_PARAMETERS = Type.Object({
     description:
       "Complete, self-contained instructions. The child starts with fresh context, so include every path, requirement, and expected output.",
   }),
-  name: Type.Optional(
-    Type.String({ description: "Optional correlation label; never passed as a tool argument." })
-  ),
   cwd: Type.Optional(
     Type.String({
       description: "Optional working directory. Defaults to the caller's working directory.",
@@ -32,6 +29,13 @@ function sessionIdFrom(ctx, fallback) {
   } catch {
     return fallback
   }
+}
+
+function cancellationText(job) {
+  if (job.executionState === "cancelling") {
+    return `Job ${job.alias} (${job.id}) is \`cancelling\`. It becomes \`cancelled\` only after the child process exits.`
+  }
+  return `Job ${job.alias} (${job.id}) is \`${job.executionState}\`. It already finished; no cancellation signal was sent.`
 }
 
 /**
@@ -96,10 +100,11 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId }) {
       const job = board.cancel(params.jobId)
       if (!job) return textResult(`Unknown job: ${params.jobId}`, { jobId: params.jobId }, true)
 
-      return textResult(
-        `Job ${job.alias} (${job.id}) is ${job.executionState}. It becomes \`cancelled\` only after the child process exits.`,
-        { jobId: job.id, alias: job.alias, executionState: job.executionState }
-      )
+      return textResult(cancellationText(job), {
+        jobId: job.id,
+        alias: job.alias,
+        executionState: job.executionState,
+      })
     },
   })
 

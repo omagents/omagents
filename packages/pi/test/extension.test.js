@@ -255,6 +255,34 @@ test("an unknown job is an error, not a fabricated cancellation", async (t) => {
   assert.match(result.content[0].text, /Unknown job/)
 })
 
+test("cancel_task on a finished job reports that no signal was sent", async (t) => {
+  const pi = createFakePi()
+  const options = makeOptions(t)
+  extension(pi, options)
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  const result = await pi.tools.cancel_task.execute(
+    "t2",
+    { jobId: launched.details.jobId },
+    undefined,
+    undefined,
+    ctx
+  )
+
+  assert.equal(result.details.executionState, "completed")
+  assert.match(result.content[0].text, /no cancellation signal was sent/i)
+  assert.equal(options.runner.last.cancelled, 0)
+})
+
 test("/ps prints the calling session's board without a model prompt", async (t) => {
   const pi = createFakePi()
   const options = makeOptions(t)

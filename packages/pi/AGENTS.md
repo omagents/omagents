@@ -25,7 +25,8 @@ and `packages/core/AGENTS.md` first.
   The cache is derived state: safe to delete, rebuilt on demand, never committed.
 - `pi.registerMcpServer(name, config)` registers Core's catalog. A `mcp.json` entry with
   the same name keeps precedence. Large catalogs (`agentmemory`, `github`) are
-  `deferred`; research-critical servers are `direct`.
+  `deferred`; research-critical servers are `direct`, so a cold `npx` cache is paid
+  during the first prompt.
 - PATH injection happens once per process and is deduplicated. Python base
   provisioning starts on `session_start`, is never awaited, and never blocks the
   session; only `jinja2` is automatic.
@@ -41,8 +42,14 @@ and `packages/core/AGENTS.md` first.
   Python still activate, but no Board tools and no nested Board.
 - Exit classification is strict: zero exit without a final assistant response is
   `failed`. Cancellation alone is not `cancelled`; only the child exit confirms it.
+  A child that produces no outcome within `OMAGENTS_PI_TASK_TIMEOUT_MS` (default one
+  hour; non-positive disables) is `failed` with `CHILD_TIMEOUT`.
+- One durable writer per config directory: opening the Board claims
+  `omagents/job-board.lock`. A second live Pi process keeps an in-memory Board for
+  its own children and never reconciles or writes the profile file. Never scan PIDs
+  to infer success, reattach pipes, or adopt another process's job.
 - Restart reconciliation marks unfinished jobs `interrupted` with a `HOST_RESTARTED`
-  diagnostic. Never scan PIDs, reattach pipes, or infer success.
+  diagnostic, and only the lock owner performs it.
 - Pi has no acknowledgement boundary. New outcomes become `injected` only; the adapter
   never claims `acknowledged`, provider inclusion, or human reading.
 - `parallel_status` is the authoritative complete read. `/ps` is a human view and does

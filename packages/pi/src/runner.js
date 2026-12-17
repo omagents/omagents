@@ -3,6 +3,20 @@ import fs from "node:fs"
 
 const BUN_VIRTUAL_PATH = /(^|[\\/])\$bunfs([\\/]|$)/
 
+/** A child that produces no outcome for an hour is treated as failed. */
+export const DEFAULT_TASK_TIMEOUT_MS = 60 * 60 * 1000
+
+/**
+ * Resolve the per-child task timeout. Missing, unparsable, or non-positive
+ * values disable the timer, so an operator can opt out of the ceiling.
+ */
+export function resolveTaskTimeout(value) {
+  if (value === undefined || value === null || value === "") return DEFAULT_TASK_TIMEOUT_MS
+  const timeout = Number(value)
+  if (!Number.isFinite(timeout)) return DEFAULT_TASK_TIMEOUT_MS
+  return timeout > 0 ? timeout : 0
+}
+
 /**
  * Pi's bundled subagent example re-invokes the running script when possible and
  * falls back to the `pi` binary for a Bun single-file build, where the script
@@ -61,8 +75,10 @@ export function createChildRunner({
   execPath = process.execPath,
   scriptPath = process.argv[1],
   killTimeoutMs = 5000,
+  taskTimeoutMs,
 } = {}) {
   const invocation = resolvePiInvocation({ execPath, scriptPath })
+  const taskTimeout = resolveTaskTimeout(taskTimeoutMs ?? env.OMAGENTS_PI_TASK_TIMEOUT_MS)
 
   return {
     start({ description, prompt, cwd, model, thinking, onEvent, onExit } = {}) {
@@ -83,14 +99,40 @@ export function createChildRunner({
       let usage
       let stopError
       let cancelRequested = false
-      let killTimer
+      let forceKillTimer
+      let timeoutTimer
       let settled = false
+
+      function terminate() {
+        if (forceKillTimer) return
+        child.kill("SIGTERM")
+        // Escalate even after a timeout settlement: the child may ignore SIGTERM,
+        // so the deadline must still guarantee a signal.
+        forceKillTimer = setTimeout(() => child.kill("SIGKILL"), killTimeoutMs)
+        forceKillTimer.unref?.()
+      }
 
       function settle(event) {
         if (settled) return
         settled = true
-        if (killTimer) clearTimeout(killTimer)
+        if (timeoutTimer) clearTimeout(timeoutTimer)
         onExit?.(event)
+      }
+
+      if (taskTimeout > 0) {
+        timeoutTimer = setTimeout(() => {
+          if (settled) return
+          terminate()
+          settle({
+            state: "failed",
+            error: {
+              code: "CHILD_TIMEOUT",
+              message: `Child produced no outcome within ${taskTimeout} ms`,
+            },
+            ...(usage ? { usage } : {}),
+          })
+        }, taskTimeout)
+        timeoutTimer.unref?.()
       }
 
       function onRecord(record) {
@@ -175,11 +217,7 @@ export function createChildRunner({
         cancel() {
           if (settled || cancelRequested) return
           cancelRequested = true
-          child.kill("SIGTERM")
-          killTimer = setTimeout(() => {
-            if (!settled) child.kill("SIGKILL")
-          }, killTimeoutMs)
-          killTimer.unref?.()
+          terminate()
         },
       }
     },

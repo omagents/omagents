@@ -1,16 +1,23 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { buildChildArgs, createChildRunner, resolvePiInvocation } from "../src/runner.js"
+import {
+  buildChildArgs,
+  createChildRunner,
+  DEFAULT_TASK_TIMEOUT_MS,
+  resolvePiInvocation,
+  resolveTaskTimeout,
+} from "../src/runner.js"
 
 const FIXTURE = new URL("./fixtures/fake-pi-child.mjs", import.meta.url).pathname
 
-function startFixture(mode, { killTimeoutMs } = {}) {
+function startFixture(mode, { killTimeoutMs, taskTimeoutMs } = {}) {
   const runner = createChildRunner({
     env: { ...process.env, OMAGENTS_PI_FIXTURE_MODE: mode },
     execPath: process.execPath,
     scriptPath: FIXTURE,
     killTimeoutMs,
+    taskTimeoutMs,
   })
   const exits = []
   const events = []
@@ -94,6 +101,24 @@ test("cancel is a no-op after the child already exited", async () => {
     handle.cancel()
   })
   assert.equal(exits.length, 1)
+})
+
+test("a child that never settles is failed by the task timeout", async () => {
+  const { exits } = startFixture("hang", { taskTimeoutMs: 80, killTimeoutMs: 80 })
+  await waitFor(() => exits.length === 1)
+
+  assert.equal(exits[0].state, "failed")
+  assert.equal(exits[0].error.code, "CHILD_TIMEOUT")
+})
+
+test("the task timeout defaults to one hour and non-positive values disable it", () => {
+  assert.equal(DEFAULT_TASK_TIMEOUT_MS, 60 * 60 * 1000)
+  assert.equal(resolveTaskTimeout(undefined), DEFAULT_TASK_TIMEOUT_MS)
+  assert.equal(resolveTaskTimeout(""), DEFAULT_TASK_TIMEOUT_MS)
+  assert.equal(resolveTaskTimeout("not-a-number"), DEFAULT_TASK_TIMEOUT_MS)
+  assert.equal(resolveTaskTimeout("2500"), 2500)
+  assert.equal(resolveTaskTimeout("0"), 0)
+  assert.equal(resolveTaskTimeout("-1"), 0)
 })
 
 test("buildChildArgs passes JSON mode, model, thinking, and the prompt last", () => {

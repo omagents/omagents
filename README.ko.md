@@ -104,7 +104,7 @@ OmAgents의 OpenCode 플러그인은 OpenCode의 플러그인 업데이트 규�
 OmAgents는 대규모 카탈로그를 상주 프롬프트에 포함하지 않습니다. 항상 존재하는 것은 간결한 라우팅 계약과 현재 Job Board 상태뿐입니다.
 
 - **Skills:** 모든 호스트가 동일한 34개 skills를 받습니다. DSH는 네이티브 skill provider를, Pi는 `resources_discover`를 통해 네이티브 지연 카탈로그를 등록합니다. 둘 다 먼저 각 skill의 이름, 설명, 절대 경로를 제공하고 모델이 선택할 때만 렌더링된 `SKILL.md` 본문을 로드합니다. 전체 `using-superpowers` 워크플로는 상주하지 않습니다.
-- **MCP 도구:** 내장 server는 각 호스트의 네이티브 MCP 지원을 통해 등록됩니다. DSH는 대규모 카탈로그(`agentmemory`, `github`)를 `on-demand`로 표시하므로 `mcp__<server>__load_tools`가 호출되기 전까지 해당 schema는 어떤 agent의 도구 목록에도 포함되지 않습니다. 작고 연구에 중요한 server는 eager로 유지됩니다. Pi는 동일한 카탈로그를 `mcp__<server>__<tool>`로 노출하며 로딩 정책은 Pi에 맡깁니다.
+- **MCP 도구:** 내장 server는 각 호스트의 네이티브 MCP 지원을 통해 등록됩니다. DSH는 대규모 카탈로그(`agentmemory`, `github`)를 `on-demand`로 표시하므로 `mcp__<server>__load_tools`가 호출되기 전까지 해당 schema는 어떤 agent의 도구 목록에도 포함되지 않습니다. 작고 연구에 중요한 server는 eager로 유지됩니다. Pi는 동일한 카탈로그를 `mcp__<server>__<tool>`로 노출하고 server 수준 `exposure`(두 대형 카탈로그는 `deferred`, 나머지는 `direct`)를 선언합니다.
 - **Python:** 영구 base는 시작 시가 아니라 최초 사용 시 프로비저닝되며 자동으로 설치되는 것은 `jinja2`뿐입니다. DSH는 skill 본문이 base 인터프리터를 참조할 때까지 프로비저닝을 지연하고, Pi는 첫 세션에서 차단하지 않고 시작합니다. 프로젝트 overlay는 프로젝트가 요청할 때만 생성됩니다.
 - **라우팅 계약:** 각 provider 요청마다 간결한 Superpowers 및 OmAgents 계약이 주입됩니다. 전체 skill 본문을 포함하지 않고 모델을 올바른 도구와 skill로 안내합니다. 다른 Superpowers Pi 또는 DSH bootstrap 마커가 이미 있으면 OmAgents는 자체 사본을 건너뜁니다.
 - **Pi Job Board:** `subagent`는 실제 `pi` 자식 프로세스를 시작하고 즉시 Job Board ID를 반환합니다. 종료 결과는 한 번만 `injected`로 주입됩니다. Pi에는 acknowledgement 경계가 없으므로 OmAgents는 `acknowledged`를 주장하지 않습니다.
@@ -173,7 +173,7 @@ DSH 패키지는 skills만 제공하는 plugin이 아니라 완전한 Host와 We
 
 Pi 패키지는 `subagent`, `parallel_status`, `cancel_task`, `/ps`를 등록합니다. 각 `subagent` 호출은 `OMAGENTS_PI_ROLE=subagent`로 독립적인 `pi` 자식 프로세스를 시작하고 즉시 반환하므로 하나의 assistant 메시지에서 여러 lane을 시작할 수 있습니다. 레코드는 `<config-dir>/omagents/job-board.json`에 영구 저장되며, config 디렉터리는 `PI_CODING_AGENT_DIR` 또는 `~/.pi/agent`입니다.
 
-완료와 실패는 자식 프로세스 결과로 결정되며 비활성 상태로 추론하지 않습니다. 취소는 `SIGTERM`을 보내고 5초 후 `SIGKILL`로 escalate하며 자식이 종료될 때까지 `cancelling` 상태를 유지합니다. 부모 재시작은 미완료 job을 `interrupted`로 조정합니다. OmAgents는 이전 프로세스에 다시 연결하거나 성공을 추론하지 않습니다. Pi에는 acknowledgement 경계가 없으므로 종료 결과는 한 번만 주입되고 `injected`로 유지됩니다. `parallel_status`가 권위 있는 전체 읽기입니다.
+완료와 실패는 자식 프로세스 결과로 결정되며 비활성 상태로 추론하지 않습니다. 자식이 `OMAGENTS_PI_TASK_TIMEOUT_MS`(기본 1시간, 0 이하는 비활성) 안에 결과를 내지 않으면 `CHILD_TIMEOUT`으로 실패하며 동일한 escalation을 거칩니다. 취소는 `SIGTERM`을 보내고 5초 후 `SIGKILL`로 escalate하며 자식이 종료될 때까지 `cancelling` 상태를 유지합니다. profile마다 영구 기록자는 하나뿐입니다. Job Board를 열면 `omagents/job-board.lock`을 획득하며, 두 번째로 실행 중인 Pi 프로세스는 자신의 job만 메모리 Board로 다루고 profile 파일을 조정하거나 덮어쓰지 않습니다. lock 소유자가 사라진 경우에는 인계됩니다. 부모 재시작은 미완료 job을 `interrupted`로 조정합니다. OmAgents는 이전 프로세스에 다시 연결하거나 성공을 추론하지 않습니다. Pi에는 acknowledgement 경계가 없으므로 종료 결과는 한 번만 주입되고 `injected`로 유지됩니다. `parallel_status`가 권위 있는 전체 읽기입니다.
 
 ## 아키텍처
 

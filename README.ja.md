@@ -104,7 +104,7 @@ OmAgentsのOpenCodeプラグインはOpenCodeのプラグイン更新ルール�
 OmAgentsは大規模なカタログを常駐プロンプトに含めません。常に存在するのはコンパクトなルーティング契約と現在のJob Board状態だけです。
 
 - **Skills：**すべてのホストが同じ34個のskillsを受け取ります。DSHはネイティブskill providerを、Piは`resources_discover`を通じてネイティブの遅延カタログを登録します。どちらもまず各skillの名前、説明、絶対パスを提示し、モデルが選択したときだけレンダリング済みの`SKILL.md`本文を読み込みます。`using-superpowers`のワークフロー全体は常駐しません。
-- **MCPツール：**組み込みserverは各ホストのネイティブMCPサポートを通じて登録されます。DSHは大規模なカタログ（`agentmemory`、`github`）を`on-demand`として扱うため、`mcp__<server>__load_tools`が呼ばれるまでそのschemaはどのagentのツールリストにも含まれません。小規模でresearchに重要なserverはeagerのままです。Piは同じカタログを`mcp__<server>__<tool>`として公開し、読み込みポリシーはPiに委ねます。
+- **MCPツール：**組み込みserverは各ホストのネイティブMCPサポートを通じて登録されます。DSHは大規模なカタログ（`agentmemory`、`github`）を`on-demand`として扱うため、`mcp__<server>__load_tools`が呼ばれるまでそのschemaはどのagentのツールリストにも含まれません。小規模でresearchに重要なserverはeagerのままです。Piは同じカタログを`mcp__<server>__<tool>`として公開し、server単位の`exposure`（大規模な2つのカタログは`deferred`、それ以外は`direct`）を宣言します。
 - **Python：**永続baseは起動時ではなく初回利用時にprovisionされ、自動で入るのは`jinja2`だけです。DSHはskill本文がbase interpreterを参照するまでprovisionを遅延し、Piは最初のsessionでブロックせずに開始します。project overlayはprojectが必要としたときだけ作成されます。
 - **ルーティング契約：**providerリクエストごとにコンパクトなSuperpowersとOmAgentsの契約を注入します。完全なskill本文を埋め込まずに、モデルを適切なツールとskillへ導きます。別のSuperpowers PiまたはDSHのbootstrapマーカーが既にある場合、OmAgentsは自身のコピーをスキップします。
 - **Pi Job Board：**`subagent`は実際の`pi`子プロセスを起動し、Job Board IDを即座に返します。終端結果は一度だけ`injected`として注入されます。Piにはacknowledgement境界がないため、OmAgentsが`acknowledged`を主張することはありません。
@@ -173,7 +173,7 @@ DSHパッケージは、skillsだけのpluginではなく、完全なHostとWeb 
 
 Piパッケージは`subagent`、`parallel_status`、`cancel_task`、`/ps`を登録します。各`subagent`呼び出しは`OMAGENTS_PI_ROLE=subagent`で独立した`pi`子プロセスを起動して即座に返るため、1つのassistantメッセージから複数のlaneを開始できます。レコードは`<config-dir>/omagents/job-board.json`に永続化されます。configディレクトリは`PI_CODING_AGENT_DIR`または`~/.pi/agent`です。
 
-完了と失敗は子プロセスの結果で決まり、無活動から推測されることはありません。キャンセルは`SIGTERM`を送り、5秒後に`SIGKILL`へ昇格し、子プロセスが終了するまで`cancelling`のままです。親の再起動は未完了jobを`interrupted`に照合します。OmAgentsは古いプロセスへ再接続したり、成功を推測したりしません。Piにはacknowledgement境界がないため、終端結果は一度だけ注入され`injected`のままです。`parallel_status`が権威ある完全な読み取り手段です。
+完了と失敗は子プロセスの結果で決まり、無活動から推測されることはありません。子プロセスが`OMAGENTS_PI_TASK_TIMEOUT_MS`（既定は1時間、0以下で無効）以内に結果を出さない場合は`CHILD_TIMEOUT`で失敗し、同じ昇格手順を通ります。キャンセルは`SIGTERM`を送り、5秒後に`SIGKILL`へ昇格し、子プロセスが終了するまで`cancelling`のままです。profileごとに永続ライターは1つだけです。Job Boardを開くと`omagents/job-board.lock`を取得し、2つ目の稼働中Piプロセスは自分のjobだけをメモリ上のBoardで扱い、profileファイルを照合も上書きもしません。ロックの所有者が消えている場合は引き継がれます。親の再起動は未完了jobを`interrupted`に照合します。OmAgentsは古いプロセスへ再接続したり、成功を推測したりしません。Piにはacknowledgement境界がないため、終端結果は一度だけ注入され`injected`のままです。`parallel_status`が権威ある完全な読み取り手段です。
 
 ## アーキテクチャ
 

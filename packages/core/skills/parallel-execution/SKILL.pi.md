@@ -10,7 +10,7 @@ The orchestrator decomposes work into independent subtasks when parallel executi
 ## How It Works
 
 1. **Decompose** the request into independent subtasks.
-2. **Launch** each lane with the OmAgents `subagent` tool: `subagent({ description, prompt, name?, cwd? })`.
+2. **Launch** each lane with the OmAgents `subagent` tool: `subagent({ description, prompt, cwd? })`.
 3. **Continue** other work immediately. The tool returns a Job Board ID; it never blocks until the child finishes.
 4. **Synthesize** the results after the required lanes settle.
 
@@ -21,7 +21,7 @@ Each `subagent` call starts a real background `pi` child session in JSON print m
 Use `parallel_status` for the authoritative, complete read of every retained job: running, cancelling, and terminal states with the result or error summary. Previews and Board text do not replace it.
 
 - `completed`: the child exited normally with a final assistant response.
-- `failed`: non-zero exit, spawn error, aborted stop reason, or no final assistant response.
+- `failed`: non-zero exit, spawn error, aborted stop reason, the per-child task timeout, or no final assistant response.
 - `cancelled`: cancellation was requested and the child actually exited afterwards.
 - `interrupted`: the parent restarted while the child was running; no success is inferred.
 

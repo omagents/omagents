@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto"
+import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 
 export const HOST_RESTARTED = "HOST_RESTARTED"
+export const JOB_BOARD_LOCK = "job-board.lock"
 
 const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted"])
 
@@ -17,6 +20,97 @@ function formatError(error) {
   return typeof error === "string" ? error : JSON.stringify(error)
 }
 
+function defaultProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === "EPERM"
+  }
+}
+
+function readLockOwner(lockPath) {
+  try {
+    const owner = JSON.parse(fs.readFileSync(lockPath, "utf8"))
+    return Number.isInteger(owner?.pid) ? owner : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function isForeignOwner({ owner, pid, hostname, processAlive }) {
+  if (!owner || owner.pid === pid) return false
+  // A lock from another host cannot be checked for liveness; treat it as live.
+  if (owner.hostname !== undefined && owner.hostname !== hostname) return true
+  return processAlive(owner.pid)
+}
+
+/**
+ * Claim single-writer ownership of the profile Job Board.
+ *
+ * Two Pi processes sharing one config directory would otherwise reconcile each
+ * other's live jobs to `interrupted` and overwrite each other's snapshots. The
+ * lock makes one process the durable writer; every other process keeps an
+ * in-memory board for the rest of its session. A lock whose owner is gone is
+ * taken over, so a crashed process never blocks the next one.
+ */
+export function claimJobBoardLock({
+  lockPath,
+  pid = process.pid,
+  hostname = os.hostname(),
+  processAlive = defaultProcessAlive,
+  now = () => new Date().toISOString(),
+} = {}) {
+  if (!lockPath) throw new TypeError("claimJobBoardLock requires lockPath")
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true })
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.writeFileSync(lockPath, `${JSON.stringify({ pid, hostname, acquiredAt: now() })}\n`, {
+        flag: "wx",
+        mode: 0o600,
+      })
+      return { owned: true, owner: { pid, hostname } }
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error
+    }
+
+    const owner = readLockOwner(lockPath)
+    if (isForeignOwner({ owner, pid, hostname, processAlive })) {
+      return { owned: false, owner }
+    }
+    try {
+      fs.unlinkSync(lockPath)
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error
+    }
+  }
+
+  return { owned: false, owner: readLockOwner(lockPath) }
+}
+
+/** Release the lock only when it still names this process. */
+export function releaseJobBoardLock(
+  lockPath,
+  { pid = process.pid, hostname = os.hostname() } = {}
+) {
+  const owner = readLockOwner(lockPath)
+  if (
+    owner &&
+    (owner.pid !== pid || (owner.hostname !== undefined && owner.hostname !== hostname))
+  ) {
+    return false
+  }
+  try {
+    fs.unlinkSync(lockPath)
+    return true
+  } catch (error) {
+    if (error?.code === "ENOENT") return false
+    throw error
+  }
+}
+
 /**
  * Open the durable Pi Job Board and adapt a child runner to Core's lifecycle.
  *
@@ -25,6 +119,10 @@ function formatError(error) {
  * cancellation always come from the child outcome, never from inactivity.
  * Pi has no acknowledgement boundary, so this adapter only ever marks an
  * outcome `injected` and never `acknowledged`.
+ *
+ * A secondary process (someone else owns the profile lock) still gets a working
+ * Board for its own children through Core's store-less `JobBoard`; it just never
+ * touches the profile file, so no second storage format is introduced.
  */
 export async function createPiBoard({
   core,
@@ -32,25 +130,47 @@ export async function createPiBoard({
   runner,
   clock,
   idGenerator = randomUUID,
+  pid = process.pid,
+  hostname = os.hostname(),
+  processAlive = defaultProcessAlive,
+  now,
 } = {}) {
   if (!configDir) throw new TypeError("createPiBoard requires configDir")
   if (!runner?.start) throw new TypeError("createPiBoard requires a runner")
   if (!core?.JobBoard || !core?.JsonJobStore) throw new TypeError("createPiBoard requires core")
 
-  const store = new core.JsonJobStore({
-    filePath: path.join(configDir, "omagents", "job-board.json"),
-    clock,
-  })
-  const board = await core.JobBoard.open({ store, clock, idGenerator })
+  const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
+  const ownership = claimJobBoardLock({ lockPath, pid, hostname, processAlive, now })
+  const store = ownership.owned
+    ? new core.JsonJobStore({
+        filePath: path.join(configDir, "omagents", "job-board.json"),
+        clock,
+      })
+    : undefined
+
+  let board
+  try {
+    board = store
+      ? await core.JobBoard.open({ store, clock, idGenerator })
+      : new core.JobBoard({ clock, idGenerator })
+  } catch (error) {
+    if (ownership.owned) releaseJobBoardLock(lockPath, { pid, hostname })
+    throw error
+  }
+
   const handles = new Map()
   let disposed
   let closed = false
 
-  // A previous Pi process cannot still be executing its children. Reconcile its
-  // unfinished jobs to `interrupted`; never infer success or reattach.
-  for (const job of board.list()) {
-    if (job.executionState !== "running" && job.executionState !== "cancelling") continue
-    board.markTerminal(job.id, { state: "interrupted", error: restartError() })
+  // Only the lock owner may reconcile: another live Pi process is still
+  // executing its children, so its `running` jobs are not orphans. A lock whose
+  // owner is gone is claimed above, and its unfinished jobs become
+  // `interrupted`; never infer success or reattach.
+  if (ownership.owned) {
+    for (const job of board.list()) {
+      if (job.executionState !== "running" && job.executionState !== "cancelling") continue
+      board.markTerminal(job.id, { state: "interrupted", error: restartError() })
+    }
   }
 
   function settle(jobId, event) {
@@ -198,11 +318,27 @@ export async function createPiBoard({
       try {
         await board.flush()
       } finally {
-        await board.close()
+        try {
+          await board.close()
+        } finally {
+          if (ownership.owned) releaseJobBoardLock(lockPath, { pid, hostname })
+        }
       }
     })()
     return disposed
   }
 
-  return { board, store, launch, cancel, markInjected, snapshotText, contextBlock, dispose }
+  return {
+    board,
+    store,
+    launch,
+    cancel,
+    markInjected,
+    snapshotText,
+    contextBlock,
+    dispose,
+    persistence: ownership.owned ? "durable" : "isolated",
+    owner: ownership.owner ?? null,
+    lockPath,
+  }
 }
