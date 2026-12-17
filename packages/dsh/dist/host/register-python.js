@@ -5,36 +5,56 @@ import { appendDshCapabilityDiagnostic, setDshCapabilityDiagnostics, } from "./h
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
-/** Start Core base provisioning without making DSH startup wait for Python or pip. */
+/**
+ * Defer Core base provisioning until a Python-dependent skill is first used.
+ * Successful provisioning is memoized; failures leave Python health degraded
+ * and allow a later request to retry without rejecting the skill lookup.
+ */
 export function provisionDshPython(ctx, health) {
-    ctx.effect(() => {
-        let active = true;
-        setDshCapabilityDiagnostics(health, "python", []);
+    let active = false;
+    let provisioned = false;
+    let inFlight;
+    const run = async () => {
         const provisionBase = ctx.get("omagentsPython")?.ensureBaseEnvironment ?? ensureBaseEnvironment;
         const venvPath = join(homedir(), ".venvs", "omagents");
         const env = { ...process.env };
-        void (async () => {
-            try {
-                await provisionBase({
-                    venvPath,
-                    corePackages: CORE_PYTHON_PACKAGES,
-                    env,
-                });
-                if (active)
-                    setDshCapabilityDiagnostics(health, "python", []);
-            }
-            catch (error) {
-                if (!active)
-                    return;
-                appendDshCapabilityDiagnostic(health, "python", {
-                    code: "ERR_DSH_PYTHON_PROVISIONING",
-                    message: `Unable to provision the OmAgents Python base at ${venvPath}: ${errorMessage(error)}. ` +
-                        "Python 3.11+ is required; install it and restart DSH. Project overlays remain on demand.",
-                });
-            }
-        })();
+        try {
+            await provisionBase({
+                venvPath,
+                corePackages: CORE_PYTHON_PACKAGES,
+                env,
+            });
+            if (!active)
+                return;
+            provisioned = true;
+            setDshCapabilityDiagnostics(health, "python", []);
+        }
+        catch (error) {
+            if (!active)
+                return;
+            appendDshCapabilityDiagnostic(health, "python", {
+                code: "ERR_DSH_PYTHON_PROVISIONING",
+                message: `Unable to provision the OmAgents Python base at ${venvPath}: ${errorMessage(error)}. ` +
+                    "Python 3.11+ is required; install it and restart DSH. Project overlays remain on demand.",
+            });
+        }
+    };
+    const ensure = () => {
+        if (!active || provisioned)
+            return Promise.resolve();
+        if (!inFlight) {
+            inFlight = run().finally(() => {
+                inFlight = undefined;
+            });
+        }
+        return inFlight;
+    };
+    ctx.effect(() => {
+        active = true;
+        setDshCapabilityDiagnostics(health, "python", []);
         return () => {
             active = false;
         };
     }, "omagents python provisioning");
+    return { ensure };
 }

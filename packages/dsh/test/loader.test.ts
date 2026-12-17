@@ -200,12 +200,11 @@ test(
 )
 
 test(
-  "Loader activates delayed skill and tool services without blocking Host or Python",
+  "Loader activates delayed skill and tool services without blocking Host or starting Python",
   { timeout: 10_000 },
   async (t) => {
     const isolated = await createIsolatedProfile(t)
     const root = new Context()
-    const python = deferred()
     let pythonStarted = false
 
     function createSkillBatch() {
@@ -256,7 +255,7 @@ test(
     root.provide("omagentsPython", {
       ensureBaseEnvironment() {
         pythonStarted = true
-        return python.promise
+        return Promise.resolve({ status: "test-isolated" })
       },
     })
     await root.plugin(Loader, { baseUrl: isolated.baseUrl })
@@ -269,7 +268,11 @@ test(
     await entry.fiber.await()
     const runtime = (entry.fiber.ctx as Context & { omagents?: DshRuntime }).omagents
     assert.ok(runtime, "Host startup must not wait for skills or tools")
-    assert.equal(pythonStarted, true, "Python starts independently of delayed capabilities")
+    assert.equal(
+      pythonStarted,
+      false,
+      "Python provisioning waits for the first Python-dependent skill use"
+    )
     assert.equal(mcpBatches[0].registrations.length, 0)
 
     const firstSkills = createSkillBatch()
@@ -281,10 +284,10 @@ test(
       "initial delayed capability activation"
     )
     assert.equal(firstSkills.registrations.length, 2)
-    assert.deepEqual(
-      firstSkills.registrations.map((skill) => skill.name).sort(),
-      ["omagents", "superpowers"]
-    )
+    assert.deepEqual(firstSkills.registrations.map((skill) => skill.name).sort(), [
+      "omagents",
+      "superpowers",
+    ])
     assert.ok(firstMcp.registrations.length > 0)
     assert.equal(runtime.health.skills.status, "ready")
     assert.equal(runtime.health.mcp.status, "ready")
@@ -305,7 +308,6 @@ test(
     assert.ok(firstSkills.registrations.every((skill) => skill.disposed))
     assert.ok(firstMcp.registrations.every((mcp) => mcp.disposed))
 
-    python.resolve({ status: "ready" })
     await entry.fiber.dispose()
     assert.ok(secondSkills.registrations.every((skill) => skill.disposed))
     assert.ok(secondMcp.registrations.every((mcp) => mcp.disposed))
@@ -325,25 +327,13 @@ test(
 test("Loader teardown composes capability disposers and blocks late Python health", async (t) => {
   const isolated = await createIsolatedProfile(t)
   const root = new Context()
-  const skills = []
   const mcps = []
   let rejectPython
+  let pythonCalls = 0
   const pendingPython = new Promise((_, reject) => {
     rejectPython = reject
   })
-  root.provide("skills", {
-    registerProvider(create) {
-      const provider = create({
-        signal: new AbortController().signal,
-        invalidate() {},
-      })
-      const registration = { name: provider.name, disposed: false }
-      skills.push(registration)
-      return () => {
-        registration.disposed = true
-      }
-    },
-  })
+  await root.plugin(SkillRegistry)
   root.provide("tools", {})
   root.provide("mcpManager", {
     has() {
@@ -362,6 +352,7 @@ test("Loader teardown composes capability disposers and blocks late Python healt
   })
   root.provide("omagentsPython", {
     ensureBaseEnvironment() {
+      pythonCalls += 1
       return pendingPython
     },
   })
@@ -375,17 +366,19 @@ test("Loader teardown composes capability disposers and blocks late Python healt
   await entry.fiber.await()
   const runtime = (entry.fiber.ctx as Context & { omagents?: DshRuntime }).omagents
   assert.ok(runtime)
-  assert.equal(skills.length, 2)
-  assert.deepEqual(
-    skills.map((skill) => skill.name).sort(),
-    ["omagents", "superpowers"]
-  )
+  assert.equal((await root.skills.list()).length, 34)
+  assert.equal(pythonCalls, 0, "Host startup must keep Python idle")
   assert.ok(mcps.length > 0)
 
+  const loading = root.skills.get("deep-research")
+  await new Promise((resolveTurn) => setImmediate(resolveTurn))
+  assert.equal(pythonCalls, 1, "a Python-dependent skill load starts provisioning")
+
   await entry.fiber.dispose()
-  assert.ok(skills.every((skill) => skill.disposed))
+  assert.equal((await root.skills.list()).length, 0)
   assert.ok(mcps.every((mcp) => mcp.disposed))
   rejectPython(new Error("late Loader failure"))
+  await loading.catch(() => undefined)
   await new Promise((resolveTurn) => setImmediate(resolveTurn))
   assert.equal(runtime.health.python.status, "ready")
   assert.deepEqual(runtime.health.python.diagnostics, [])

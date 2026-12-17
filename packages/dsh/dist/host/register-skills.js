@@ -1,4 +1,4 @@
-import { listSkillDefinitions, renderSkillForHost } from "@omagents/core";
+import { AGENT_VENV, listSkillDefinitions, renderSkillForHost } from "@omagents/core";
 import { appendDshCapabilityDiagnostic, setDshCapabilityDiagnostics, } from "./health.js";
 const SKILL_NAMES = ["omagents", "superpowers"];
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -32,7 +32,7 @@ function hasCandidateMetadata(definition) {
         definition.description.length > 0);
 }
 /** Register Core's complete DSH catalog lazily when the native registry is available. */
-export function registerDshSkills(ctx, health) {
+export function registerDshSkills(ctx, health, settings = {}) {
     setDshCapabilityDiagnostics(health, "skills", []);
     const disposers = [];
     let capabilityFiber;
@@ -136,6 +136,17 @@ export function registerDshSkills(ctx, health) {
                 if (control.signal.aborted)
                     return undefined;
                 throwIfAborted(options.signal);
+                if (settings.ensurePython && rendered.body.includes(AGENT_VENV)) {
+                    try {
+                        await settings.ensurePython();
+                    }
+                    catch {
+                        // Provisioning diagnostics belong to the independent Python health record.
+                    }
+                    if (control.signal.aborted)
+                        return undefined;
+                    throwIfAborted(options.signal);
+                }
                 return {
                     name: rendered.name,
                     description: rendered.description ?? "",

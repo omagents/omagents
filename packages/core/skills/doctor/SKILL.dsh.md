@@ -1,6 +1,6 @@
 ---
 name: doctor
-description: "Diagnose the OmAgents DSH Host, native skills and subagents, MCP connectivity, Superpowers bootstrap, Job Board health, and Python base/project environments."
+description: "Diagnose the OmAgents DSH Host, native skills and subagents, MCP connectivity, the resident Superpowers routing contract, Job Board health, and Python base/project environments."
 ---
 
 # Doctor: OmAgents DSH Diagnostics
@@ -71,7 +71,7 @@ Inspect the base beneath the current home directory (`Scripts/python.exe` on Win
 ```
 
 - **PASS:** the interpreter exists and Jinja2 imports.
-- **FAIL:** inspect Python capability health and reload the Host after installing a compatible Python 3.11+. Provisioning is nonblocking during Host setup, not an OpenCode session event.
+- **FAIL:** inspect Python capability health and reload the Host after installing a compatible Python 3.11+. Provisioning is deferred until the first Python-dependent skill load, where a failure marks Python degraded without blocking the skill body or other capabilities; retry by loading that skill again.
 - Only `jinja2` is automatic. MarkItDown, Playwright, and other optional packages are installed on demand by their skills; never repair diagnostics by preinstalling all of them.
 
 ## 6. Project Python Overlay

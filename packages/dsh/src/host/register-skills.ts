@@ -7,7 +7,7 @@ import type {
   SkillProviderControl,
   SkillProviderObservation,
 } from "@deepseek-ai/dsh-skill"
-import { listSkillDefinitions, renderSkillForHost } from "@omagents/core"
+import { AGENT_VENV, listSkillDefinitions, renderSkillForHost } from "@omagents/core"
 
 import {
   appendDshCapabilityDiagnostic,
@@ -62,8 +62,17 @@ function hasCandidateMetadata(definition: CoreSkillDefinition): boolean {
   )
 }
 
+export interface DshSkillOptions {
+  /** Provision the Python base before returning a skill whose body references it. */
+  ensurePython?: () => Promise<void>
+}
+
 /** Register Core's complete DSH catalog lazily when the native registry is available. */
-export function registerDshSkills(ctx: Context, health: DshHealth): () => void {
+export function registerDshSkills(
+  ctx: Context,
+  health: DshHealth,
+  settings: DshSkillOptions = {}
+): () => void {
   setDshCapabilityDiagnostics(health, "skills", [])
   const disposers: Array<() => void> = []
   let capabilityFiber: ReturnType<Context["inject"]> | undefined
@@ -179,6 +188,15 @@ export function registerDshSkills(ctx: Context, health: DshHealth): () => void {
 
         if (control.signal.aborted) return undefined
         throwIfAborted(options.signal)
+        if (settings.ensurePython && rendered.body.includes(AGENT_VENV)) {
+          try {
+            await settings.ensurePython()
+          } catch {
+            // Provisioning diagnostics belong to the independent Python health record.
+          }
+          if (control.signal.aborted) return undefined
+          throwIfAborted(options.signal)
+        }
         return {
           name: rendered.name,
           description: rendered.description ?? "",

@@ -5,10 +5,12 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
 import { Context } from "@deepseek-ai/cordis"
+import SkillRegistry from "@deepseek-ai/dsh-skill"
 import { CORE_PYTHON_PACKAGES, ensureBaseEnvironment, getVenvPython } from "@omagents/core"
 
 import { createHealthRecords } from "../dist/host/health.js"
 import { provisionDshPython } from "../dist/host/register-python.js"
+import { registerDshSkills } from "../dist/host/register-skills.js"
 
 async function isolatedHome(t) {
   const home = await fs.mkdtemp(join(tmpdir(), "omagents-dsh-python-home-"))
@@ -36,38 +38,104 @@ function nextTurn() {
   return new Promise((resolve) => setImmediate(resolve))
 }
 
-test("Python base provisioning is nonblocking and reports failure independently", async (t) => {
+test("Python provisioning stays idle until a Python-dependent skill is used", async (t) => {
   const home = await isolatedHome(t)
   const root = new Context()
+  await root.plugin(SkillRegistry)
   t.after(() => root.fiber.dispose())
   const health = healthyRecords()
-  let rejectProvisioning
+  let calls = 0
   let receivedOptions
-  const pending = new Promise((_, reject) => {
-    rejectProvisioning = reject
-  })
   root.provide("omagentsPython", {
-    ensureBaseEnvironment(options) {
+    async ensureBaseEnvironment(options) {
+      calls += 1
       receivedOptions = options
-      return pending
+      return { status: "test-isolated" }
     },
   })
 
-  const result = provisionDshPython(root, health)
-  assert.equal(result, undefined)
-  assert.ok(receivedOptions, "provisioning starts without awaiting plugin setup")
-  assert.equal(receivedOptions.venvPath, join(home, ".venvs", "omagents"))
-  assert.deepEqual(receivedOptions.corePackages, CORE_PYTHON_PACKAGES)
+  const python = provisionDshPython(root, health)
+  const disposeSkills = registerDshSkills(root, health, { ensurePython: python.ensure })
+  t.after(disposeSkills)
+  await nextTurn()
+  assert.equal(calls, 0, "Host setup must not provision Python")
   assert.equal(health.python.status, "ready")
 
-  rejectProvisioning(new Error("Python is unavailable"))
-  await nextTurn()
+  const brainstorming = await root.skills.get("brainstorming")
+  assert.ok(brainstorming)
+  assert.equal(calls, 0, "a skill without base-Python references must stay immediate")
+
+  const deepResearch = await root.skills.get("deep-research")
+  assert.ok(deepResearch)
+  assert.equal(calls, 1, "the first Python-dependent skill load provisions the base")
+  assert.equal(receivedOptions.venvPath, join(home, ".venvs", "omagents"))
+  assert.deepEqual(receivedOptions.corePackages, CORE_PYTHON_PACKAGES)
+
+  const triage = await root.skills.get("github-triage")
+  assert.ok(triage)
+  assert.equal(calls, 1, "a successful base is memoized across skill loads")
+  assert.equal(health.python.status, "ready")
+  assert.deepEqual(health.python.diagnostics, [])
+})
+
+test("concurrent first-use requests share one provisioning operation", async (t) => {
+  await isolatedHome(t)
+  const root = new Context()
+  t.after(() => root.fiber.dispose())
+  const health = healthyRecords()
+  let calls = 0
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  root.provide("omagentsPython", {
+    async ensureBaseEnvironment() {
+      calls += 1
+      await gate
+      return { status: "test-isolated" }
+    },
+  })
+
+  const python = provisionDshPython(root, health)
+  const first = python.ensure()
+  const second = python.ensure()
+  assert.equal(calls, 1)
+  release()
+  await Promise.all([first, second])
+  assert.equal(calls, 1)
+  await python.ensure()
+  assert.equal(calls, 1)
+  assert.equal(health.python.status, "ready")
+})
+
+test("a provisioning failure degrades only Python health and can retry", async (t) => {
+  await isolatedHome(t)
+  const root = new Context()
+  t.after(() => root.fiber.dispose())
+  const health = healthyRecords()
+  let calls = 0
+  root.provide("omagentsPython", {
+    async ensureBaseEnvironment() {
+      calls += 1
+      if (calls === 1) throw new Error("Python is unavailable")
+      return { status: "test-isolated" }
+    },
+  })
+
+  const python = provisionDshPython(root, health)
+  await python.ensure()
+  assert.equal(calls, 1)
   assert.equal(health.python.status, "degraded")
   assert.match(health.python.diagnostics[0].message, /Python is unavailable/)
   assert.match(health.python.diagnostics[0].message, /Python 3\.11\+/)
   assert.equal(health.host.status, "ready")
   assert.equal(health.skills.status, "ready")
   assert.equal(health.mcp.status, "ready")
+
+  await python.ensure()
+  assert.equal(calls, 2, "a later use retries after a failed provisioning attempt")
+  assert.equal(health.python.status, "ready")
+  assert.deepEqual(health.python.diagnostics, [])
 })
 
 test("missing optional provisioner falls back without a Cordis property-access failure", async (t) => {
@@ -75,21 +143,15 @@ test("missing optional provisioner falls back without a Cordis property-access f
   const pythonPath = getVenvPython(join(home, ".venvs", "omagents"))
   await fs.mkdir(dirname(pythonPath), { recursive: true })
   // Presence selects the Core fallback, while execution fails locally without
-  // creating a venv or contacting pip. The provisioning error stays asynchronous.
+  // creating a venv or contacting pip.
   await fs.writeFile(pythonPath, "not an executable", "utf8")
   const root = new Context()
   root.provide("loader", {})
   t.after(() => root.fiber.dispose())
   const health = healthyRecords()
 
-  await root.plugin({
-    name: "python-fallback-probe",
-    inject: ["loader"],
-    apply(ctx) {
-      provisionDshPython(ctx, health)
-    },
-  })
-  await nextTurn()
+  const python = provisionDshPython(root, health)
+  await python.ensure()
   assert.equal(health.python.status, "degraded")
   assert.equal(health.python.diagnostics[0]?.code, "ERR_DSH_PYTHON_PROVISIONING")
   assert.doesNotMatch(health.python.diagnostics[0]?.message ?? "", /without inject/)
@@ -109,15 +171,16 @@ test("late Python completion cannot mutate health after Loader teardown", async 
     },
   })
 
-  provisionDshPython(root, health)
+  const python = provisionDshPython(root, health)
+  const ensure = python.ensure()
   const disposal = root.fiber.dispose()
   rejectProvisioning(new Error("late failure"))
   await disposal
+  await ensure
   await nextTurn()
 
   assert.equal(health.python.status, "ready")
   assert.deepEqual(health.python.diagnostics, [])
-  t.after(() => root.fiber.dispose())
 })
 
 test("DSH delegates only jinja2 base installation and leaves project overlays on demand", async (t) => {
@@ -135,10 +198,6 @@ test("DSH delegates only jinja2 base installation and leaves project overlays on
     purelib: sitePackages,
     platlib: sitePackages,
     sysPath: [sitePackages],
-  })
-  let finishedProvisioning
-  const finished = new Promise((resolve) => {
-    finishedProvisioning = resolve
   })
 
   async function runner(command, args) {
@@ -164,17 +223,12 @@ test("DSH delegates only jinja2 base installation and leaves project overlays on
 
   root.provide("omagentsPython", {
     async ensureBaseEnvironment(options) {
-      try {
-        return await ensureBaseEnvironment({ ...options, runner, cwd: home })
-      } finally {
-        finishedProvisioning()
-      }
+      return ensureBaseEnvironment({ ...options, runner, cwd: home })
     },
   })
 
-  provisionDshPython(root, health)
-  await finished
-  await nextTurn()
+  const python = provisionDshPython(root, health)
+  await python.ensure()
 
   const pipInstalls = calls.filter(
     ({ args }) => args[0] === "-I" && args[1] === "-m" && args[2] === "pip" && args[3] === "install"
@@ -196,4 +250,8 @@ test("DSH delegates only jinja2 base installation and leaves project overlays on
   )
   assert.equal(health.python.status, "ready")
   assert.deepEqual(health.python.diagnostics, [])
+
+  const settledCallCount = calls.length
+  await python.ensure()
+  assert.equal(calls.length, settledCallCount, "a successful base must not be re-inspected")
 })

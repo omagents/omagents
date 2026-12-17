@@ -16,7 +16,7 @@ Requirements:
 
 Restart DSH after installation. The bare package-root Loader row enables the Host and its attached Web Client together. `@omagents/core` is installed automatically as a dependency; do not install it separately. Users receive built Host and browser artifacts and never need to compile TypeScript or React source.
 
-Only `jinja2` is automatically provisioned. Optional Python tools are installed on demand by the skills that need them. See the `agents-python-tools` skill for environment selection and commands.
+Only `jinja2` is automatically provisioned, and the base environment is prepared on the first Python-dependent skill load rather than at Host startup. Optional Python tools are installed on demand by the skills that need them. See the `agents-python-tools` skill for environment selection and commands.
 
 ## Included Capabilities
 

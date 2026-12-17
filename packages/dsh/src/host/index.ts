@@ -46,7 +46,8 @@ export const inject = ["loader"]
 
 export async function apply(ctx: Context): Promise<void> {
   const runtime = await createDshRuntime(ctx)
-  const disposeSkills = registerDshSkills(ctx, runtime.health)
+  const python = provisionDshPython(ctx, runtime.health)
+  const disposeSkills = registerDshSkills(ctx, runtime.health, { ensurePython: python.ensure })
   const disposeMcp = registerDshMcp(ctx, process.env, runtime.health)
   const tracker = createSubagentTracker(ctx, runtime.board, runtime.health)
   new OmAgentsRemote(ctx, {
@@ -71,7 +72,4 @@ export async function apply(ctx: Context): Promise<void> {
     await runtimeDisposal
   }, "omagents capabilities and runtime")
   ctx.provide("omagents", runtime)
-  // Python owns a separate effect so Loader teardown invalidates its late
-  // completion independently of skill, MCP, and Board cleanup.
-  provisionDshPython(ctx, runtime.health)
 }

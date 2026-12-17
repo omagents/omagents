@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **DSH resident routing contract:** top-level DSH prompts now include a compact Superpowers routing contract instead of the complete rendered `using-superpowers` body. The contract preserves skill-before-action rules, brainstorming and systematic-debugging routing, announcement, and user-precedence behavior, while the full body stays available through the lazy skill catalog. Subagent prompts still omit the controller contract.
 
+- **DSH first-use Python base provisioning:** the Host no longer starts Core base provisioning at startup. `provisionDshPython()` returns a memoized, single-flight `ensure()` that `registerDshSkills()` invokes only when a rendered skill body references Core's base Python path, so non-Python skills such as `brainstorming` remain immediate. A provisioning failure marks only Python health degraded without rejecting the skill body, and a later request retries. Project overlays, the base path, and automatic `jinja2`-only installation are unchanged.
+
 ### Fixed
 
 - **Codex multi-agent and Codegraph rendering:** Codex skills now describe both schema generations — V1 (`fork_context`, `send_input`, `resume_agent`, `close_agent`) and V2 (`fork_turns`, `followup_task`, `list_agents`) — instead of presenting V2-only arguments as the default, and the rendered Codegraph tool name is `mcp__codegraph__codegraph_explore`. Regression tests pin both contracts.
@@ -76,6 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unbounded persistence diagnostics:** job-store and job-board failures now coalesce equivalent `code`/`operation`/`phase`/`message` entries, retain the first cause, and update `occurrences` plus `lastAt` instead of growing the list. Both lists are hard-capped at 100 entries, corrupt-store diagnostics survive write-failure trimming, and OpenCode status serialization exposes the coalesced fields when present.
 
 - **Complete JSONC installer parsing:** the OpenCode installer now handles a leading BOM, line and block comments outside strings, escaped quotes and backslashes, comment markers inside strings, and trailing commas after actual values. Block comments act as token separators, unterminated comments fail closed, and comma-only containers such as `[,]` or `{,}` remain invalid so malformed configs are never silently rewritten.
+
 ## [0.18.2] - 2026-12-02
 
 ### Fixed
@@ -252,7 +255,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Duplicate plugin activation inside the OmAgents source repo**: when OpenCode runs in this repository, the repo's own `.opencode/plugins/*.js` are auto-discovered as project plugins *in addition to* the globally-installed `@omagents/omagents` from the user's config, so every skill/MCP/tool/hook was registered twice (`opencode plugin list` showed three entries). The published package now detects when it runs inside the OmAgents source repo (project `package.json` name + project-local `.opencode/plugins/index.js`, walking up from `ctx.location.directory` on V2 / `ctx.directory` on V1) and yields — the local working-tree checkout becomes the single active copy, which is also what developers editing the repo want. Other projects are unaffected.
+- **Duplicate plugin activation inside the OmAgents source repo**: when OpenCode runs in this repository, the repo's own `.opencode/plugins/*.js` are auto-discovered as project plugins _in addition to_ the globally-installed `@omagents/omagents` from the user's config, so every skill/MCP/tool/hook was registered twice (`opencode plugin list` showed three entries). The published package now detects when it runs inside the OmAgents source repo (project `package.json` name + project-local `.opencode/plugins/index.js`, walking up from `ctx.location.directory` on V2 / `ctx.directory` on V1) and yields — the local working-tree checkout becomes the single active copy, which is also what developers editing the repo want. Other projects are unaffected.
 
 ## [0.10.0] - 2026-09-28
 
