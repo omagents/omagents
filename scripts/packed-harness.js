@@ -441,6 +441,18 @@ function configureDshProfile(profileDirectory, cleanRoot) {
   fs.writeFileSync(path.join(profileDirectory, "cordis.patch.yml"), `${yaml}\n`)
 }
 
+function installPiHostPeer(hostProject) {
+  // Pi provides `typebox` to its extensions through the host runtime. The packed
+  // probe imports the extension without a Pi host, so install the same locked peer
+  // into the clean host instead of resolving it from this repository.
+  const source = path.join(ROOT, "node_modules", "typebox")
+  const destination = path.join(hostProject, "node_modules", "typebox")
+  assert.equal(fs.existsSync(source), true, "the locked typebox peer must be installed")
+  if (!fs.existsSync(destination)) {
+    fs.cpSync(source, destination, { recursive: true, dereference: true })
+  }
+}
+
 export async function prepareCleanRoom({ pack = false, echo = true } = {}) {
   const previousRoot = readPreviousCleanRoot()
   pruneStaleCleanRooms({ keep: previousRoot ? [previousRoot] : [] })
@@ -471,6 +483,7 @@ export async function prepareCleanRoom({ pack = false, echo = true } = {}) {
 
   if (echo) console.log(`Installing Host tarballs offline in ${hostProject}`)
   const hostInstall = await installOffline(hostProject, home, packed)
+  installPiHostPeer(hostProject)
   if (echo) console.log(`Installing DSH tarball and runtime offline in ${profileDirectory}`)
   const dshInstall = await installOffline(profileDirectory, home, packed)
   configureDshProfile(profileDirectory, cleanRoot)
