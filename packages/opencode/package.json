@@ -1,26 +1,42 @@
 {
   "name": "@omagents/omagents",
   "version": "0.21.2",
-  "description": "Opencode agent toolkit: bundled skills, MCP servers, parallel execution, and superpowers",
+  "description": "Background OpenCode subagents with a durable Job Board — plus 34 skills, MCP servers, and the automatic Search Proxy.",
+  "homepage": "https://github.com/omagents/omagents/tree/main/packages/opencode#readme",
   "type": "module",
   "main": "src/index.js",
   "bin": {
     "omagents": "bin/install.js"
   },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md"
+  ],
   "keywords": [
     "opencode",
+    "opencode-plugin",
     "plugin",
     "skills",
     "mcp",
-    "agents"
+    "agents",
+    "subagents",
+    "background-agents",
+    "job-board",
+    "agent-skills",
+    "superpowers"
   ],
-  "author": "",
+  "author": "OmAgents",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/omagents/omagents"
+    "url": "https://github.com/omagents/omagents",
+    "directory": "packages/opencode"
   },
   "dependencies": {
     "@omagents/core": "0.21.2"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
   }
 }

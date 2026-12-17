@@ -1,0 +1,22 @@
+# Demo-only DSH model route.
+#
+# The recorder boots the packed profile with this overlay so a real DSH session
+# can call a real model. `apiKeyEnv` names an environment variable; no secret is
+# stored in this file or in the repository.
+- id: llm-pi-ai
+  config:
+    providers:
+      doopai:
+        apiKeyEnv: DOOPAI_API_KEY
+        baseURL: https://ai-gateway.storage.doopai.cn/v1
+        api: openai-completions
+        models:
+          - id: deepseek-flash
+            name: DeepSeek Flash
+            input: [text, image]
+            contextWindow: 1000000
+            maxTokens: 393216
+- id: agent-default-model
+  config:
+    provider: doopai
+    model: deepseek-flash

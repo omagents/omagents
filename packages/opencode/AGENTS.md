@@ -20,6 +20,9 @@ The installer takes no positional argument. Only conventional `--help`, `--versi
 - Direct You.com uses optional `YDC_API_KEY`: keyed `https://api.you.com/mcp` sends `Authorization: Bearer <YDC_API_KEY>`, while keyless `https://api.you.com/mcp/free` sends no Authorization header and requires no OAuth flow. The [official You.com MCP documentation](https://you.com/docs/agents/mcp-server#choose-your-setup) advertises 100 queries/day for keyless use, which does not imply anonymous traffic or no logging. Automatic You.com attempts map `maxResults` to `count`, forward `query` to `you-search`, pass only `url` to `you-extract`, and omit unsupported `objective` and `maxCharacters` without rewriting queries or truncating responses locally. OpenCode's direct native names are `youdotcom_you-search` and `youdotcom_you-extract`.
 - Preserve parent-context completion delivery, compaction state, `/ps`, `parallel_status`, `cancel_task`, TUI state, PATH injection, and the established OpenCode storage location.
 - `bin/install.js` is the CLI only. `main` must remain the plugin entry so importing the package never executes CLI dispatch.
+- The published tarball ships `bin/`, `src/`, `README.md`, and `package.json` only. Never publish tests or this guide.
+- Plugin-index discovery metadata includes `author`, a `homepage` pointing to this package's README, and `repository.directory = "packages/opencode"`; keep these links package-specific rather than letting generated cards point only to the monorepo root.
+- The README hero, demo, poster, and GIF live under `docs/assets/opencode/` and are referenced by absolute raw-GitHub URLs; the TUI capture sources (`capture.mjs`, `render.mjs`, `demo.html`, `cover.html`) stay in that directory and never enter the npm tarball.
 
 ### Reduced V2 Current-Record Delivery
 

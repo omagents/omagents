@@ -11,10 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Pi package gallery metadata:** `@omagents/omagents-pi` now declares `pi.image` and `pi.video` pointing at absolute raw-GitHub assets under `docs/assets/pi/` — a 1600×900 cover, a 30-second demo rendered from a real Pi 1.10.0 session transcript, a poster, and a GIF — and adds Pi discovery keywords (`pi-coding-agent`, `pi-extension`, `subagents`, `background-agents`, `job-board`, `superpowers`). The cover and demo are never shipped in the npm tarball.
 - **Pi README and launch kit:** the Pi README now leads with the background-subagent value proposition, install command, 30-second demo, and the honest Job Board semantics, and `docs/promotion/pi-launch.md` collects positioning, channel copy, a launch checklist, and guardrails.
+- **DSH, OpenCode, and Codex package assets:** each host now ships a 1600×900 cover and a demo recorded from the real host surface — a screen recording of the DSH Web Job Board (restart and Reconnect included), a 40-second `tmux` capture of the OpenCode 2.5.1 TUI running two background subagents through `/ps`, and a 30-second `tmux` capture of Codex 0.178.0 spawning two native subagents. Sources (`capture.mjs`, `record.mjs`, `render.mjs`, `demo.html`, `cover.html`) stay under `docs/assets/<host>/` and never enter an npm tarball.
+- **Host package READMEs and launch kits:** `packages/opencode/README.md`, `packages/codex/README.md`, and the DSH README now lead with their host-specific value proposition, install command, demo, capability table, troubleshooting, and honest semantics. `docs/promotion/opencode-launch.md` and `docs/promotion/codex-launch.md` add positioning, channel copy, checklists, and guardrails.
 
 ### Changed
 
 - **Pi package description:** the npm/pi.dev description now reads “Background Pi subagents with a durable Job Board — plus 34 skills, MCP servers, and Python tooling.”
+- **DSH, OpenCode, and Codex package metadata:** descriptions and discovery keywords now state each host's real capability (DSH durable Job Board; OpenCode background visibility; Codex skills catalog budget), and OpenCode/Codex gain `homepage`, `repository.directory`, and package-specific `files` allowlists.
+- **Package-surface coverage:** new tests pin the OpenCode and Codex package entries, exact Core dependency, publish allowlists, metadata, and that every README hero/demo asset exists in the repository.
 - **Five-package version alignment:** all five packages, the workspace lockfile, documentation version references, and tests align at `0.21.2`.
 
 ## [0.21.1] - 2026-12-17

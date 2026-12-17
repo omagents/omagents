@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>OmAgents for DeepSeek Harness — cover</title>
+    <style>
+      :root {
+        --bg: #080b18;
+        --text: #e8ecff;
+        --dim: #8f9bc4;
+        --violet: #8b5cf6;
+        --indigo: #6366f1;
+        --gold: #fcd34d;
+        --green: #4ade80;
+        --cyan: #67e8f9;
+        --mono: "JetBrains Mono", "Fira Code", "SFMono-Regular", Menlo, Consolas, monospace;
+        --sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        width: 1600px;
+        height: 900px;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--sans);
+      }
+      .stage {
+        position: relative;
+        width: 1600px;
+        height: 900px;
+        overflow: hidden;
+        background:
+          radial-gradient(1100px 700px at 6% -12%, rgba(99, 102, 241, 0.38), transparent 62%),
+          radial-gradient(1000px 700px at 104% 4%, rgba(139, 92, 246, 0.32), transparent 62%),
+          radial-gradient(900px 560px at 52% 118%, rgba(252, 211, 77, 0.1), transparent 64%),
+          var(--bg);
+      }
+      .grid {
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(rgba(148, 163, 255, 0.06) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(148, 163, 255, 0.06) 1px, transparent 1px);
+        background-size: 54px 54px;
+        mask-image: radial-gradient(ellipse at center, black 25%, transparent 80%);
+      }
+      .brand {
+        position: absolute;
+        top: 54px;
+        left: 72px;
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        font-size: 26px;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+      }
+      .brand img {
+        width: 56px;
+        height: 56px;
+        border-radius: 15px;
+        box-shadow: 0 16px 40px rgba(99, 102, 241, 0.45);
+      }
+      .brand .muted { color: var(--dim); font-weight: 500; }
+      .badge {
+        position: absolute;
+        top: 66px;
+        right: 72px;
+        font-family: var(--mono);
+        font-size: 16px;
+        color: var(--dim);
+        border: 1px solid rgba(148, 163, 255, 0.24);
+        background: rgba(13, 18, 38, 0.72);
+        padding: 10px 16px;
+        border-radius: 999px;
+      }
+      .left {
+        position: absolute;
+        left: 72px;
+        top: 178px;
+        width: 640px;
+      }
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--gold);
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        margin-bottom: 20px;
+      }
+      .eyebrow::before {
+        content: "";
+        width: 34px;
+        height: 2px;
+        background: var(--gold);
+        display: inline-block;
+      }
+      h1 {
+        margin: 0;
+        font-size: 66px;
+        line-height: 1.04;
+        letter-spacing: -0.055em;
+        font-weight: 800;
+      }
+      h1 span {
+        background: linear-gradient(90deg, #c4b5fd, #67e8f9 52%, #fcd34d);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .sub {
+        margin: 24px 0 0;
+        color: #b9c3e8;
+        font-size: 22px;
+        line-height: 1.5;
+        max-width: 620px;
+        letter-spacing: -0.01em;
+      }
+      .pills {
+        display: flex;
+        gap: 10px;
+        margin-top: 26px;
+        flex-wrap: wrap;
+        max-width: 640px;
+      }
+      .pill {
+        border: 1px solid rgba(148, 163, 255, 0.24);
+        background: rgba(13, 18, 38, 0.7);
+        border-radius: 999px;
+        padding: 9px 15px;
+        color: #cbd5ff;
+        font-size: 15px;
+      }
+      .install {
+        display: inline-block;
+        margin-top: 30px;
+        font-family: var(--mono);
+        font-size: 18px;
+        color: var(--text);
+        border: 1px solid rgba(148, 163, 255, 0.3);
+        background: rgba(13, 18, 38, 0.9);
+        padding: 14px 20px;
+        border-radius: 14px;
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.42);
+      }
+      .install b { color: var(--green); }
+      .foot {
+        position: absolute;
+        left: 72px;
+        bottom: 46px;
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: 15px;
+        line-height: 1.8;
+      }
+      .shot {
+        position: absolute;
+        right: 48px;
+        top: 150px;
+        width: 830px;
+        border: 1px solid rgba(148, 163, 255, 0.28);
+        border-radius: 18px;
+        background: #0d1226;
+        box-shadow:
+          0 40px 110px rgba(0, 0, 0, 0.62),
+          inset 0 1px 0 rgba(255, 255, 255, 0.05);
+        overflow: hidden;
+        transform: rotate(0.8deg);
+      }
+      .shot-head {
+        height: 40px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 16px;
+        border-bottom: 1px solid rgba(148, 163, 255, 0.16);
+        background: rgba(255, 255, 255, 0.03);
+      }
+      .dot { width: 11px; height: 11px; border-radius: 50%; }
+      .dot.r { background: #ff5f57; }
+      .dot.y { background: #febc2e; }
+      .dot.g { background: #28c840; }
+      .shot-title {
+        margin-left: 8px;
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .shot img { display: block; width: 100%; }
+      .tag {
+        position: absolute;
+        right: 86px;
+        top: 690px;
+        font-family: var(--mono);
+        font-size: 14px;
+        color: #dbe3ff;
+        background: rgba(13, 18, 38, 0.92);
+        border: 1px solid rgba(148, 163, 255, 0.3);
+        border-radius: 999px;
+        padding: 8px 14px;
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+      }
+      .tag b { color: var(--green); }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <div class="grid"></div>
+
+      <div class="brand">
+        <img src="../../../assets/omagents-icon.png" alt="" />
+        <span>OmAgents <span class="muted">for DeepSeek Harness</span></span>
+      </div>
+      <div class="badge">dsh plugin · 0.3 profile</div>
+
+      <div class="left">
+        <div class="eyebrow">Native Web Host + Client</div>
+        <h1>A durable Job Board<br /><span>for real subagents.</span></h1>
+        <p class="sub">
+          Native DSH subagent sessions in the real Web UI: live status, honest
+          cancellation, and state that survives a Host restart.
+        </p>
+        <div class="pills">
+          <div class="pill">Real subagent events</div>
+          <div class="pill">Cancel ≠ guessed</div>
+          <div class="pill">Restart-safe Board</div>
+          <div class="pill">34 skills + MCP</div>
+        </div>
+        <div class="install"><b>$</b> dsh plugin --profile web add @omagents/omagents-dsh</div>
+      </div>
+
+      <div class="shot">
+        <div class="shot-head">
+          <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+          <span class="shot-title">DeepSeek Harness — OmAgents Job Board</span>
+        </div>
+        <img src="dsh-board-running.png" alt="Real OmAgents Job Board in the DSH Web UI" />
+      </div>
+
+      <div class="tag"><b>●</b> 3 running · cancel settles · restart restores</div>
+
+      <div class="foot">
+        github.com/omagents/omagents · packages/dsh<br />
+        Web Host + React Client · authorized Remote stream · real subagent lifecycle
+      </div>
+    </div>
+  </body>
+</html>

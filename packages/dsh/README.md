@@ -1,6 +1,17 @@
 # @omagents/omagents-dsh
 
-Complete DeepSeek Harness integration for OmAgents: 34 skills, native asynchronous subagent lifecycle tracking, durable recovery, `/ps`, `parallel_status`, `cancel_task`, an authorized Remote watch stream, and a native React Web Job Board. The package contains both the Host and Web Client; it is not a skills-only plugin.
+**A durable Job Board for real DeepSeek Harness subagents — in the Web UI and the terminal.**
+
+[![npm version](https://img.shields.io/npm/v/@omagents/omagents-dsh.svg)](https://www.npmjs.com/package/@omagents/omagents-dsh)
+[![DSH profile](https://img.shields.io/badge/dsh-0.3%20profile-8B5CF6)](https://github.com/omagents/omagents/tree/main/packages/dsh#readme)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
+OmAgents for [DeepSeek Harness](https://github.com/deepseek-ai/dsh) tracks native asynchronous
+subagent sessions in one durable Board and renders them in a native React panel inside the DSH
+Web UI. Cancellation is reported by the Host, never guessed; the Board is rebuilt from disk after
+a restart. One install also adds 34 skills, the shared MCP catalog, and first-use Python.
+
+![OmAgents for DeepSeek Harness — a durable Job Board for real subagents](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/dsh/dsh-package-cover.png)
 
 ## Installation
 
@@ -17,6 +28,39 @@ Requirements:
 Restart DSH after installation. The bare package-root Loader row enables the Host and its attached Web Client together. `@omagents/core` is installed automatically as a dependency; do not install it separately. Users receive built Host and browser artifacts and never need to compile TypeScript or React source.
 
 Only `jinja2` is automatically provisioned, and the base environment is prepared on the first Python-dependent skill load rather than at Host startup. Optional Python tools are installed on demand by the skills that need them. See the `agents-python-tools` skill for environment selection and commands.
+
+## 40-second demo
+
+[![Watch the OmAgents for DeepSeek Harness demo](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/dsh/dsh-demo-poster.png)](https://github.com/omagents/omagents/raw/refs/heads/main/docs/assets/dsh/dsh-demo.mp4)
+
+Recorded from the real DSH 0.3.0 Web UI running the packed 0.21.2 Host and Client against a
+real model route. The model starts three background subagents, the Job Board reports their real
+state, one lane is cancelled mid-flight, and the Host is restarted before **Reconnect** restores
+the Board from disk. This is a screen recording of the running UI, not a mock-up.
+([MP4](https://github.com/omagents/omagents/raw/refs/heads/main/docs/assets/dsh/dsh-demo.mp4) · [GIF](https://github.com/omagents/omagents/raw/refs/heads/main/docs/assets/dsh/dsh-demo.gif))
+
+The recording shows the same Board that `/ps` and `parallel_status` read:
+
+```text
+Status     Task                  Agent   Elapsed  Notification
+Running    Research MCP catalog  spawn   3s       No notification
+Running    Audit release notes   spawn   3s       No notification
+Running    Review job board UI   spawn   3s       No notification
+```
+
+## Why it exists
+
+DSH already runs subagents asynchronously, but a long-running profile needs an answer to
+"what is still running, what finished, and what actually happened?" OmAgents adds the durable
+layer without replacing native DSH execution.
+
+- **A Board built from native events.** Jobs come from the real `subagent/start`,
+  `subagent/end`, and typed tool results — not from prompt parsing or inactivity guesses.
+- **Cancellation you can trust.** Admission shows `cancelling`; only authoritative native
+  settlement produces `cancelled`, `completed`, `failed`, or `interrupted`.
+- **Restart-safe by design.** The Board lives at
+  `$DSH_HOME/profiles/<profile>/omagents/job-board.json`; a restart reconciles unfinished jobs
+  to `interrupted` unless active work is still observable, never to a fake success.
 
 ## Included Capabilities
 

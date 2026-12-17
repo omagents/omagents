@@ -1,7 +1,7 @@
 {
   "name": "@omagents/omagents-dsh",
   "version": "0.21.2",
-  "description": "DeepSeek Harness host integration for OmAgents",
+  "description": "DeepSeek Harness host integration: a durable Job Board for real subagents, 34 skills, and MCP servers",
   "author": "OmAgents",
   "homepage": "https://github.com/omagents/omagents/tree/main/packages/dsh#readme",
   "type": "module",
@@ -54,7 +54,11 @@
     "dsh-plugin",
     "deepseek-harness",
     "cordis",
-    "omagents"
+    "omagents",
+    "subagents",
+    "job-board",
+    "agent-skills",
+    "mcp"
   ],
   "license": "MIT",
   "repository": {

@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>OmAgents for OpenCode — demo renderer</title>
+    <style>
+      :root {
+        --bg: #080b18;
+        --text: #e8ecff;
+        --dim: #8f9bc4;
+        --violet: #8b5cf6;
+        --indigo: #6366f1;
+        --gold: #fcd34d;
+        --green: #4ade80;
+        --cyan: #67e8f9;
+        --mono: "JetBrainsMono Nerd Font", "JetBrains Mono", "Noto Sans Mono", Menlo, monospace;
+        --sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        width: 1440px;
+        height: 900px;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--sans);
+      }
+      .stage {
+        position: relative;
+        width: 1440px;
+        height: 900px;
+        overflow: hidden;
+        background:
+          radial-gradient(1000px 640px at 4% -10%, rgba(99, 102, 241, 0.34), transparent 62%),
+          radial-gradient(900px 620px at 104% 2%, rgba(139, 92, 246, 0.3), transparent 62%),
+          radial-gradient(800px 520px at 50% 118%, rgba(252, 211, 77, 0.08), transparent 66%),
+          var(--bg);
+      }
+      .grid {
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(rgba(148, 163, 255, 0.055) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(148, 163, 255, 0.055) 1px, transparent 1px);
+        background-size: 48px 48px;
+        mask-image: radial-gradient(ellipse at center, black 22%, transparent 78%);
+      }
+      .topbar {
+        position: absolute;
+        left: 56px;
+        right: 56px;
+        top: 24px;
+        height: 42px;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .topbar img {
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        box-shadow: 0 10px 26px rgba(99, 102, 241, 0.42);
+      }
+      .brand {
+        font-size: 21px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      .brand span { color: var(--dim); font-weight: 500; }
+      .meta {
+        margin-left: auto;
+        font-family: var(--mono);
+        font-size: 13px;
+        color: var(--dim);
+      }
+
+      .term-card {
+        position: absolute;
+        left: 56px;
+        top: 78px;
+        width: 1328px;
+        border: 1px solid rgba(148, 163, 255, 0.26);
+        border-radius: 16px;
+        background: #1a1b26;
+        box-shadow:
+          0 36px 100px rgba(0, 0, 0, 0.6),
+          inset 0 1px 0 rgba(255, 255, 255, 0.05);
+        overflow: hidden;
+      }
+      .term-head {
+        height: 34px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 14px;
+        border-bottom: 1px solid rgba(148, 163, 255, 0.14);
+        background: rgba(255, 255, 255, 0.03);
+      }
+      .dot { width: 10px; height: 10px; border-radius: 50%; }
+      .dot.r { background: #ff5f57; }
+      .dot.y { background: #febc2e; }
+      .dot.g { background: #28c840; }
+      .term-title {
+        margin-left: 8px;
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .term {
+        padding: 12px 16px 14px;
+        font-family: var(--mono);
+        font-size: 15.5px;
+        line-height: 18.5px;
+        white-space: pre;
+        overflow: hidden;
+        height: 716px;
+        background: #1a1b26;
+        color: #ffffff;
+      }
+
+      #demo-caption {
+        position: absolute;
+        left: 56px;
+        bottom: 14px;
+        max-width: 1000px;
+        padding: 11px 18px;
+        border-radius: 11px;
+        color: #f8faff;
+        font-size: 16.5px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        background: rgba(13, 18, 38, 0.92);
+        border: 1px solid rgba(148, 163, 255, 0.32);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+        opacity: 0;
+        transition: opacity 0.3s ease;
+      }
+      #demo-caption.on { opacity: 1; }
+
+      #demo-intro {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: rgba(8, 11, 24, 0.74);
+        backdrop-filter: blur(3px);
+        transition: opacity 0.5s ease;
+        z-index: 5;
+      }
+      #demo-intro .card {
+        width: 760px;
+        padding: 42px 46px;
+        border-radius: 24px;
+        color: #e8ecff;
+        background:
+          radial-gradient(700px 380px at 8% -20%, rgba(99, 102, 241, 0.5), transparent 62%),
+          radial-gradient(600px 360px at 100% 120%, rgba(139, 92, 246, 0.42), transparent 60%),
+          #0d1226;
+        border: 1px solid rgba(148, 163, 255, 0.26);
+        box-shadow: 0 40px 110px rgba(0, 0, 0, 0.55);
+      }
+      #demo-intro .kicker {
+        font-size: 14px;
+        letter-spacing: 0.22em;
+        text-transform: uppercase;
+        color: #a5b4fc;
+        font-weight: 700;
+      }
+      #demo-intro h1 {
+        margin: 12px 0 10px;
+        font-size: 44px;
+        line-height: 1.08;
+        letter-spacing: -0.03em;
+      }
+      #demo-intro p {
+        margin: 0;
+        color: #a9b4da;
+        font-size: 19px;
+        line-height: 1.45;
+      }
+      #demo-intro .pkg {
+        margin-top: 22px;
+        display: inline-block;
+        font-family: var(--mono);
+        font-size: 14.5px;
+        color: #c7d2fe;
+        border: 1px solid rgba(148, 163, 255, 0.3);
+        background: rgba(13, 18, 38, 0.7);
+        padding: 8px 14px;
+        border-radius: 999px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <div class="grid"></div>
+
+      <div class="topbar">
+        <img src="../../../assets/omagents-icon.png" alt="" />
+        <div class="brand">OmAgents <span>for OpenCode</span></div>
+        <div class="meta" id="demo-meta"></div>
+      </div>
+
+      <div class="term-card">
+        <div class="term-head">
+          <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+          <span class="term-title">opencode — real session, real Job Board</span>
+        </div>
+        <div class="term" id="demo-term"></div>
+      </div>
+
+      <div id="demo-caption"></div>
+
+      <div id="demo-intro">
+        <div class="card">
+          <div class="kicker">OmAgents · OpenCode</div>
+          <h1>Background subagents<br />with a Job Board</h1>
+          <p>Native background tasks, live status, and one durable board that outlives the session.</p>
+          <div class="pkg">npx @omagents/omagents</div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      // Minimal CSI/SGR to HTML conversion. The frames come from
+      // `tmux capture-pane -p -e`, so every color here is a color the real TUI
+      // printed; nothing is restyled by hand.
+      const RESET = { fg: null, bg: null, bold: false, dim: false, italic: false, underline: false, inverse: false }
+      const BASIC = ["#000000", "#c0392b", "#27ae60", "#d4a017", "#3b6fd4", "#8e44ad", "#1f9bb5", "#d0d0d0"]
+      const BASIC_BRIGHT = ["#4a4a4a", "#ff6b6b", "#4ade80", "#fcd34d", "#7aa2f7", "#c084fc", "#67e8f9", "#ffffff"]
+
+      function color256(index) {
+        if (index < 8) return BASIC[index]
+        if (index < 16) return BASIC_BRIGHT[index - 8]
+        if (index >= 232) {
+          const level = 8 + (index - 232) * 10
+          return `rgb(${level},${level},${level})`
+        }
+        const n = index - 16
+        const steps = [0, 95, 135, 175, 215, 255]
+        const r = steps[Math.floor(n / 36)]
+        const g = steps[Math.floor((n % 36) / 6)]
+        const b = steps[n % 6]
+        return `rgb(${r},${g},${b})`
+      }
+
+      function styleFor(style) {
+        let fg = style.fg
+        let bg = style.bg
+        if (style.inverse) [fg, bg] = [bg || "#0d1226", fg || "#ffffff"]
+        const parts = []
+        if (fg) parts.push(`color:${fg}`)
+        if (bg) parts.push(`background:${bg}`)
+        if (style.bold) parts.push("font-weight:700")
+        if (style.dim) parts.push("opacity:.62")
+        if (style.italic) parts.push("font-style:italic")
+        if (style.underline) parts.push("text-decoration:underline")
+        return parts.join(";")
+      }
+
+      function escapeHtml(text) {
+        return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      }
+
+      function applySgr(params, style) {
+        const codes = params === "" ? [0] : params.split(";").map((value) => Number(value || 0))
+        for (let index = 0; index < codes.length; index += 1) {
+          const code = codes[index]
+          if (code === 0) Object.assign(style, RESET)
+          else if (code === 1) style.bold = true
+          else if (code === 2) style.dim = true
+          else if (code === 3) style.italic = true
+          else if (code === 4) style.underline = true
+          else if (code === 7) style.inverse = true
+          else if (code === 22) Object.assign(style, { bold: false, dim: false })
+          else if (code === 23) style.italic = false
+          else if (code === 24) style.underline = false
+          else if (code === 27) style.inverse = false
+          else if (code === 39) style.fg = null
+          else if (code === 49) style.bg = null
+          else if (code === 38 || code === 48) {
+            const key = code === 38 ? "fg" : "bg"
+            if (codes[index + 1] === 2) {
+              style[key] = `rgb(${codes[index + 2]},${codes[index + 3]},${codes[index + 4]})`
+              index += 4
+            } else if (codes[index + 1] === 5) {
+              style[key] = color256(codes[index + 2])
+              index += 2
+            }
+          } else if (code >= 30 && code <= 37) style.fg = BASIC[code - 30]
+          else if (code >= 90 && code <= 97) style.fg = BASIC_BRIGHT[code - 90]
+          else if (code >= 40 && code <= 47) style.bg = BASIC[code - 40]
+          else if (code >= 100 && code <= 107) style.bg = BASIC_BRIGHT[code - 100]
+        }
+      }
+
+      function ansiToHtml(text) {
+        const style = { ...RESET }
+        let html = ""
+        let open = false
+        let buffer = ""
+
+        const flush = () => {
+          if (!buffer) return
+          const css = styleFor(style)
+          html += css ? `<span style="${css}">${escapeHtml(buffer)}</span>` : escapeHtml(buffer)
+          buffer = ""
+        }
+
+        const pattern = /\x1b\[([0-9;]*)m|\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
+        let last = 0
+        let match
+        while ((match = pattern.exec(text)) !== null) {
+          buffer += text.slice(last, match.index)
+          last = pattern.lastIndex
+          if (match[1] !== undefined) {
+            flush()
+            applySgr(match[1], style)
+            open = true
+          }
+          // Other CSI/OSC sequences (cursor movement, window title) are dropped.
+        }
+        buffer += text.slice(last)
+        flush()
+        return open || html ? html : escapeHtml(text)
+      }
+
+      const term = document.getElementById("demo-term")
+      const caption = document.getElementById("demo-caption")
+      const intro = document.getElementById("demo-intro")
+      const meta = document.getElementById("demo-meta")
+
+      window.__demo = {
+        setMeta(value) {
+          meta.textContent = value
+        },
+        setFrame(ansi) {
+          term.innerHTML = ansiToHtml(ansi)
+        },
+        setCaption(value) {
+          caption.textContent = value
+          caption.classList.toggle("on", Boolean(value))
+        },
+        showIntro(value) {
+          intro.style.opacity = value ? "1" : "0"
+        },
+      }
+    </script>
+  </body>
+</html>

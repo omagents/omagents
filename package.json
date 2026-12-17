@@ -2,7 +2,7 @@
   "name": "@omagents/omagents",
   "version": "0.21.2",
   "private": true,
-  "description": "Opencode agent toolkit: bundled skills, MCP servers, parallel execution, and superpowers",
+  "description": "Multi-host agent toolkit: OpenCode, Codex, DeepSeek Harness, and Pi with 34 skills, MCP, and durable background subagents",
   "type": "module",
   "workspaces": [
     "packages/*"
@@ -10,10 +10,14 @@
   "keywords": [
     "opencode",
     "codex",
+    "deepseek-harness",
+    "pi",
     "plugin",
     "skills",
     "mcp",
-    "agents"
+    "agents",
+    "subagents",
+    "job-board"
   ],
   "author": "",
   "license": "MIT",
@@ -29,8 +33,8 @@
     "test:opencode-v2": "node scripts/opencode-v2-board/run.js",
     "release:check": "node scripts/check-release.js",
     "test": "node --test tests/*.test.js && npm test --workspaces --if-present",
-    "format": "prettier --write .opencode/plugins/*.js packages/core/src/*.js packages/core/src/*/*.js packages/core/hooks/*.js packages/core/scripts/*.js packages/core/mcp-servers/search-proxy/*.mjs packages/opencode/src/*.js packages/opencode/bin/*.js packages/codex/src/*.js packages/codex/bin/*.js packages/codex/test/*.js packages/pi/src/*.js packages/pi/bin/*.js packages/pi/test/*.js tests/*.js scripts/*.js scripts/opencode-v2-board/*.js scripts/cache-probe/*.mjs scripts/cache-probe/*.js",
-    "format:check": "prettier --check .opencode/plugins/*.js packages/core/src/*.js packages/core/src/*/*.js packages/core/hooks/*.js packages/core/scripts/*.js packages/core/mcp-servers/search-proxy/*.mjs packages/opencode/src/*.js packages/opencode/bin/*.js packages/codex/src/*.js packages/codex/bin/*.js packages/codex/test/*.js packages/pi/src/*.js packages/pi/bin/*.js packages/pi/test/*.js tests/*.js scripts/*.js scripts/opencode-v2-board/*.js scripts/cache-probe/*.mjs scripts/cache-probe/*.js"
+    "format": "prettier --write .opencode/plugins/*.js packages/core/src/*.js packages/core/src/*/*.js packages/core/hooks/*.js packages/core/scripts/*.js packages/core/mcp-servers/search-proxy/*.mjs packages/opencode/src/*.js packages/opencode/bin/*.js packages/opencode/test/*.js packages/codex/src/*.js packages/codex/bin/*.js packages/codex/test/*.js packages/pi/src/*.js packages/pi/bin/*.js packages/pi/test/*.js tests/*.js scripts/*.js scripts/opencode-v2-board/*.js scripts/cache-probe/*.mjs scripts/cache-probe/*.js",
+    "format:check": "prettier --check .opencode/plugins/*.js packages/core/src/*.js packages/core/src/*/*.js packages/core/hooks/*.js packages/core/scripts/*.js packages/core/mcp-servers/search-proxy/*.mjs packages/opencode/src/*.js packages/opencode/bin/*.js packages/opencode/test/*.js packages/codex/src/*.js packages/codex/bin/*.js packages/codex/test/*.js packages/pi/src/*.js packages/pi/bin/*.js packages/pi/test/*.js tests/*.js scripts/*.js scripts/opencode-v2-board/*.js scripts/cache-probe/*.mjs scripts/cache-probe/*.js"
   },
   "devDependencies": {
     "playwright": "^1.66.0",

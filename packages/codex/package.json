@@ -1,7 +1,8 @@
 {
   "name": "@omagents/omagents-codex",
   "version": "0.21.2",
-  "description": "Codex agent toolkit: bundled skills, MCP servers, native subagents, and superpowers",
+  "description": "Codex plugin with 34 skills, the shared MCP catalog, and the automatic Search Proxy — native subagents untouched.",
+  "homepage": "https://github.com/omagents/omagents/tree/main/packages/codex#readme",
   "type": "module",
   "main": "src/setup.js",
   "bin": {
@@ -9,20 +10,27 @@
   },
   "files": [
     "bin/",
-    "src/"
+    "src/",
+    "README.md"
   ],
   "keywords": [
     "codex",
+    "codex-cli",
+    "codex-plugin",
     "plugin",
     "skills",
     "mcp",
-    "agents"
+    "agents",
+    "subagents",
+    "agent-skills",
+    "superpowers"
   ],
-  "author": "",
+  "author": "OmAgents",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/omagents/omagents"
+    "url": "https://github.com/omagents/omagents",
+    "directory": "packages/codex"
   },
   "dependencies": {
     "@omagents/core": "0.21.2"
