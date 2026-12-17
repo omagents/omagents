@@ -9,7 +9,7 @@ import { renderSkillForHost } from "../packages/core/src/skills/render.js"
 const ROOT = path.resolve(import.meta.dirname, "..")
 const CORE_PATHS = getCorePaths()
 const SKILLS_DIR = CORE_PATHS.skillsDir
-const HOSTS = ["opencode-v1", "opencode-v2", "codex", "dsh"]
+const HOSTS = ["opencode-v1", "opencode-v2", "codex", "dsh", "pi"]
 
 function getSkillDirs() {
   return fs
@@ -137,7 +137,7 @@ test("skills directory exists in Core", () => {
   assert.ok(fs.existsSync(SKILLS_DIR))
 })
 
-test("skill discovery and rendering support exactly the four explicit hosts", () => {
+test("skill discovery and rendering support exactly the five explicit hosts", () => {
   for (const host of HOSTS) {
     const definitions = listSkillDefinitions({ host })
     assert.ok(definitions.some((skill) => skill.name === "parallel-execution"))

@@ -7,6 +7,7 @@ import path from "node:path"
 import {
   listSkillDefinitions,
   renderSkillForHost,
+  SKILL_HOSTS,
   SUPERPOWERS_DOCS_PATH_PREFERENCE,
 } from "../src/index.js"
 
@@ -411,6 +412,30 @@ test("the V1 documentation preference states the legacy-tree rule", () => {
   // system-prompt preference is the only delivery channel on that host.
   assert.match(SUPERPOWERS_DOCS_PATH_PREFERENCE, /read-only history/)
   assert.match(SUPERPOWERS_DOCS_PATH_PREFERENCE, /docs\/superpowers/)
+})
+
+test("pi is an explicit fifth host with Pi-native MCP spellings", () => {
+  assert.deepEqual([...SKILL_HOSTS], ["opencode-v1", "opencode-v2", "codex", "dsh", "pi"])
+  const definition = listSkillDefinitions({ host: "pi" }).find(
+    (entry) => entry.source === "omagents" && entry.id === "deep-research"
+  )
+  assert.ok(definition, "pi discovery must include deep-research")
+  const rendered = renderSkillForHost(definition, "pi")
+  assert.equal(rendered.host, "pi")
+  assert.match(rendered.content, /mcp__websearch__search/)
+  assert.match(rendered.content, /mcp__github__search_code/)
+  assert.doesNotMatch(rendered.content, /tools\.websearch\.search/)
+  assert.doesNotMatch(rendered.content, /subagent\([^\n)]*background\s*:/i)
+})
+
+test("generic Proxy tool names render as Pi MCP names for the pi host", (t) => {
+  const source = "Search: `websearch_search`\nFetch: `websearch_fetch`\n"
+  const definition = makeSkillFixture(t, "omagents", source)
+
+  assert.equal(
+    renderSkillForHost(definition, "pi").body,
+    "Search: `mcp__websearch__search`\nFetch: `mcp__websearch__fetch`\n"
+  )
 })
 
 test("listSkillDefinitions isolates one unreadable skill when onError is supplied", (t) => {

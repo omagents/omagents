@@ -3,7 +3,13 @@ import path from "node:path"
 
 import { AGENT_VENV, AGENT_VENV_BIN, getVenvPython } from "../../hooks/python-env.js"
 
-export const SKILL_HOSTS = Object.freeze(["opencode-v1", "opencode-v2", "codex", "dsh"])
+export const SKILL_HOSTS = Object.freeze([
+  "opencode-v1",
+  "opencode-v2",
+  "codex",
+  "dsh",
+  "pi",
+])
 
 export const SUPERPOWERS_DOCS_PATH_PREFERENCE =
   "User documentation-path preference for every Superpowers skill: replace every `docs/superpowers` path prefix with `docs`, preserving all following directories (for example, `docs/specs/` and `docs/plans/`). Apply this rule to every current or future subdirectory. When the project already contains a legacy `docs/superpowers` tree, treat it as read-only history: new documents always go under the flattened `docs/` paths, and existing documents are never migrated or moved."
@@ -121,12 +127,49 @@ const DSH_TOOL_MAPPING = {
   github_list_releases: "mcp__github__list_releases",
 }
 
+// Pi registers every MCP server tool as `mcp__<server>__<tool>` and has no
+// native web-search or skill tool of its own, so the generic Proxy identifiers
+// and the GitHub/Codegraph catalog map straight to their Pi tool names. Pi's
+// built-in tools are already lowercase (`read`, `write`, `edit`, `bash`,
+// `grep`, `find`, `ls`), so native tool names stay untouched. `load_skill` is
+// deliberately absent: `officecli load_skill <name>` is a CLI subcommand, not
+// a model tool.
+const PI_TOOL_MAPPING = {
+  websearch_search: "mcp__websearch__search",
+  websearch_fetch: "mcp__websearch__fetch",
+  websearch_web_search_exa: "mcp__websearch__web_search_exa",
+  websearch_web_fetch_exa: "mcp__websearch__web_fetch_exa",
+  webfetch: "mcp__websearch__web_fetch_exa",
+  keenable_search_web_pages: "mcp__keenable__search_web_pages",
+  keenable_fetch_page_content: "mcp__keenable__fetch_page_content",
+  "youdotcom_you-search": "mcp__youdotcom__you-search",
+  "youdotcom_you-extract": "mcp__youdotcom__you-extract",
+  codegraph_codegraph_explore: "mcp__codegraph__codegraph_explore",
+  github_list_issues: "mcp__github__list_issues",
+  github_issue_read: "mcp__github__issue_read",
+  github_search_issues: "mcp__github__search_issues",
+  github_issue_write: "mcp__github__issue_write",
+  github_add_issue_comment: "mcp__github__add_issue_comment",
+  github_create_pull_request: "mcp__github__create_pull_request",
+  github_pull_request_read: "mcp__github__pull_request_read",
+  github_update_pull_request: "mcp__github__update_pull_request",
+  github_update_pull_request_branch: "mcp__github__update_pull_request_branch",
+  github_pull_request_review_write: "mcp__github__pull_request_review_write",
+  github_add_comment_to_pending_review: "mcp__github__add_comment_to_pending_review",
+  github_merge_pull_request: "mcp__github__merge_pull_request",
+  github_add_reply_to_pull_request_comment: "mcp__github__add_reply_to_pull_request_comment",
+  github_search_code: "mcp__github__search_code",
+  github_search_pull_requests: "mcp__github__search_pull_requests",
+  github_list_releases: "mcp__github__list_releases",
+}
+
 // Hosts are explicit API inputs. Never infer a host from the runtime or cwd.
 const TOOL_MAPPINGS = {
   "opencode-v1": {},
   "opencode-v2": OPENCODE_V2_TOOL_MAPPING,
   codex: CODEX_TOOL_MAPPING,
   dsh: DSH_TOOL_MAPPING,
+  pi: PI_TOOL_MAPPING,
 }
 
 const SORTED_TOOL_NAMES = Object.fromEntries(
