@@ -113,15 +113,17 @@ test("cancel is a no-op after the child already exited", async () => {
 })
 
 test("a child that never settles is failed by the task timeout", async () => {
-  const { exits, children } = startFixture("hang", { taskTimeoutMs: 80, killTimeoutMs: 80 })
+  // A one-second deadline gives the fixture time to install its SIGTERM handler,
+  // so this test really proves the SIGKILL escalation rather than Node startup.
+  const { exits, children } = startFixture("hang", { taskTimeoutMs: 1000, killTimeoutMs: 80 })
   await waitFor(() => exits.length === 1)
 
   assert.equal(exits[0].state, "failed")
   assert.equal(exits[0].error.code, "CHILD_TIMEOUT")
-  // The fixture ignores SIGTERM, so the deadline only guarantees termination
-  // because the runner escalates to SIGKILL afterwards.
   await waitFor(() => children[0].exitCode !== null || children[0].signalCode !== null)
   assert.ok(children[0].exitCode !== null || children[0].signalCode !== null)
+  // Windows terminates on SIGTERM, so only POSIX can observe the escalation.
+  if (process.platform !== "win32") assert.equal(children[0].signalCode, "SIGKILL")
 })
 
 test("the task timeout defaults to one hour and non-positive values disable it", () => {

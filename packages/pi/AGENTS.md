@@ -50,9 +50,12 @@ and `packages/core/AGENTS.md` first.
   live Pi process keeps an in-memory Board for its own children and never reconciles
   or writes the profile file. An unwritable config directory falls back to the same
   in-memory Board instead of removing the Board. An unreadable or empty lock is held
-  for a short grace window before takeover. Never scan PIDs to infer success, reattach
-  pipes, or adopt another process's job. If a lock from an unprobeable host survives a
-  crash, delete it manually once no Pi process is running.
+  for a short grace window before takeover. Every save re-reads the lock and refuses
+  to write when it names another process, so a lost lock degrades that Board instead
+  of clobbering the owner's file. Ownership compares host before PID, because a shared
+  network profile can show the same PID on two machines. Never scan PIDs to infer
+  success, reattach pipes, or adopt another process's job. If a lock from an
+  unprobeable host survives a crash, delete it manually once no Pi process is running.
 - Restart reconciliation marks unfinished jobs `interrupted` with a `HOST_RESTARTED`
   diagnostic, and only the lock owner performs it.
 - Pi has no acknowledgement boundary. New outcomes become `injected` only; the adapter

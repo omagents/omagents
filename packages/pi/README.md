@@ -53,8 +53,10 @@ is `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
   `cancelling` until the child exits.
 - The profile has one durable writer: opening the Board claims
   `omagents/job-board.lock`. The lock is published atomically, and an unwritable
-  config directory falls back to the same in-memory Board. A second live Pi process
-  keeps an in-memory Board for its own jobs instead of reconciling or overwriting the
+  config directory falls back to the same in-memory Board. Every save re-reads the
+  lock and refuses to write when it names another process, so a lost lock degrades
+  that Board instead of overwriting the owner's file. A second live Pi process keeps
+  an in-memory Board for its own jobs instead of reconciling or overwriting the
   profile file. A lock whose owner is gone is taken over; if a crash on another host
   leaves a lock that cannot be probed, delete `omagents/job-board.lock` manually once
   no Pi process is running.

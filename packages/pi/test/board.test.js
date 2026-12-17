@@ -303,6 +303,110 @@ test("an empty or partial lock is held during the grace window, then taken over"
   assert.equal(fs.existsSync(lockPath), false)
 })
 
+test("a lock with this PID on another host is foreign, not ours", (t) => {
+  const configDir = makeConfigDir(t)
+  const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true })
+  const content = `${JSON.stringify({ pid: 424242, hostname: "other-host", acquiredAt: "x" })}\n`
+  fs.writeFileSync(lockPath, content)
+
+  const result = claimJobBoardLock({
+    lockPath,
+    pid: 424242,
+    hostname: "this-host",
+    processAlive: () => true,
+  })
+  assert.equal(result.owned, false)
+  assert.equal(fs.readFileSync(lockPath, "utf8"), content)
+
+  const localPath = path.join(configDir, "other", JOB_BOARD_LOCK)
+  fs.mkdirSync(path.dirname(localPath), { recursive: true })
+  fs.writeFileSync(
+    localPath,
+    `${JSON.stringify({ pid: 424242, hostname: "this-host", acquiredAt: "old" })}\n`
+  )
+  const reclaimed = claimJobBoardLock({
+    lockPath: localPath,
+    pid: 424242,
+    hostname: "this-host",
+    processAlive: () => true,
+  })
+  assert.equal(reclaimed.owned, true)
+  releaseJobBoardLock(localPath, { pid: 424242, hostname: "this-host" })
+})
+
+test("a store construction failure releases the claimed lock", async (t) => {
+  const configDir = makeConfigDir(t)
+  const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
+  const brokenCore = {
+    ...core,
+    JsonJobStore: class {
+      constructor() {
+        throw new Error("store boom")
+      }
+    },
+  }
+
+  await assert.rejects(
+    createPiBoard({ core: brokenCore, configDir, runner: createFakeRunner() }),
+    /store boom/
+  )
+  assert.equal(fs.existsSync(lockPath), false)
+
+  const recovered = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  assert.equal(recovered.persistence, "durable")
+  await recovered.dispose()
+})
+
+test("a reconciliation failure releases the claimed lock", async (t) => {
+  const configDir = makeConfigDir(t)
+  const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
+  const brokenCore = {
+    ...core,
+    JobBoard: {
+      open: async () => ({
+        list: () => [{ id: "job-1", executionState: "running" }],
+        markTerminal() {
+          throw new Error("reconcile boom")
+        },
+      }),
+    },
+  }
+
+  await assert.rejects(
+    createPiBoard({ core: brokenCore, configDir, runner: createFakeRunner() }),
+    /reconcile boom/
+  )
+  assert.equal(fs.existsSync(lockPath), false)
+
+  const recovered = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  assert.equal(recovered.persistence, "durable")
+  await recovered.dispose()
+})
+
+test("saves are refused once the lock names another process", async (t) => {
+  const configDir = makeConfigDir(t)
+  const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
+  const piBoard = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  await piBoard.board.flush()
+
+  fs.writeFileSync(
+    lockPath,
+    `${JSON.stringify({ pid: 424242, hostname: os.hostname(), acquiredAt: "now" })}\n`
+  )
+  piBoard.board.markTerminal(job.id, { state: "completed", resultSummary: "lost" })
+
+  await assert.rejects(piBoard.board.flush(), /no longer held/)
+  const stored = JSON.parse(
+    fs.readFileSync(path.join(configDir, "omagents", "job-board.json"), "utf8")
+  )
+  assert.equal(stored.jobs.find((entry) => entry.id === job.id).executionState, "running")
+
+  await assert.rejects(piBoard.dispose())
+  assert.equal(fs.existsSync(lockPath), true)
+})
+
 test("an unusable config directory degrades to the in-memory board", async (t) => {
   const parent = makeConfigDir(t)
   const configDir = path.join(parent, "not-a-directory")

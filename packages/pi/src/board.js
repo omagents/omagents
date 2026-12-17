@@ -112,9 +112,10 @@ function publishLockFile(lockPath, content) {
 function isForeignOwner({ owner, pid, hostname, processAlive, lockPath }) {
   if (heldLocks.has(lockPath)) return true
   if (!owner) return false
-  if (owner.pid === pid) return false
-  // A lock from another host cannot be checked for liveness; treat it as live.
+  // Host identity is checked first: a shared profile can see the same PID on
+  // two machines, and that PID is not this process.
   if (owner.hostname !== undefined && owner.hostname !== hostname) return true
+  if (owner.pid === pid) return false
   return processAlive(owner.pid)
 }
 
@@ -130,27 +131,46 @@ function moveLockForTakeover(lockPath) {
 }
 
 function restoreLock(lockPath, claimPath) {
+  // The moved lock belongs to a live writer that replaced the stale one between
+  // our read and our rename. Put it back unconditionally: a newer claimant that
+  // slipped into the gap keeps running, but its fenced store refuses to write
+  // while the lock names the restored owner.
   try {
-    fs.linkSync(claimPath, lockPath)
+    fs.renameSync(claimPath, lockPath)
   } catch (error) {
-    if (error?.code === "EEXIST") {
-      // A third process republished while we verified; leave its lock in place
-      // rather than overwriting a live writer.
-    } else if (LINK_UNSUPPORTED.has(error?.code)) {
-      try {
-        fs.copyFileSync(claimPath, lockPath, fs.constants.COPYFILE_EXCL)
-      } catch (copyError) {
-        if (copyError?.code !== "EEXIST") throw copyError
+    if (error?.code !== "ENOENT") throw error
+  }
+}
+
+/**
+ * Refuse to persist when the lock no longer names this process.
+ *
+ * A file lock cannot make removal and publication a single atomic step, so a
+ * pathological three-way takeover can leave a Board that believes it owns the
+ * profile while the lock names another writer. Checking ownership on every save
+ * turns that case into a degraded, in-memory Board instead of a clobbered file.
+ */
+function createFencedStore(store, { lockPath, pid, hostname }) {
+  function ownsLock() {
+    const owner = readLockOwner(lockPath)
+    return Boolean(
+      owner && owner.pid === pid && (owner.hostname === undefined || owner.hostname === hostname)
+    )
+  }
+
+  return {
+    load: () => store.load(),
+    save(snapshot) {
+      if (!ownsLock()) {
+        return Promise.reject(new Error("Pi Job Board lock is no longer held by this process"))
       }
-    } else {
-      throw error
-    }
-  } finally {
-    try {
-      fs.unlinkSync(claimPath)
-    } catch {
-      // The claim file is disposable.
-    }
+      return store.save(snapshot)
+    },
+    flush: () => store.flush(),
+    close: () => store.close(),
+    get diagnostics() {
+      return store.diagnostics
+    },
   }
 }
 
@@ -276,10 +296,17 @@ export async function createPiBoard({
   let store
   try {
     store = ownership.owned
-      ? new core.JsonJobStore({
-          filePath: path.join(configDir, "omagents", "job-board.json"),
-          clock,
-        })
+      ? createFencedStore(
+          new core.JsonJobStore({
+            filePath: path.join(configDir, "omagents", "job-board.json"),
+            clock,
+          }),
+          {
+            lockPath,
+            pid,
+            hostname,
+          }
+        )
       : undefined
     board = store
       ? await core.JobBoard.open({ store, clock, idGenerator })

@@ -335,6 +335,36 @@ test("an isolated board warns once and /ps explains that jobs are not persisted"
   assert.match(ctx.notices[0][0], /not persisted/)
 })
 
+test("an unusable config directory warns once and /ps reports it", async (t) => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-extension-"))
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }))
+  const configDir = path.join(parent, "not-a-directory")
+  fs.writeFileSync(configDir, "blocked")
+
+  const errorSpy = t.mock.method(console, "error", () => {})
+  const pi = createFakePi()
+  extension(pi, makeOptions(t, { configDir }))
+  const ctx = makeCtx("p1")
+
+  await start(pi, ctx)
+  await start(pi, ctx)
+  assert.equal(errorSpy.mock.callCount(), 1)
+  assert.match(errorSpy.mock.calls[0].arguments.join(" "), /is unavailable/)
+
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.equal(launched.details.executionState, "running")
+
+  await pi.commands.ps.handler("", ctx)
+  assert.match(ctx.notices[0][0], /In-memory Job Board/)
+  assert.match(ctx.notices[0][0], /unavailable/)
+})
+
 test("a child role keeps skills and MCP but registers no board tools or command", async (t) => {
   const pi = createFakePi()
   extension(

@@ -332,6 +332,12 @@ live process on a different host cannot be probed for liveness and is treated
 as live; the documented recovery is to delete `job-board.lock` manually once no
 Pi process is running on that host.
 
+Every durable save re-reads the lock and refuses to write when it names another
+process, so a Board that loses ownership degrades to its in-memory state rather
+than overwriting the owner's profile file. Ownership checks compare the host
+before the PID, because two machines sharing a network profile can see the same
+PID.
+
 Only the writer reconciles. On `session_start`, any job left in `running` or
 `cancelling` in the profile file becomes `interrupted` with an explicit
 `HOST_RESTARTED` diagnostic. Liveness is checked solely to decide whether a
