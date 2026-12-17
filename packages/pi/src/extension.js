@@ -1,5 +1,6 @@
 import * as core from "@omagents/core"
 
+import { injectContract } from "./contract.js"
 import { registerPiMcp } from "./mcp.js"
 import { injectPath, piConfigDir, provisionBasePython } from "./runtime.js"
 import { materializePiSkills } from "./skills.js"
@@ -40,6 +41,8 @@ export default function omagentsPiExtension(pi, options = {}) {
     }
     return { skillPaths }
   })
+
+  pi.on("context", async (event) => injectContract(event.messages))
 
   pi.on("session_start", async () => {
     void provisionBasePython(
