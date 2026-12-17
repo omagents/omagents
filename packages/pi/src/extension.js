@@ -1,23 +1,30 @@
-import os from "node:os"
-import path from "node:path"
-
 import * as core from "@omagents/core"
 
+import { registerPiMcp } from "./mcp.js"
+import { injectPath, piConfigDir, provisionBasePython } from "./runtime.js"
 import { materializePiSkills } from "./skills.js"
-
-export function resolvePiConfigDir(env = process.env) {
-  return env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent")
-}
 
 /**
  * Pi extension entry. Pi calls this factory with its ExtensionAPI object.
  *
  * The extension never injects skill bodies; `resources_discover` points Pi at
  * the rendered catalog and Pi loads a body only when the model asks for it.
+ * MCP registration and PATH injection happen once at load; the Python base is
+ * provisioned in the background on the first session and never blocks it.
  */
 export default function omagentsPiExtension(pi, options = {}) {
-  const configDir = options.configDir ?? resolvePiConfigDir()
+  const env = options.env ?? process.env
+  const configDir = options.configDir ?? piConfigDir(env)
   const coreModule = options.core ?? core
+
+  injectPath(env, options.pathDirs ? { dirs: options.pathDirs } : undefined)
+
+  try {
+    registerPiMcp(pi, { env, core: coreModule })
+  } catch (error) {
+    // A bad provider setting degrades MCP only; the session still starts.
+    console.error(`[omagents] MCP registration failed: ${error.message}`)
+  }
 
   pi.on("resources_discover", async () => {
     const { skillPaths, failures } = materializePiSkills({
@@ -32,5 +39,11 @@ export default function omagentsPiExtension(pi, options = {}) {
       console.error(`[omagents] Pi skill ${failure.id} is unavailable:`, failure.error.message)
     }
     return { skillPaths }
+  })
+
+  pi.on("session_start", async () => {
+    void provisionBasePython(
+      options.ensureBaseEnvironment ? { ensure: options.ensureBaseEnvironment } : undefined
+    )
   })
 }
