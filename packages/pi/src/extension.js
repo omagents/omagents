@@ -1,9 +1,12 @@
 import * as core from "@omagents/core"
 
-import { injectContract } from "./contract.js"
+import { createPiBoard } from "./board.js"
+import { injectContract, insertNote } from "./contract.js"
 import { registerPiMcp } from "./mcp.js"
+import { createChildRunner } from "./runner.js"
 import { injectPath, piConfigDir, provisionBasePython } from "./runtime.js"
 import { materializePiSkills } from "./skills.js"
+import { registerPiTools } from "./tools.js"
 
 /**
  * Pi extension entry. Pi calls this factory with its ExtensionAPI object.
@@ -12,11 +15,45 @@ import { materializePiSkills } from "./skills.js"
  * the rendered catalog and Pi loads a body only when the model asks for it.
  * MCP registration and PATH injection happen once at load; the Python base is
  * provisioned in the background on the first session and never blocks it.
+ *
+ * A child session (`OMAGENTS_PI_ROLE=subagent`) still receives skills, MCP,
+ * PATH, and the routing contract, but never registers Board tools or opens a
+ * nested Board.
  */
 export default function omagentsPiExtension(pi, options = {}) {
   const env = options.env ?? process.env
   const configDir = options.configDir ?? piConfigDir(env)
   const coreModule = options.core ?? core
+  const isSubagent = env.OMAGENTS_PI_ROLE === "subagent"
+  const runner = options.runner ?? createChildRunner({ env })
+
+  let boardPromise
+  let activeSessionId
+
+  function ensureBoard() {
+    if (isSubagent) return Promise.resolve(undefined)
+    if (!boardPromise) {
+      boardPromise = createPiBoard({
+        core: coreModule,
+        configDir,
+        runner,
+        clock: options.clock,
+        idGenerator: options.idGenerator,
+      }).catch((error) => {
+        boardPromise = undefined
+        throw error
+      })
+    }
+    return boardPromise
+  }
+
+  function currentSessionId(ctx) {
+    try {
+      return ctx?.sessionManager?.getSessionId?.() ?? activeSessionId
+    } catch {
+      return activeSessionId
+    }
+  }
 
   injectPath(env, options.pathDirs ? { dirs: options.pathDirs } : undefined)
 
@@ -42,11 +79,79 @@ export default function omagentsPiExtension(pi, options = {}) {
     return { skillPaths }
   })
 
-  pi.on("context", async (event) => injectContract(event.messages))
-
-  pi.on("session_start", async () => {
+  pi.on("session_start", async (_event, ctx) => {
+    activeSessionId = currentSessionId(ctx) ?? activeSessionId
+    if (!isSubagent) {
+      try {
+        await ensureBoard()
+      } catch (error) {
+        console.error(`[omagents] Job Board unavailable: ${error.message}`)
+      }
+    }
     void provisionBasePython(
       options.ensureBaseEnvironment ? { ensure: options.ensureBaseEnvironment } : undefined
     )
+  })
+
+  pi.on("context", async (event, ctx) => {
+    activeSessionId = currentSessionId(ctx) ?? activeSessionId
+    const withContract = injectContract(event.messages)
+    let messages = withContract?.messages ?? event.messages
+    let changed = Boolean(withContract)
+
+    if (!isSubagent) {
+      try {
+        const board = await ensureBoard()
+        const parentSessionId = currentSessionId(ctx)
+        if (board && parentSessionId) {
+          const block = board.contextBlock(parentSessionId)
+          if (block.text) {
+            messages = insertNote(messages, block.text)
+            changed = true
+            // The complete block is now in the request being assembled.
+            board.markInjected(block.pendingIds)
+          }
+        }
+      } catch (error) {
+        console.error(`[omagents] Job Board context unavailable: ${error.message}`)
+      }
+    }
+
+    return changed ? { messages } : undefined
+  })
+
+  if (!isSubagent) {
+    registerPiTools(pi, {
+      core: coreModule,
+      ensureBoard,
+      getSessionId: () => activeSessionId,
+    })
+
+    if (typeof pi.registerCommand === "function") {
+      pi.registerCommand("ps", {
+        description: "Show the background Job Board for this session",
+        handler: async (_args, ctx) => {
+          let text = "No background tasks."
+          try {
+            const board = await ensureBoard()
+            const parentSessionId = currentSessionId(ctx)
+            if (board && parentSessionId) text = board.snapshotText(parentSessionId)
+          } catch (error) {
+            text = `Job Board unavailable: ${error.message}`
+          }
+          ctx?.ui?.notify?.(text, "info")
+        },
+      })
+    }
+  }
+
+  pi.on("session_shutdown", async () => {
+    const pending = boardPromise
+    boardPromise = undefined
+    try {
+      await (await pending)?.dispose?.()
+    } catch (error) {
+      console.error(`[omagents] Job Board disposal failed: ${error.message}`)
+    }
   })
 }

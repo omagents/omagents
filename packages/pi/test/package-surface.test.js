@@ -19,6 +19,7 @@ test("Pi package declares one extension, one CLI, and an exact Core dependency",
   assert.equal(pkg.dependencies["@omagents/core"], pkg.version)
   assert.equal(pkg.dependencies["@earendil-works/pi-coding-agent"], undefined)
   assert.equal(pkg.peerDependencies["@earendil-works/pi-coding-agent"], "*")
+  assert.equal(pkg.peerDependencies.typebox, "*")
   assert.equal(pkg.engines.pi, ">=1.10.0 <2")
   assert.deepEqual(pkg.files, ["bin/", "src/", "README.md"])
   assert.equal(pkg.scripts.test, "node --test test/*.test.js")

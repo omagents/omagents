@@ -51,6 +51,27 @@ function isCompactionSummary(message) {
   return message?.role === "compactionSummary" || message?.type === "compactionSummary"
 }
 
+function noteMessage(text) {
+  return { role: "user", content: [{ type: "text", text }], timestamp: Date.now() }
+}
+
+/**
+ * Insert a transient provider-only note after leading compaction summaries and
+ * after the routing contract, so the contract always stays first. Pi never
+ * persists messages returned from `context`, so notes are re-injected per
+ * request rather than accumulated in history.
+ */
+export function insertNote(messages, text) {
+  if (!Array.isArray(messages)) return undefined
+  let insertAt = 0
+  while (insertAt < messages.length && isCompactionSummary(messages[insertAt])) insertAt += 1
+  if (insertAt < messages.length && messageText(messages[insertAt]).includes(CONTRACT_MARKER)) {
+    insertAt += 1
+  }
+
+  return [...messages.slice(0, insertAt), noteMessage(text), ...messages.slice(insertAt)]
+}
+
 /**
  * Return a message list with the compact contract inserted after any leading
  * compaction summaries, or `undefined` when it is already present or another

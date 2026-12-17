@@ -10,9 +10,13 @@ import extension from "../src/extension.js"
 
 function createFakePi() {
   const handlers = new Map()
+  const tools = {}
+  const commands = {}
   const registered = {}
   return {
     handlers,
+    tools,
+    commands,
     registered,
     on(event, handler) {
       handlers.set(event, handler)
@@ -20,10 +24,43 @@ function createFakePi() {
     registerMcpServer(name, config) {
       registered[name] = config
     },
+    registerTool(definition) {
+      tools[definition.name] = definition
+    },
+    registerCommand(name, definition) {
+      commands[name] = definition
+    },
   }
 }
 
-function makeOptions(t) {
+function createFakeRunner() {
+  const started = []
+  return {
+    started,
+    get last() {
+      return started[started.length - 1]
+    },
+    start(options) {
+      const entry = {
+        options,
+        cancelled: 0,
+        exited: false,
+        emitExit(event) {
+          if (entry.exited) throw new Error("onExit called twice")
+          entry.exited = true
+          options.onExit(event)
+        },
+        cancel() {
+          entry.cancelled += 1
+        },
+      }
+      started.push(entry)
+      return { cancel: () => entry.cancel() }
+    },
+  }
+}
+
+function makeOptions(t, overrides = {}) {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-extension-"))
   t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
   return {
@@ -31,7 +68,30 @@ function makeOptions(t) {
     version: "9.9.9",
     env: { PATH: process.env.PATH, OMAGENTS_SEARCH_PROVIDER: "auto" },
     ensureBaseEnvironment: async () => ({}),
+    runner: createFakeRunner(),
+    ...overrides,
   }
+}
+
+function makeCtx(sessionId, extra = {}) {
+  const notices = []
+  return {
+    notices,
+    cwd: "/work",
+    model: { provider: "p", id: "m" },
+    thinkingLevel: "low",
+    sessionManager: { getSessionId: () => sessionId },
+    ui: { notify: (text, level) => notices.push([text, level]) },
+    ...extra,
+  }
+}
+
+async function start(api, ctx) {
+  await api.handlers.get("session_start")({ reason: "startup" }, ctx)
+}
+
+function statusOf(toolResult) {
+  return JSON.parse(toolResult.content[0].text)
 }
 
 test("the extension wires MCP, lazy skills, the contract, and first-session Python", async (t) => {
@@ -56,8 +116,9 @@ test("the extension wires MCP, lazy skills, the contract, and first-session Pyth
 
 test("an invalid search provider degrades MCP only, never the session", async (t) => {
   const pi = createFakePi()
-  const options = makeOptions(t)
-  options.env = { PATH: process.env.PATH, OMAGENTS_SEARCH_PROVIDER: "bing" }
+  const options = makeOptions(t, {
+    env: { PATH: process.env.PATH, OMAGENTS_SEARCH_PROVIDER: "bing" },
+  })
   const logged = []
   const original = console.error
   console.error = (message) => logged.push(String(message))
@@ -66,6 +127,207 @@ test("an invalid search provider degrades MCP only, never the session", async (t
   assert.doesNotThrow(() => extension(pi, options))
   assert.deepEqual(pi.registered, {})
   assert.ok(logged.some((line) => line.includes("MCP registration failed")))
+})
+
+test("registers board tools, starts a real child, and returns immediately", async (t) => {
+  const pi = createFakePi()
+  const options = makeOptions(t)
+  extension(pi, options)
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+
+  assert.deepEqual(Object.keys(pi.tools).sort(), ["cancel_task", "parallel_status", "subagent"])
+  assert.ok(pi.commands.ps)
+
+  const result = await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.match(result.content[0].text, /background/i)
+  assert.equal(result.details.executionState, "running")
+  assert.equal(options.runner.started.length, 1)
+
+  const status = statusOf(
+    await pi.tools.parallel_status.execute("t2", {}, undefined, undefined, ctx)
+  )
+  assert.equal(status.tasks[0].id, result.details.jobId)
+  assert.equal(status.tasks[0].executionState, "running")
+})
+
+test("context injects one complete outcome block and then marks it injected", async (t) => {
+  const pi = createFakePi()
+  const options = makeOptions(t)
+  extension(pi, options)
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+
+  await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+
+  const first = await pi.handlers.get("context")(
+    {
+      messages: [{ role: "user", content: [{ type: "text", text: "carry on" }] }],
+    },
+    ctx
+  )
+  const text = first.messages.map((message) => JSON.stringify(message)).join("\n")
+  assert.match(text, /omagents:pi-routing-contract/)
+  assert.match(text, /#### Pending outcomes/)
+  assert.match(text, /Result: done/)
+  assert.match(text, /no acknowledgement boundary/)
+
+  const status = statusOf(
+    await pi.tools.parallel_status.execute("t2", {}, undefined, undefined, ctx)
+  )
+  assert.equal(status.pendingOutcomes, 0)
+  assert.equal(status.tasks[0].notificationState, "injected")
+  assert.notEqual(status.tasks[0].notificationState, "acknowledged")
+
+  const second = await pi.handlers.get("context")({ messages: first.messages }, ctx)
+  assert.equal(second, undefined)
+})
+
+test("cancellation returns the current record and settles only after exit", async (t) => {
+  const pi = createFakePi()
+  const options = makeOptions(t)
+  extension(pi, options)
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  const cancelled = await pi.tools.cancel_task.execute(
+    "t2",
+    { jobId: launched.details.jobId },
+    undefined,
+    undefined,
+    ctx
+  )
+
+  assert.match(cancelled.content[0].text, /cancelling/)
+  assert.equal(cancelled.details.executionState, "cancelling")
+  assert.equal(options.runner.last.cancelled, 1)
+
+  await pi.tools.cancel_task.execute(
+    "t3",
+    { jobId: launched.details.jobId },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.equal(options.runner.last.cancelled, 1, "a repeated cancellation sends no second signal")
+
+  options.runner.last.emitExit({ state: "cancelled" })
+  const status = statusOf(
+    await pi.tools.parallel_status.execute("t4", {}, undefined, undefined, ctx)
+  )
+  assert.equal(status.tasks[0].executionState, "cancelled")
+})
+
+test("an unknown job is an error, not a fabricated cancellation", async (t) => {
+  const pi = createFakePi()
+  extension(pi, makeOptions(t))
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+
+  const result = await pi.tools.cancel_task.execute(
+    "t1",
+    { jobId: "missing" },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.equal(result.isError, true)
+  assert.match(result.content[0].text, /Unknown job/)
+})
+
+test("/ps prints the calling session's board without a model prompt", async (t) => {
+  const pi = createFakePi()
+  const options = makeOptions(t)
+  extension(pi, options)
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+
+  await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+
+  await pi.commands.ps.handler("", ctx)
+  assert.equal(ctx.notices.length, 1)
+  assert.match(ctx.notices[0][0], /\| Alias \| Agent \| Status \| Elapsed \| Description \|/)
+  assert.match(ctx.notices[0][0], /\| scan \|/)
+  assert.match(ctx.notices[0][0], /Outcomes/)
+
+  const other = makeCtx("p2")
+  await pi.commands.ps.handler("", other)
+  assert.equal(other.notices[0][0], "No background tasks.")
+})
+
+test("a child role keeps skills and MCP but registers no board tools or command", async (t) => {
+  const pi = createFakePi()
+  extension(
+    pi,
+    makeOptions(t, {
+      env: {
+        PATH: process.env.PATH,
+        OMAGENTS_SEARCH_PROVIDER: "auto",
+        OMAGENTS_PI_ROLE: "subagent",
+      },
+    })
+  )
+  const ctx = makeCtx("child")
+  await start(pi, ctx)
+
+  assert.deepEqual(Object.keys(pi.tools), [])
+  assert.deepEqual(Object.keys(pi.commands), [])
+  assert.ok(pi.registered.websearch)
+
+  const injected = await pi.handlers.get("context")({ messages: [] }, ctx)
+  assert.match(injected.messages[0].content[0].text, /omagents:pi-routing-contract/)
+})
+
+test("session shutdown interrupts live jobs and clears the instance", async (t) => {
+  const pi = createFakePi()
+  const options = makeOptions(t)
+  extension(pi, options)
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+
+  await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.equal(options.runner.last.cancelled, 0)
+
+  await pi.handlers.get("session_shutdown")({ reason: "quit" }, ctx)
+
+  const status = statusOf(
+    await pi.tools.parallel_status.execute("t2", {}, undefined, undefined, ctx)
+  )
+  assert.equal(status.tasks[0].executionState, "interrupted")
+  assert.match(status.tasks[0].error.message, /HOST_RESTARTED/)
 })
 
 test("Core stays the only rendering source; the extension imports no Pi packages", () => {

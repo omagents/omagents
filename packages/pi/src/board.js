@@ -89,14 +89,71 @@ export async function createPiBoard({
   }
 
   function cancel(idOrAlias) {
+    const before = board.get(idOrAlias)
+    const wasRunning = before?.executionState === "running"
     const job = board.requestCancellation(idOrAlias)
     if (!job) return job
-    handles.get(job.id)?.cancel?.()
+    if (wasRunning && job.executionState === "cancelling") {
+      handles.get(job.id)?.cancel?.()
+    }
     return board.get(job.id)
   }
 
   function markInjected(ids) {
     board.markInjected(ids)
+  }
+
+  /**
+   * One complete provider-visible block for active work and newly terminal
+   * outcomes. Only `pending` outcomes are delivered; the caller marks their IDs
+   * injected right after the returned block is placed in the request. Pi has no
+   * acknowledgement boundary, so injected outcomes are never re-delivered or
+   * promoted to `acknowledged`.
+   */
+  function contextBlock(parentSessionId) {
+    const jobs = board.list({ parentSessionId })
+    const active = jobs.filter(
+      (job) => job.executionState === "running" || job.executionState === "cancelling"
+    )
+    const pending = jobs.filter(
+      (job) => TERMINAL.has(job.executionState) && job.notificationState === "pending"
+    )
+    if (active.length === 0 && pending.length === 0) return { text: "", pendingIds: [] }
+
+    const lines = [
+      core.JOB_BOARD_HEADING,
+      core.JOB_BOARD_SENTINEL,
+      "Do not poll running jobs. Outcomes are delivered here when the child exits.",
+      "",
+    ]
+
+    if (active.length > 0) {
+      lines.push("#### Running")
+      for (const job of active) {
+        lines.push(`- ${job.alias} / ${job.id} / ${job.agent} / ${job.executionState}`)
+        lines.push(`  Objective: ${job.description}`)
+      }
+      lines.push("")
+    }
+
+    if (pending.length > 0) {
+      lines.push(core.JOB_BOARD_PENDING_HEADING)
+      for (const job of pending) {
+        lines.push(`- ${job.alias} / ${job.id} / ${job.agent} / ${job.executionState}`)
+        lines.push(`  Objective: ${job.description}`)
+        if (job.resultSummary !== undefined) {
+          lines.push(`  Result: ${String(job.resultSummary).slice(0, 2000)}`)
+        }
+        const error = formatError(job.error)
+        if (error !== undefined) lines.push(`  Error: ${error}`)
+      }
+      lines.push(
+        "",
+        "These outcomes were delivered once. Pi has no acknowledgement boundary: use `parallel_status` before relying on a result."
+      )
+    }
+
+    return { text: lines.join("\n"), pendingIds: pending.map((job) => job.id) }
   }
 
   /**
@@ -147,5 +204,5 @@ export async function createPiBoard({
     return disposed
   }
 
-  return { board, store, launch, cancel, markInjected, snapshotText, dispose }
+  return { board, store, launch, cancel, markInjected, snapshotText, contextBlock, dispose }
 }
