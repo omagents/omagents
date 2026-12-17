@@ -474,6 +474,16 @@ test("V2 context hooks compose an owned Board part ahead of the bootstrap in reg
       captured.sessionHooks["context"].length >= 2,
       "Superpowers and the parallel engine both register context hooks"
     )
+    assert.equal(
+      captured.sessionHooks["experimental.idle"]?.length,
+      1,
+      "the parallel engine registers the normal parent pre-idle boundary"
+    )
+    assert.equal(
+      captured.sessionHooks.fork?.length,
+      1,
+      "the parallel engine registers the released fork session hook"
+    )
 
     // Seed one active job so the owned Board part carries content to inject.
     const launch = captured.toolHooks["execute.before"]?.[0]

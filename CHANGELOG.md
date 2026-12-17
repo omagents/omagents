@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **OpenCode V2 restart and multi-step recovery:** pending and previously injected current outcomes remain deliverable across primary contexts and process restarts until heuristic idle acknowledgement. File-backed captures are flushed before presentation, and failed or interrupted parent turns defer acknowledgement until a later healthy primary context.
+
+- **Conditional current-outcome fingerprints:** complete captured outcome blocks, live fingerprints, and parent-scoped process-local presented entries now guard injection and acknowledgement. Released OpenCode 2.5.1 uses the `experimental.idle` session hook for heuristic best-effort acknowledgement; deprecated `session.idle` remains only an idempotent compatibility fallback, while execution success alone acknowledges nothing.
+
+- **Equivalent-terminal backfill:** genuinely missing result/error fields reopen the current notification as pending, including after injection or acknowledgement, without regressing terminal execution state. Repeated observations that add no missing field remain no-ops.
+
+- **Interruption, compaction, revert, and fork handling:** released child interruption reasons distinguish cancellation, interruption, and restart reconciliation; parent failures never rewrite independent child execution. Exact compaction/revert events conservatively clear presentation evidence without execution rollback, and forks inherit neither Board ownership nor acknowledgement or presented evidence. Valid session data without execution state, status, or outcome remains nonterminal for later reconciliation rather than being treated as proof that the child is executing.
+
+- **Diagnosed non-durable fallback:** OpenCode store-initialization failure retains an explicitly diagnosed in-memory best-effort path rather than claiming durability. File-backed flush failure retains records and diagnostics while preventing new presentation or acknowledgement; `parallel_status` remains the authoritative complete read of retained records.
+
 ## [0.19.0] - 2026-12-15
 
 ### Added

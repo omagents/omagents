@@ -142,6 +142,10 @@ Superpowers, 15 ek süreç becerisi sunar. Core; kontrol akışının farklıla�
 
 Kullanıcı tanımlı MCP yapılandırması, yerleşik kayıtlara göre öncelik alır.
 
+## OpenCode V2 Job Board Teslimatı
+
+OpenCode V2, sezgisel boşta kalma onayına kadar `pending` ve daha önce `injected` olan sonuçları birincil bağlamlarda teslim edilebilir tutar; bu nedenle onaylanmamış bir sonuç birincil bağlamlar arasında yinelenebilir. Gerçek geç sonuç/hata geri doldurması, onaydan sonra bile bildirimi yeniden açar. Teslimat en iyi çaba (best-effort) esasına dayanır: çökme veya teslimatın belirsiz kaldığı diğer durumlarda yinelenen bildirimler oluşabilir; onay, modelin içeriği anladığını veya exactly-once (tam olarak bir kez) teslimatı kanıtlamaz. `parallel_status`, tutulan tüm kayıtların yetkili ve eksiksiz okumasıdır; istem önizlemesi bunun yerine geçmez.
+
 ## DSH Job Board Davranışı
 
 DSH paketi yalnızca becerilerden oluşan bir eklenti değil, eksiksiz bir Host ve Web Client kurar. Web Job Board, sürümlenmiş tam set Remote çerçevelerini tüketir, yeniden bağlanma sonrasında temiz bir başlangıç çizgisiyle başlar ve çalışan işleri periyodik olarak yoklamaz (polling yapmaz). Tümü/çalışan/dikkat gerektiren/biten filtreleri, sonuç ve hata ayrıntıları, bildirim durumu, iptal onayı, bayat/izin/düşürülmüş (stale/permission/degraded) görünümler ve DSH tema entegrasyonu sunar.

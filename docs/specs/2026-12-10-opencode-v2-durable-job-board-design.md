@@ -893,3 +893,11 @@ Rejected. Instruction entries are not primary request messages covered by `lastS
 Before implementation planning, an independent builder must review this document for unanswered decisions that could materially change the build. Material findings must be resolved in the document and presented to the user.
 
 Implementation remains stopped until the user explicitly approves the revised design. Upstream work, product changes, Git mutations, releases, and live provider spending each retain their own required authorization. The default remains the current front/in-place V2 Board while R2 is failed and no future complete gate has passed.
+
+## 20. Addendum — Reduced Near-Term Default (2026-12-16)
+
+The approved [reduced current-record recovery profile](2026-12-16-opencode-v2-default-board-recovery-design.md) supersedes only the rejection of a minimal intermediate **as the near-term default product decision**. It does not activate the full durable candidate, satisfy the candidate's host-contract prerequisites, or prove released-host candidate compatibility.
+
+Both full-candidate blockers remain: (1) final successful-primary message IDs and hashes after all context hooks and (2) typed, attempt-correlated capacity errors. The reduced profile satisfies neither requirement and does not prove released-host candidate compatibility.
+
+The reduced profile retains the existing Board path and schema and the existing front/in-place formatter. It adds no rollout switch and provides only heuristic best-effort acknowledgement; it does not add final-request proof or an exactly-once delivery guarantee. The Board-tail/cache-layout R2 gate is unchanged and remains applicable to any future Board-tail/cache-layout proposal; this addendum neither approves nor changes that layout.

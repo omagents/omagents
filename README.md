@@ -142,6 +142,10 @@ Superpowers contributes 15 additional process skills. Core renders shared skills
 
 User-defined MCP configuration takes precedence over built-in registrations.
 
+## OpenCode V2 Job Board Delivery
+
+OpenCode V2 keeps `pending` and previously `injected` outcomes eligible for primary-context delivery until heuristic idle acknowledgement, so an unacknowledged outcome can repeat across primary contexts. Genuine late result/error backfill reopens the notification even after acknowledgement. Delivery is best-effort: duplicates are possible after a crash or other uncertain delivery, and acknowledgement does not prove model comprehension or exactly-once delivery. Use `parallel_status` for the authoritative complete read of all retained records; the prompt preview is not a replacement.
+
 ## DSH Job Board Behavior
 
 The DSH package installs a complete Host and Web Client, not a skills-only plugin. The Web Job Board consumes revisioned whole-set Remote frames, starts with a fresh baseline after reconnect, and does not poll running jobs. It provides all/running/attention/finished filters, result and error details, notification state, cancellation confirmation, stale/permission/degraded views, and DSH theme integration.

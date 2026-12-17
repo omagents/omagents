@@ -1,4 +1,10 @@
-import { buildJobBoardContext, buildParallelStatus } from "../../core/src/index.js"
+import {
+  buildCapturedJobBoardContext,
+  buildJobBoardContext,
+  buildParallelStatus,
+  JOB_BOARD_ACK,
+  JOB_BOARD_PENDING_HEADING,
+} from "../../core/src/index.js"
 
 export function toLegacyExecutionState(job) {
   if (job.notificationState === "acknowledged") return "reconciled"
@@ -40,14 +46,73 @@ export function buildLegacyParallelStatus(board, sessionId, candidateDiagnostics
   }
 }
 
-export function buildOpenCodeJobBoardContext(board, parentSessionId) {
-  let context = buildJobBoardContext(board, parentSessionId)
-  for (const job of board.list({ parentSessionId })) {
+function legacyJobRow(job) {
+  return `- ${job.alias} / ${job.hostTaskId} / ${job.agent} / ${toLegacyExecutionState(job)}`
+}
+
+function replaceCoreRows(context, jobs) {
+  for (const job of jobs) {
     const coreLine = `- ${job.alias} / ${job.id} / ${job.agent} / ${job.executionState}`
-    const legacyLine = `- ${job.alias} / ${job.hostTaskId} / ${job.agent} / ${toLegacyExecutionState(job)}`
-    context = context.replace(coreLine, legacyLine)
+    context = context.replace(coreLine, legacyJobRow(job))
   }
   return context
+}
+
+function buildCapturedOpenCodeJobBoardContext(capture) {
+  return replaceCoreRows(buildCapturedJobBoardContext(capture), [
+    ...capture.active,
+    ...capture.outcomes.map(({ job }) => job),
+  ])
+}
+
+export function buildOpenCodeJobBoardContext(board, parentSessionId, capture) {
+  if (capture !== undefined) return buildCapturedOpenCodeJobBoardContext(capture)
+  return replaceCoreRows(
+    buildJobBoardContext(board, parentSessionId),
+    board.list({ parentSessionId })
+  )
+}
+
+function hasTerminalBoardAcknowledgement(contextText) {
+  const text = contextText.trimEnd()
+  const ownedPartEnd = `${JOB_BOARD_ACK}\n<!-- omagents-job-board-end -->`
+  return text.endsWith(JOB_BOARD_ACK) || text.endsWith(ownedPartEnd)
+}
+
+export function matchOpenCodePresentedOutcomes(capture, contextText) {
+  if (capture.outcomes.length === 0 || !hasTerminalBoardAcknowledgement(contextText)) return []
+
+  const expected = buildCapturedOpenCodeJobBoardContext(capture)
+  const pendingHeading = expected.indexOf(JOB_BOARD_PENDING_HEADING)
+  if (pendingHeading === -1 || !expected.endsWith(JOB_BOARD_ACK)) return []
+
+  const acknowledgement = expected.length - JOB_BOARD_ACK.length
+  const locations = []
+  let searchFrom = pendingHeading + JOB_BOARD_PENDING_HEADING.length
+  for (const { job } of capture.outcomes) {
+    const row = `${legacyJobRow(job)}\n`
+    const start = expected.indexOf(row, searchFrom)
+    if (start === -1 || start >= acknowledgement) return []
+    locations.push(start)
+    searchFrom = start + row.length
+  }
+
+  const presented = []
+  let previousEnd = -1
+  for (const [index, outcome] of capture.outcomes.entries()) {
+    const end = locations[index + 1] ?? acknowledgement
+    const block = expected.slice(locations[index], end)
+    const actualStart = contextText.indexOf(block)
+    if (block && actualStart !== -1) {
+      if (actualStart < previousEnd) return []
+      previousEnd = actualStart + block.length
+      const presentedBlock = index === capture.outcomes.length - 1 ? block + JOB_BOARD_ACK : block
+      if (contextText.startsWith(presentedBlock, actualStart)) {
+        presented.push({ jobId: outcome.job.id, fingerprint: outcome.fingerprint })
+      }
+    }
+  }
+  return presented
 }
 
 export function buildTuiState(board) {

@@ -1,4 +1,5 @@
 export { JobBoard } from "./job-board/job-board.js"
+export { fingerprintCurrentOutcome } from "./job-board/current-outcome.js"
 export {
   buildSemanticPayload,
   canonicalJson,
@@ -18,6 +19,7 @@ export {
   validateCheckpoint,
 } from "./job-board/checkpoint.js"
 export {
+  buildCapturedJobBoardContext,
   buildJobBoardContext,
   buildParallelStatus,
   buildPsText,

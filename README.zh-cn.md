@@ -142,6 +142,10 @@ Superpowers 另外提供 15 个流程 skills。Core 为 `opencode-v1`、`opencod
 
 用户定义的 MCP 配置优先于内置注册。
 
+## OpenCode V2 Job Board 投递
+
+OpenCode V2 会让 `pending` 和此前 `injected` 的结果在启发式空闲确认之前继续可在主上下文中投递，因此未确认的结果可能跨多个主上下文重复出现。真正迟到的结果/错误补全会重新打开通知，即使此前已经确认。投递是尽力而为的：崩溃或其他投递结果不确定的情况可能产生重复通知；确认不证明模型已理解内容，也不保证 exactly-once（恰好一次）投递。`parallel_status` 是所有保留记录的权威完整读取接口；提示词预览不能替代它。
+
 ## DSH Job Board 行为
 
 DSH 软件包安装完整的 Host 和 Web Client，而不是仅有 skills 的 plugin。Web Job Board 使用带 revision 的 Remote 全量集合帧，在重连后以新的 baseline 开始，并且不会轮询运行中的任务。它提供全部/运行中/需注意/已完成筛选、结果和错误详情、通知状态、取消确认、stale/permission/degraded 视图以及 DSH 主题集成。

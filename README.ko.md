@@ -142,6 +142,10 @@ Superpowers는 15개 프로세스 skills를 추가로 제공합니다. Core는 `
 
 사용자 정의 MCP 설정은 내장 등록보다 우선합니다.
 
+## OpenCode V2 Job Board 전달
+
+OpenCode V2는 휴리스틱 유휴 확인 전까지 `pending` 및 이전에 `injected`였던 결과를 기본 컨텍스트에서 계속 전달 대상으로 유지하므로 확인되지 않은 결과는 여러 기본 컨텍스트에서 반복될 수 있습니다. 실제로 누락된 결과/오류가 나중에 보완되면 이미 확인된 후에도 알림이 다시 열립니다. 전달은 최선형(best-effort)이며 충돌 등 전달 결과가 불확실한 경우 중복이 발생할 수 있습니다. 확인은 모델이 내용을 이해했음이나 exactly-once(정확히 한 번) 전달을 증명하지 않습니다. `parallel_status`는 보존된 모든 레코드에 대한 권위 있는 완전한 읽기이며 프롬프트 미리보기는 이를 대체하지 않습니다.
+
 ## DSH Job Board 동작
 
 DSH 패키지는 skills만 제공하는 plugin이 아니라 완전한 Host와 Web Client를 설치합니다. Web Job Board는 revision이 있는 Remote whole-set frames를 사용하고 재연결 후 새 baseline에서 시작하며 실행 중인 job을 polling하지 않습니다. all/running/attention/finished 필터, 결과 및 오류 세부 정보, 알림 상태, 취소 확인, stale/permission/degraded 보기와 DSH 테마 통합을 제공합니다.

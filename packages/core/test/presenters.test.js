@@ -1,7 +1,13 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { JobBoard, buildJobBoardContext, buildParallelStatus, buildPsText } from "../src/index.js"
+import {
+  JobBoard,
+  buildCapturedJobBoardContext,
+  buildJobBoardContext,
+  buildParallelStatus,
+  buildPsText,
+} from "../src/index.js"
 
 function createHarness({ store } = {}) {
   let now = 1_000
@@ -195,6 +201,80 @@ test("job context contains active work and pending outcomes only for their paren
   board.markInjected([running.id])
   board.acknowledgeInjected("parent-1")
   assert.equal(buildJobBoardContext(board, "parent-1"), "")
+})
+
+test("captured job context renders active plus pending and injected outcomes only", () => {
+  const { board } = createHarness()
+  const running = board.registerLaunch(launch({ description: "Captured running" }))
+  const acknowledged = board.registerLaunch(
+    launch({ hostTaskId: "host-task-2", description: "Captured acknowledged" })
+  )
+  board.markTerminal(acknowledged.id, { state: "completed", resultSummary: "retired result" })
+  board.markInjected([acknowledged.id])
+  board.acknowledgeInjected("parent-1")
+  const pending = board.registerLaunch(
+    launch({ hostTaskId: "host-task-3", description: "Captured pending" })
+  )
+  const longResult = "p".repeat(501)
+  board.markTerminal(pending.id, { state: "completed", resultSummary: longResult })
+  const injected = board.registerLaunch(
+    launch({ hostTaskId: "host-task-4", description: "Captured injected" })
+  )
+  board.markTerminal(injected.id, { state: "failed", error: "injected failure" })
+  board.markInjected([injected.id])
+  const otherParent = board.registerLaunch(
+    launch({ hostTaskId: "host-task-5", parentSessionId: "parent-2" })
+  )
+  board.markTerminal(otherParent.id, {
+    state: "completed",
+    resultSummary: "other parent result",
+  })
+  const revision = board.revision
+
+  const legacyContext = buildJobBoardContext(board, "parent-1")
+  assert.match(legacyContext, /Captured running/)
+  assert.match(legacyContext, /Captured pending/)
+  assert.doesNotMatch(legacyContext, /Captured injected|injected failure|retired result/)
+  assert.doesNotMatch(legacyContext, /other parent result/)
+
+  const context = buildCapturedJobBoardContext(board.captureCurrentDelivery("parent-1"))
+
+  assert.match(context, /### Background Job Board/)
+  assert.match(context, /SENTINEL: omagents-job-board-v1/)
+  assert.match(context, /Do not poll running jobs/)
+  assert.match(context, /#### Running/)
+  assert.match(context, new RegExp(`${running.alias}.*running`))
+  assert.match(context, /#### Pending outcomes/)
+  assert.match(context, /Captured pending/)
+  assert.match(context, /Captured injected/)
+  assert.match(context, /Error: injected failure/)
+  assert.ok(context.includes(`  Result: ${longResult.slice(0, 500)}`))
+  assert.equal(context.includes(longResult.slice(0, 501)), false)
+  assert.doesNotMatch(context, /retired result|other parent result/)
+  assert.equal(board.revision, revision)
+  assert.equal(buildCapturedJobBoardContext({ active: [], outcomes: [] }), "")
+})
+
+test("legacy job context retains its exact byte format", () => {
+  const { board } = createHarness()
+  const job = board.registerLaunch(launch({ description: "Byte stable" }))
+  board.markTerminal(job.id, { state: "completed", resultSummary: "Exact result" })
+
+  assert.equal(
+    buildJobBoardContext(board, "parent-1"),
+    [
+      "### Background Job Board",
+      "SENTINEL: omagents-job-board-v1",
+      "Do not poll running jobs. Wait for hook-driven completion notifications.",
+      "",
+      "#### Pending outcomes",
+      `- ${job.alias} / ${job.id} / ${job.agent} / completed`,
+      "  Objective: Byte stable",
+      "  Result: Exact result",
+      "",
+      "Acknowledge completed jobs before your final response.",
+    ].join("\n")
+  )
 })
 
 test("job context renders structured errors without changing notification state", () => {

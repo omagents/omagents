@@ -54,14 +54,8 @@ export function buildParallelStatus(board, scope) {
   }
 }
 
-export function buildJobBoardContext(board, parentSessionId) {
-  const jobs = board.list({ parentSessionId })
-  const active = jobs.filter(
-    (job) => job.executionState === "running" || job.executionState === "cancelling"
-  )
-  const pending = board.listPendingOutcomes(parentSessionId)
-
-  if (active.length === 0 && pending.length === 0) return ""
+function formatJobBoardContext(active, outcomes) {
+  if (active.length === 0 && outcomes.length === 0) return ""
 
   const lines = [
     JOB_BOARD_HEADING,
@@ -79,9 +73,9 @@ export function buildJobBoardContext(board, parentSessionId) {
     lines.push("")
   }
 
-  if (pending.length > 0) {
+  if (outcomes.length > 0) {
     lines.push(JOB_BOARD_PENDING_HEADING)
-    for (const job of pending) {
+    for (const job of outcomes) {
       lines.push(`- ${job.alias} / ${job.id} / ${job.agent} / ${job.executionState}`)
       lines.push(`  Objective: ${job.description}`)
       if (job.resultSummary !== undefined) {
@@ -93,6 +87,22 @@ export function buildJobBoardContext(board, parentSessionId) {
   }
 
   return lines.join("\n")
+}
+
+export function buildJobBoardContext(board, parentSessionId) {
+  const jobs = board.list({ parentSessionId })
+  const active = jobs.filter(
+    (job) => job.executionState === "running" || job.executionState === "cancelling"
+  )
+  const pending = board.listPendingOutcomes(parentSessionId)
+  return formatJobBoardContext(active, pending)
+}
+
+export function buildCapturedJobBoardContext(capture) {
+  return formatJobBoardContext(
+    capture.active,
+    capture.outcomes.map(({ job }) => job)
+  )
 }
 
 export function buildPsText(board, scope) {

@@ -21,6 +21,7 @@ import {
   buildLegacyParallelStatus,
   buildOpenCodeJobBoardContext,
   buildTuiState,
+  matchOpenCodePresentedOutcomes,
 } from "./job-presenters.js"
 import { assertCandidateHostPort } from "./durable-v2/host-port.js"
 import { DURABLE_V2_SYSTEM_PROMPT } from "./durable-v2/instructions.js"
@@ -189,6 +190,61 @@ function parseTaskResultFromOutput(output) {
 // test Boards remain context-scoped and are never closed by the adapter.
 const boardEntriesByPath = new Map()
 const injectedBoardEntries = new WeakMap()
+const MAX_ADAPTER_DIAGNOSTICS = 100
+
+function reportAdapterDiagnostic(entry, { code, message }) {
+  const diagnostics = (entry.adapterDiagnostics ||= [])
+  const lastAt = entry.board?.now() ?? Date.now()
+  const existing = diagnostics.find(
+    (diagnostic) => diagnostic.code === code && diagnostic.message === message
+  )
+  if (existing) {
+    existing.occurrences += 1
+    existing.lastAt = lastAt
+    return
+  }
+  diagnostics.push({ code, message, occurrences: 1, lastAt })
+  if (diagnostics.length > MAX_ADAPTER_DIAGNOSTICS) diagnostics.shift()
+}
+
+function recordLegacyPresentation(entry, parentSessionId, presented) {
+  if (presented.length === 0) return
+  const presentations = (entry.legacyPresentations ||= new Map())
+  let jobs = presentations.get(parentSessionId)
+  if (!jobs) {
+    jobs = new Map()
+    presentations.set(parentSessionId, jobs)
+  }
+  for (const { jobId, fingerprint } of presented) {
+    let fingerprints = jobs.get(jobId)
+    if (!fingerprints) {
+      fingerprints = new Set()
+      jobs.set(jobId, fingerprints)
+    }
+    fingerprints.add(fingerprint)
+  }
+}
+
+function clearLegacyPresentation(entry, parentSessionId) {
+  entry.legacyPresentations?.delete(parentSessionId)
+}
+
+function clearAllLegacyPresentations(entry) {
+  entry.legacyPresentations?.clear()
+}
+
+function acknowledgeLegacyPresentation(entry, parentSessionId) {
+  const jobs = entry.legacyPresentations?.get(parentSessionId)
+  if (!jobs) return []
+  const entries = [...jobs].flatMap(([jobId, fingerprints]) =>
+    [...fingerprints].map((fingerprint) => ({ jobId, fingerprint }))
+  )
+  try {
+    return entry.board.acknowledgePresentedOutcomes(parentSessionId, entries)
+  } finally {
+    clearLegacyPresentation(entry, parentSessionId)
+  }
+}
 
 function getBoardEntry(ctx) {
   const injected = ctx?.omagents?.jobBoard
@@ -239,6 +295,11 @@ function acquireBoardRuntime(entry, ctx, query) {
       const board = new JobBoard()
       entry.board = board
       entry.storageDurable = false
+      reportAdapterDiagnostic(entry, {
+        code: "ERR_OPENCODE_BOARD_NON_DURABLE",
+        message:
+          "Job store initialization failed; using best-effort in-memory Board records that are not durable",
+      })
       entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
       return { board }
     })
@@ -543,7 +604,7 @@ function recoveryError(error) {
   }
 }
 
-function sessionOutcome(response) {
+function sessionOutcome(response, { statuslessKind = "unreadable" } = {}) {
   const hasSessionState =
     response &&
     typeof response === "object" &&
@@ -588,6 +649,14 @@ function sessionOutcome(response) {
   if (["running", "busy", "active", "cancelling", "pending"].includes(status)) {
     return { kind: "active" }
   }
+  if (
+    statuslessKind === "active" &&
+    statusValue === undefined &&
+    typeof session === "object" &&
+    !Array.isArray(session)
+  ) {
+    return { kind: "active" }
+  }
   return {
     kind: "unreadable",
     reason: status
@@ -612,7 +681,9 @@ async function queryV2Session(ctx, job) {
     return { kind: "unreadable", reason: "OpenCode session query is unavailable" }
   }
   try {
-    return sessionOutcome(await ctx.session.get({ sessionID: job.hostTaskId }))
+    return sessionOutcome(await ctx.session.get({ sessionID: job.hostTaskId }), {
+      statuslessKind: "active",
+    })
   } catch (error) {
     return recoveryError(error)
   }
@@ -684,8 +755,7 @@ function createBoardPart(parts, block, cloneReferencePart) {
   return reference ? { ...reference, type: "text", text: block } : { type: "text", text: block }
 }
 
-function injectBoardIntoParts(board, sessionID, parts, { cloneReferencePart = false } = {}) {
-  const boardText = buildOpenCodeJobBoardContext(board, sessionID)
+function updateBoardPart(parts, boardText, { cloneReferencePart = false } = {}) {
   const owned = parts.find(isOwnedBoardPart)
   if (owned) {
     if (boardText) owned.text = formatJobBoardBlock(boardText)
@@ -706,7 +776,7 @@ function injectBoardIntoParts(board, sessionID, parts, { cloneReferencePart = fa
     if (legacyIndex >= 0) {
       const part = parts[legacyIndex]
       const replaced = replaceExistingJobBoard(part.text, "")
-      if (replaced === undefined) return
+      if (replaced === undefined) return { updated: false, contextText: "" }
       part.text = replaced
       if (part.text === "") parts.splice(legacyIndex, 1)
       if (boardText) {
@@ -714,16 +784,68 @@ function injectBoardIntoParts(board, sessionID, parts, { cloneReferencePart = fa
       }
     } else if (boardText) {
       parts.unshift(createBoardPart(parts, formatJobBoardBlock(boardText), cloneReferencePart))
+    } else {
+      return { updated: false, contextText: "" }
     }
   }
 
   const ownedAfter = parts.find(isOwnedBoardPart)
-  const contextText = ownedAfter ? ownedAfter.text : ""
+  return { updated: true, contextText: ownedAfter ? ownedAfter.text : "" }
+}
+
+function injectBoardIntoParts(board, sessionID, parts, { cloneReferencePart = false } = {}) {
+  const boardText = buildOpenCodeJobBoardContext(board, sessionID)
+  const { updated, contextText } = updateBoardPart(parts, boardText, { cloneReferencePart })
+  if (!updated) return
   const injectedIds = board
     .listPendingOutcomes(sessionID)
     .filter((job) => contextText.includes(`- ${job.alias} / ${job.hostTaskId} /`))
     .map((job) => job.id)
   if (injectedIds.length > 0) board.markInjected(injectedIds)
+}
+
+async function injectCurrentBoardIntoParts({ board, entry, parentSessionId, parts }) {
+  let capture
+  try {
+    capture = board.captureCurrentDelivery(parentSessionId)
+  } catch (error) {
+    clearLegacyPresentation(entry, parentSessionId)
+    throw error
+  }
+
+  if (entry.storageDurable === true) {
+    try {
+      await board.flush()
+    } catch {
+      clearLegacyPresentation(entry, parentSessionId)
+      return []
+    }
+  }
+
+  let updated
+  let contextText
+  try {
+    const boardText = buildOpenCodeJobBoardContext(board, parentSessionId, capture)
+    ;({ updated, contextText } = updateBoardPart(parts, boardText))
+  } catch (error) {
+    clearLegacyPresentation(entry, parentSessionId)
+    throw error
+  }
+  if (!updated) {
+    clearLegacyPresentation(entry, parentSessionId)
+    return []
+  }
+
+  let presented
+  try {
+    const matches = matchOpenCodePresentedOutcomes(capture, contextText)
+    presented = board.observePresentedOutcomes(parentSessionId, matches)
+  } catch {
+    clearLegacyPresentation(entry, parentSessionId)
+    return []
+  }
+  recordLegacyPresentation(entry, parentSessionId, presented)
+  return presented
 }
 
 /**
@@ -973,7 +1095,13 @@ function extractV2ResultStatus(result) {
   return undefined
 }
 
-function handleV2Event(board, pendingCalls, event, tuiStatePath) {
+function classifyV2Interruption(reason) {
+  if (reason === "user") return "cancelled"
+  if (reason === "shutdown") return "shutdown"
+  return "interrupted"
+}
+
+function handleV2Event(board, pendingCalls, event, tuiStatePath, { acknowledgeIdle } = {}) {
   const type = event?.type
   if (typeof type !== "string") return
   const data = event.data && typeof event.data === "object" ? event.data : {}
@@ -981,9 +1109,12 @@ function handleV2Event(board, pendingCalls, event, tuiStatePath) {
 
   if (type === "session.idle") {
     if (!sessionID) return
-    board.acknowledgeInjected(sessionID)
     const job = findHostJob(board, sessionID)
-    if (job?.executionState === "running") markHostTerminal(board, sessionID, "completed")
+    if (job) {
+      if (job.executionState === "running") markHostTerminal(board, sessionID, "completed")
+    } else {
+      acknowledgeIdle?.(sessionID)
+    }
     return
   }
   if (type === "session.status" && data.type === "busy") {
@@ -1004,7 +1135,16 @@ function handleV2Event(board, pendingCalls, event, tuiStatePath) {
     return
   }
   if (type === "session.execution.interrupted") {
-    if (sessionID) markHostTerminal(board, sessionID, "cancelled")
+    if (!sessionID) return
+    const interruption = classifyV2Interruption(data.reason)
+    if (interruption === "shutdown") return
+    const job = findHostJob(board, sessionID)
+    if (!job) return
+    if (interruption === "interrupted") {
+      board.markTerminal(job.id, { state: "interrupted" })
+    } else {
+      markHostTerminal(board, sessionID, interruption)
+    }
     return
   }
   if (type === "session.deleted" && sessionID) {
@@ -1049,6 +1189,83 @@ export async function setupParallelV2(ctx, options = {}) {
   const pendingHumanTurns = (entry.pendingHumanTurns ||= new Map())
   const pendingHumanPasses = (entry.pendingHumanPasses ||= new Map())
   const seenHumanMessages = (entry.seenHumanMessages ||= new Set())
+  const forkSessions = (entry.forkSessions ||= new Set())
+  const initializedPrimaryScopes = (entry.initializedPrimaryScopes ||= new Set())
+  const forkCopiedMessageIds = (entry.forkCopiedMessageIds ||= new Map())
+  const forkBoundaries = (entry.forkBoundaries ||= new Map())
+
+  function acknowledgeLegacyIdle(parentSessionId) {
+    if (closed || isCandidateParent(board, parentSessionId)) return []
+    return acknowledgeLegacyPresentation(entry, parentSessionId)
+  }
+
+  function primaryMessageId(message) {
+    const id = message?.id ?? message?.info?.id
+    return typeof id === "string" && id ? id : undefined
+  }
+
+  function removeCopiedBoard(message) {
+    const parts = Array.isArray(message?.content)
+      ? message.content
+      : Array.isArray(message?.parts)
+        ? message.parts
+        : undefined
+    if (parts) updateBoardPart(parts, "")
+  }
+
+  async function initializePrimaryScope(parentSessionId, messages) {
+    if (initializedPrimaryScopes.has(parentSessionId)) {
+      return {
+        fork: forkSessions.has(parentSessionId),
+        first: false,
+        copied: forkCopiedMessageIds.get(parentSessionId) || new Set(),
+        skipNativeScan: false,
+      }
+    }
+
+    let fork = forkSessions.has(parentSessionId)
+    if (!fork || !forkBoundaries.has(parentSessionId)) {
+      let info
+      try {
+        if (typeof ctx.session?.get !== "function") throw new TypeError("session query unavailable")
+        const response = await ctx.session.get({ sessionID: parentSessionId })
+        info = response?.data ?? response
+      } catch {
+        return { fork, first: true, copied: new Set(), skipNativeScan: true }
+      }
+      if (info?.fork) {
+        fork = true
+        forkSessions.add(parentSessionId)
+        if (info.fork.boundary !== undefined && info.fork.boundary !== null) {
+          forkBoundaries.set(parentSessionId, info.fork.boundary)
+        }
+      }
+    }
+
+    if (!fork) {
+      initializedPrimaryScopes.add(parentSessionId)
+      return { fork: false, first: true, copied: new Set(), skipNativeScan: false }
+    }
+
+    const copied = new Set()
+    const boundary = forkBoundaries.get(parentSessionId)
+    let atOrBeforeBoundary = true
+    let boundaryEncountered = boundary === undefined
+    for (const message of messages) {
+      const id = primaryMessageId(message)
+      if ((boundary === undefined || atOrBeforeBoundary) && id) copied.add(id)
+      if (boundary !== undefined && id === boundary) {
+        atOrBeforeBoundary = false
+        boundaryEncountered = true
+      }
+    }
+    if (!boundaryEncountered) {
+      return { fork: true, first: true, copied, boundary, skipNativeScan: true }
+    }
+    initializedPrimaryScopes.add(parentSessionId)
+    forkCopiedMessageIds.set(parentSessionId, copied)
+    return { fork: true, first: true, copied, boundary, skipNativeScan: false }
+  }
 
   function enqueueCandidate(parentSessionId, work) {
     if (closed || !isCandidateParent(board, parentSessionId)) return Promise.resolve(undefined)
@@ -1290,6 +1507,17 @@ export async function setupParallelV2(ctx, options = {}) {
         return
       }
     }
+    if (type === "session.forked") {
+      const sourceParentId = data.parentID ?? event.parentID
+      if (typeof sourceParentId === "string" && isCandidateParent(board, sourceParentId)) return
+      if (sessionID) {
+        forkSessions.add(sessionID)
+        if (data.boundary !== undefined && data.boundary !== null) {
+          forkBoundaries.set(sessionID, data.boundary)
+        }
+      }
+      return
+    }
     if (type === "session.revert") {
       const parentSessionId = data.parentSessionId ?? event.parentSessionId ?? sessionID
       if (typeof parentSessionId === "string" && isCandidateParent(board, parentSessionId)) {
@@ -1311,6 +1539,18 @@ export async function setupParallelV2(ctx, options = {}) {
         )
         return
       }
+    }
+    if (
+      [
+        "session.compaction.ended",
+        "session.compaction.failed",
+        "session.revert.staged",
+        "session.revert.cleared",
+        "session.revert.committed",
+      ].includes(type)
+    ) {
+      if (sessionID && !job && !candidateParent) clearLegacyPresentation(entry, sessionID)
+      return
     }
     if (type === "experimental.idle" && candidateParent) {
       observeCandidateWork(
@@ -1384,7 +1624,16 @@ export async function setupParallelV2(ctx, options = {}) {
       }
       return
     }
-    handleV2Event(board, pendingCalls, event, runtime.tuiStatePath)
+    if (
+      ["session.execution.failed", "session.execution.interrupted"].includes(type) &&
+      sessionID &&
+      !job
+    ) {
+      clearLegacyPresentation(entry, sessionID)
+    }
+    handleV2Event(board, pendingCalls, event, runtime.tuiStatePath, {
+      acknowledgeIdle: acknowledgeLegacyIdle,
+    })
   }
 
   await ctx.tool.hook("execute.before", (event) => {
@@ -1428,6 +1677,33 @@ export async function setupParallelV2(ctx, options = {}) {
     }
   })
 
+  await ctx.session.hook("experimental.idle", async (event) => {
+    try {
+      const sessionID = typeof event?.sessionID === "string" ? event.sessionID : undefined
+      if (!sessionID || closed) return
+      const job = findHostJob(board, sessionID)
+      if (job) {
+        if (!isCandidateParent(board, job.parentSessionId) && job.executionState === "running") {
+          await markV2Terminal(sessionID, "completed")
+        }
+        return
+      }
+      acknowledgeLegacyIdle(sessionID)
+    } catch (error) {
+      warnIfDebug("[omagents] v2 idle hook failed:", error.message)
+    }
+  })
+
+  await ctx.session.hook("fork", async (event) => {
+    try {
+      if (typeof event?.sessionID === "string" && event.sessionID) {
+        forkSessions.add(event.sessionID)
+      }
+    } catch (error) {
+      warnIfDebug("[omagents] v2 fork hook failed:", error.message)
+    }
+  })
+
   await ctx.session.hook("context", async (event) => {
     try {
       event.system = event.system || []
@@ -1439,10 +1715,12 @@ export async function setupParallelV2(ctx, options = {}) {
         event.system.push({ type: "text", text: PARALLEL_SYSTEM_PROMPT_V2 })
       }
 
+      const requestKind = event.requestKind === undefined ? "primary" : event.requestKind
+      if (requestKind !== "primary") return
+
       const messages = event.messages
       if (!Array.isArray(messages) || messages.length === 0) return
       const candidate = isCandidateParent(board, event.sessionID)
-      const requestKind = event.requestKind || "primary"
       if (
         !candidate &&
         requestKind === "primary" &&
@@ -1461,8 +1739,20 @@ export async function setupParallelV2(ctx, options = {}) {
           event.system.push({ type: "text", text: DURABLE_V2_SYSTEM_PROMPT })
         }
       }
+      const legacyScope =
+        !candidate && typeof event.sessionID === "string" && event.sessionID
+          ? await initializePrimaryScope(event.sessionID, messages)
+          : { fork: false, copied: new Set(), skipNativeScan: false }
       for (const message of messages) {
         if (message.role !== "user") continue
+        const messageId = primaryMessageId(message)
+        const copied =
+          !candidate && legacyScope.fork && (messageId ? legacyScope.copied.has(messageId) : true)
+        if (copied) {
+          removeCopiedBoard(message)
+          continue
+        }
+        if (legacyScope.skipNativeScan) continue
         for (const part of message.content || []) {
           if (part?.type === "text") {
             await scanV2Text(part.text, !candidate || hasV2SyntheticOrigin(message, part, event))
@@ -1491,7 +1781,12 @@ export async function setupParallelV2(ctx, options = {}) {
       }
       if (!lastUser || !event.sessionID) return
       lastUser.content = lastUser.content || []
-      injectBoardIntoParts(board, event.sessionID, lastUser.content)
+      await injectCurrentBoardIntoParts({
+        board,
+        entry,
+        parentSessionId: event.sessionID,
+        parts: lastUser.content,
+      })
     } catch (error) {
       warnIfDebug("[omagents] v2 context hook failed:", error.message)
     }
@@ -1511,6 +1806,8 @@ export async function setupParallelV2(ctx, options = {}) {
       if (!controller.signal.aborted) {
         warnIfDebug("[omagents] v2 event stream ended:", error?.message || error)
       }
+    } finally {
+      clearAllLegacyPresentations(entry)
     }
   })()
 
@@ -1531,7 +1828,10 @@ export async function setupParallelV2(ctx, options = {}) {
       },
       execute: async (args) => ({
         content: JSON.stringify(
-          buildLegacyParallelStatus(board, args?.session_id, entry.candidateDiagnostics || []),
+          buildLegacyParallelStatus(board, args?.session_id, [
+            ...(entry.adapterDiagnostics || []),
+            ...(entry.candidateDiagnostics || []),
+          ]),
           null,
           2
         ),
@@ -1618,6 +1918,7 @@ export async function setupParallelV2(ctx, options = {}) {
     if (cleaned) return
     cleaned = true
     closed = true
+    clearAllLegacyPresentations(entry)
     detachCandidateHost(entry, candidateAttachment)
     controller.abort()
     await releaseBoardRuntime(runtime)

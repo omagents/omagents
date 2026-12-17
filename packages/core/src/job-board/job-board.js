@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 
 import { upgradeJobSnapshot, validateJobSnapshot } from "../storage/schema.js"
 import { buildCheckpoint } from "./checkpoint.js"
+import { fingerprintCurrentOutcome } from "./current-outcome.js"
 import {
   buildSemanticPayload,
   canonicalJson,
@@ -406,7 +407,10 @@ export class JobBoard {
         job.error = error
         backfilled = true
       }
-      if (backfilled) this.#commit(job)
+      if (backfilled) {
+        job.notificationState = "pending"
+        this.#commit(job)
+      }
       return job
     }
 
@@ -434,6 +438,43 @@ export class JobBoard {
       job.notificationState = "injected"
       this.#commit(job)
     }
+  }
+
+  observePresentedOutcomes(parentSessionId, entries) {
+    this.#assertOpen()
+    this.#assertLegacyParent(parentSessionId)
+    const presented = []
+
+    for (const entry of entries) {
+      const job = this.#matchPresentedOutcome(parentSessionId, entry)
+      if (!job || (job.notificationState !== "pending" && job.notificationState !== "injected")) {
+        continue
+      }
+      if (job.notificationState === "pending") {
+        job.notificationState = "injected"
+        this.#commit(job)
+      }
+      presented.push({ jobId: job.id, fingerprint: entry.fingerprint })
+    }
+
+    return presented
+  }
+
+  acknowledgePresentedOutcomes(parentSessionId, entries) {
+    this.#assertOpen()
+    this.#assertLegacyParent(parentSessionId)
+    const acknowledged = []
+
+    for (const entry of entries) {
+      const job = this.#matchPresentedOutcome(parentSessionId, entry)
+      if (!job || job.notificationState !== "injected") continue
+
+      job.notificationState = "acknowledged"
+      this.#commit(job)
+      acknowledged.push({ jobId: job.id, fingerprint: entry.fingerprint })
+    }
+
+    return acknowledged
   }
 
   acknowledgeInjected(parentSessionId) {
@@ -597,6 +638,33 @@ export class JobBoard {
 
   listPendingOutcomes(parentSessionId) {
     return this.list({ parentSessionId }).filter((job) => job.notificationState === "pending")
+  }
+
+  captureCurrentDelivery(parentSessionId) {
+    this.#assertOpen()
+    this.#assertLegacyParent(parentSessionId)
+    const active = []
+    const outcomes = []
+
+    for (const job of this.list({ parentSessionId })) {
+      if (job.executionState === "running" || job.executionState === "cancelling") {
+        active.push(structuredClone(job))
+        continue
+      }
+      if (
+        !isTerminalState(job.executionState) ||
+        (job.notificationState !== "pending" && job.notificationState !== "injected")
+      ) {
+        continue
+      }
+      const capturedJob = structuredClone(job)
+      outcomes.push({
+        job: capturedJob,
+        fingerprint: fingerprintCurrentOutcome(capturedJob),
+      })
+    }
+
+    return { active, outcomes }
   }
 
   snapshot() {
@@ -1464,6 +1532,19 @@ export class JobBoard {
   #find(idOrAlias) {
     const id = this.#aliases.get(idOrAlias) ?? idOrAlias
     return this.#jobs.get(id)
+  }
+
+  #matchPresentedOutcome(parentSessionId, entry) {
+    const job = this.#jobs.get(entry?.jobId)
+    if (
+      !job ||
+      job.parentSessionId !== parentSessionId ||
+      !isTerminalState(job.executionState) ||
+      fingerprintCurrentOutcome(job) !== entry.fingerprint
+    ) {
+      return undefined
+    }
+    return job
   }
 
   #nextAlias(agent) {

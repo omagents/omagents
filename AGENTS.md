@@ -159,7 +159,7 @@ Key variables:
 The parallel execution engine:
 
 - **V1**: intercepts `task` tool calls with `background: true`; auto-enables background subagents by writing `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true` to shell config
-- **V2**: intercepts native `subagent` tool calls (always background in current OpenCode, with no `background` argument or env var); the child session ID comes from the tool result's structured `metadata.sessionID` (text parsing as fallback); completion notices arrive as synthetic `<subagent sessionID="..." state="...">` user messages scanned by the `context` hook; `sessionID` follow-up rounds remain native-only so historical notices cannot reactivate terminal Board records; `session.idle` / `session.execution.{succeeded,failed,interrupted}` events are the completion/fallback/reconcile path; cancel uses `ctx.session.interrupt`
+- **V2**: intercepts native `subagent` tool calls (always background in current OpenCode, with no `background` argument or env var); the child session ID comes from the tool result's structured `metadata.sessionID` (text parsing as fallback); completion notices arrive as synthetic `<subagent sessionID="..." state="...">` user messages scanned by the `context` hook; `sessionID` follow-up rounds remain native-only so historical notices cannot reactivate terminal Board records; `session.execution.{succeeded,failed,interrupted}` supplies lifecycle/reconciliation evidence while normal released-host acknowledgement uses the `experimental.idle` session hook and deprecated `session.idle` remains only an idempotent fallback; cancel uses `ctx.session.interrupt`
 - Maintains Job Board (`Map<taskID, JobRecord>`), persisted to `~/.local/share/opencode/storage/omagents/job-board.json`
 - Injects Job Board status into LLM context (V1: `experimental.chat.messages.transform`; V2: `ctx.session.hook("context")`); sentinel-guarded against double injection
 - Injects parallel execution system prompt (V1: `experimental.chat.system.transform` with `task(...)`; V2: `event.system` with `subagent(...)`)
@@ -167,6 +167,14 @@ The parallel execution engine:
 - Registers `/ps` command (V1: `config.command`; V2: `ctx.command.transform`, skipped if the user defined their own `ps`)
 - Writes TUI state to `~/.local/share/opencode/storage/omagents/tui-state.json`
 - Its default export is a `{ id, server, setup }` descriptor too (V2 auto-discovery requires object defaults); `setup` is a deliberate no-op — the real wiring is done by `index.js` via the named exports
+
+### Reduced V2 Current-Record Delivery
+
+For the normal OpenCode V2 path, current terminal outcomes in both `pending` and `injected` notification states are V2-deliverable alongside active jobs. Each capture is immutable and parent-scoped. The complete captured identifying outcome line and detail block, a live current-outcome fingerprint, and a parent-scoped process-local presented set guard presentation and acknowledgement transitions. File-backed state is flushed before a new capture is presented.
+
+Released OpenCode 2.5.1 uses `ctx.session.hook("experimental.idle")` for heuristic, best-effort acknowledgement; deprecated `session.idle` is only an idempotent compatibility fallback. This does not prove final-request inclusion, provider success, model comprehension, or human reading, and `session.execution.succeeded` never acknowledges an outcome. Parent `session.execution.failed` and `session.execution.interrupted` clear presented evidence without changing independent child execution. Compaction and revert use `session.compaction.ended`, `session.compaction.failed`, `session.revert.staged`, `session.revert.cleared`, and `session.revert.committed`; fork handling uses `session.forked` plus `ctx.session.hook("fork")`, with no inherited acknowledgement or presented set. A successfully read V2 session with valid session data but no execution state, status, or outcome remains nonterminal/active for later authoritative reconciliation, not a claim that its child is still executing; null/missing data, thrown queries, and unknown nonempty outcomes retain conservative handling.
+
+Genuine equivalent-terminal result/error backfill fills only previously missing fields and reopens notification as `pending`, including after injection or acknowledgement, without terminal execution-state regression. Store-initialization failure uses a diagnosed, non-durable in-memory fallback; a file-backed flush failure prevents new presentation and acknowledgement while retaining in-memory records and persistence diagnostics. `parallel_status` remains the authoritative complete read of all retained records; Board previews, `/ps`, and TUI views do not replace it or acknowledge outcomes.
 
 ## MCP Servers
 

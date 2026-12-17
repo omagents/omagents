@@ -259,17 +259,25 @@ test("candidate and legacy parents keep separate injection, acknowledgement, and
   const parentA = "candidate-parent"
   const parentB = "legacy-parent"
   const acknowledgeCalls = []
-  const originalAcknowledge = JobBoard.prototype.acknowledgeInjected
-  t.mock.method(JobBoard.prototype, "acknowledgeInjected", function (parentSessionId) {
-    acknowledgeCalls.push(parentSessionId)
-    return originalAcknowledge.call(this, parentSessionId)
-  })
-  const injectionCalls = []
-  const originalMarkInjected = JobBoard.prototype.markInjected
-  t.mock.method(JobBoard.prototype, "markInjected", function (ids) {
-    injectionCalls.push(ids)
-    return originalMarkInjected.call(this, ids)
-  })
+  const originalAcknowledge = JobBoard.prototype.acknowledgePresentedOutcomes
+  t.mock.method(
+    JobBoard.prototype,
+    "acknowledgePresentedOutcomes",
+    function (parentSessionId, entries) {
+      acknowledgeCalls.push({ parentSessionId, entries: structuredClone(entries) })
+      return originalAcknowledge.call(this, parentSessionId, entries)
+    }
+  )
+  const presentationCalls = []
+  const originalObservePresentedOutcomes = JobBoard.prototype.observePresentedOutcomes
+  t.mock.method(
+    JobBoard.prototype,
+    "observePresentedOutcomes",
+    function (parentSessionId, entries) {
+      presentationCalls.push({ parentSessionId, entries })
+      return originalObservePresentedOutcomes.call(this, parentSessionId, entries)
+    }
+  )
 
   await launch(current.captured, { child: "candidate-initial", parent: parentA })
   await launch(current.captured, { child: "legacy-child", parent: parentB })
@@ -323,8 +331,23 @@ test("candidate and legacy parents keep separate injection, acknowledgement, and
     async () => taskStatus(await status(current.captured), "legacy-child")?.state === "reconciled",
     "legacy ordinary-idle acknowledgement"
   )
-  assert.deepEqual(acknowledgeCalls, [parentB])
-  assert.equal(injectionCalls.length, 1, "only the legacy parent marks a transient Board injected")
+  assert.equal(acknowledgeCalls.length, 1, "legacy idle makes one conditional acknowledgement call")
+  assert.equal(acknowledgeCalls[0].parentSessionId, parentB)
+  assert.deepEqual(acknowledgeCalls[0].entries, presentationCalls[0].entries)
+  assert.equal(
+    presentationCalls.length,
+    1,
+    "only the legacy parent observes transient Board presentation"
+  )
+  assert.equal(presentationCalls[0].parentSessionId, parentB)
+  assert.ok(presentationCalls[0].entries.length > 0, "legacy presentation contains outcomes")
+  for (const entry of presentationCalls[0].entries) {
+    assert.deepEqual(Object.keys(entry).sort(), ["fingerprint", "jobId"])
+    assert.equal(typeof entry.jobId, "string")
+    assert.ok(entry.jobId.length > 0)
+    assert.equal(typeof entry.fingerprint, "string")
+    assert.ok(entry.fingerprint.length > 0)
+  }
   assert.equal(taskStatus(await status(current.captured), "candidate-initial").state, "completed")
   assert.ok(deliveries(filePath, parentA).every((event) => event.state !== "acknowledged"))
 })

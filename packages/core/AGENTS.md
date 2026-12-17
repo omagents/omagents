@@ -18,6 +18,14 @@ Core must remain host-neutral. Do not import OpenCode, Codex, DSH, Cordis, React
 
 Execution and notification state are separate. Terminal states never regress, `interrupted` is not success, and cancellation admission alone is not `cancelled`. Consumers share one Board; do not create a second task database.
 
+### Reduced OpenCode V2 Current-Record Consumer
+
+For the normal OpenCode V2 path, current terminal outcomes in both `pending` and `injected` notification states are V2-deliverable alongside active jobs. Each capture is immutable and parent-scoped. The complete captured identifying outcome line and detail block, a live current-outcome fingerprint, and a parent-scoped process-local presented set guard presentation and acknowledgement transitions. File-backed state is flushed before a new capture is presented.
+
+Released OpenCode 2.5.1 uses `ctx.session.hook("experimental.idle")` for heuristic, best-effort acknowledgement; deprecated `session.idle` is only an idempotent compatibility fallback. This does not prove final-request inclusion, provider success, model comprehension, or human reading, and `session.execution.succeeded` never acknowledges an outcome. Parent `session.execution.failed` and `session.execution.interrupted` clear presented evidence without changing independent child execution. Compaction and revert use `session.compaction.ended`, `session.compaction.failed`, `session.revert.staged`, `session.revert.cleared`, and `session.revert.committed`; fork handling uses `session.forked` plus `ctx.session.hook("fork")`, with no inherited acknowledgement or presented set. A successfully read V2 session with valid session data but no execution state, status, or outcome remains nonterminal/active for later authoritative reconciliation, not a claim that its child is still executing; null/missing data, thrown queries, and unknown nonempty outcomes retain conservative handling.
+
+Genuine equivalent-terminal result/error backfill fills only previously missing fields and reopens notification as `pending`, including after injection or acknowledgement, without terminal execution-state regression. Store-initialization failure uses a diagnosed, non-durable in-memory fallback; a file-backed flush failure prevents new presentation and acknowledgement while retaining in-memory records and persistence diagnostics. `parallel_status` remains the authoritative complete read of all retained records; Board previews, `/ps`, and TUI views do not replace it or acknowledge outcomes.
+
 ## Inactive OpenCode V2 Durable Candidate
 
 The durable-V2 additions are **internal/offline** primitives, not a production rollout or a second Board. Their ownership stays host-neutral:

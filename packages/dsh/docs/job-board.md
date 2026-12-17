@@ -24,6 +24,8 @@ Execution state and notification state are deliberately separate:
 
 **Viewing details never acknowledges a model notification.** For recovered outcomes, `injected` records that the outcome's complete ID and detail block are present in the runtime snapshot committed to the owning parent segment; the parent's native `agent/turn-stopping` boundary advances it to `acknowledged`, preventing a second parent turn from repeating the notice. Direct native settlement retains its existing `injected` semantics. Neither state is a human read receipt, and parent scopes acknowledge independently.
 
+Shared genuine equivalent-terminal result/error backfill fills only previously missing result/error fields and reopens a legacy outcome as `pending`, even after injection or acknowledgement, without changing its terminal execution state. Repeated observations that add no missing field are no-ops. This shared rule does not change the commit-confirmed snapshot or native `agent/turn-stopping` acknowledgement semantics above.
+
 ### Updates and reconnection
 
 `watchJobs` is a Remote stream of revisioned whole-set frames:
