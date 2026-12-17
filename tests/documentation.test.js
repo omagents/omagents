@@ -58,7 +58,7 @@ test("every README language has exactly the approved host installation surface",
     assert.doesNotMatch(text, /npx\s+@omagents\/omagents\s+codex\b/, file)
     assert.doesNotMatch(text, /npx\s+@omagents\/omagents\s+opencode\b/, file)
     assert.ok(text.includes("@omagents/core"), `${file} must identify the shared Core package`)
-    assert.ok(text.includes("0.19.0"), `${file} must identify the aligned release candidate`)
+    assert.ok(text.includes("0.20.0"), `${file} must identify the aligned release candidate`)
   }
 })
 
@@ -820,10 +820,10 @@ test("candidate addendum narrowly supersedes the default decision and preserves 
   }
 })
 
-test("unreleased changelog records every reduced V2 recovery fix without a version", () => {
-  const unreleased = read("CHANGELOG.md").split("## [0.18.5]")[0]
-  assert.match(unreleased, /^## \[Unreleased\]$/m)
-  assert.match(unreleased, /^### Fixed$/m)
+test("0.20.0 changelog records every reduced V2 recovery fix", () => {
+  const release = read("CHANGELOG.md").split("## [0.19.0]")[0]
+  assert.match(release, /^## \[0\.20\.0\] - \d{4}-\d{2}-\d{2}$/m)
+  assert.match(release, /^### Fixed$/m)
   for (const required of [
     "OpenCode V2 restart and multi-step recovery",
     "Conditional current-outcome fingerprints",
@@ -831,7 +831,7 @@ test("unreleased changelog records every reduced V2 recovery fix without a versi
     "Interruption, compaction, revert, and fork handling",
     "Diagnosed non-durable fallback",
   ]) {
-    assert.ok(unreleased.includes(required), `Unreleased changelog omits ${required}`)
+    assert.ok(release.includes(required), `0.20.0 changelog omits ${required}`)
   }
 })
 
@@ -953,11 +953,11 @@ test("public-rollout guard rejects spaced Durable V2 claims only in candidate sc
 test("release guidance keeps four versions aligned and publishes Core before sequential hosts", () => {
   assert.deepEqual(
     PACKAGE_MANIFESTS.map((file) => readJson(file).version),
-    ["0.19.0", "0.19.0", "0.19.0", "0.19.0"]
+    ["0.20.0", "0.20.0", "0.20.0", "0.20.0"]
   )
   for (const file of HOST_MANIFESTS) {
     const pkg = readJson(file)
-    assert.equal(pkg.dependencies["@omagents/core"], "0.19.0", file)
+    assert.equal(pkg.dependencies["@omagents/core"], "0.20.0", file)
     for (const otherHost of PACKAGE_NAMES.slice(1)) {
       assert.equal(
         pkg.dependencies[otherHost],

@@ -27,7 +27,7 @@ npx @omagents/omagents-codex
 dsh plugin --profile web add @omagents/omagents-dsh
 ```
 
-Restart the host after installation. `@omagents/core` is installed automatically as a dependency; **do not install it separately as a plugin**. The current release candidate aligns all four packages at **0.19.0**.
+Restart the host after installation. `@omagents/core` is installed automatically as a dependency; **do not install it separately as a plugin**. The current release candidate aligns all four packages at **0.20.0**.
 
 Python 3.11+ must be available on PATH for Python-backed skills. DSH requires Node.js 24.22.3 or newer (or 26.13.1+) and a DSH version in the package's tested compatibility range.
 
