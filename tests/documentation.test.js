@@ -10,6 +10,7 @@ const PACKAGE_MANIFESTS = [
   "packages/opencode/package.json",
   "packages/codex/package.json",
   "packages/dsh/package.json",
+  "packages/pi/package.json",
 ]
 const HOST_MANIFESTS = PACKAGE_MANIFESTS.slice(1)
 const PACKAGE_NAMES = [
@@ -17,11 +18,13 @@ const PACKAGE_NAMES = [
   "@omagents/omagents",
   "@omagents/omagents-codex",
   "@omagents/omagents-dsh",
+  "@omagents/omagents-pi",
 ]
 const INSTALL_COMMANDS = [
   "npx @omagents/omagents",
   "npx @omagents/omagents-codex",
   "dsh plugin --profile web add @omagents/omagents-dsh",
+  "npx @omagents/omagents-pi",
 ]
 const RELEASE_ORDER = PACKAGE_NAMES.join(" → ")
 const DSH_WORKSPACE_TEST =
@@ -32,6 +35,7 @@ const AGENT_GUIDES = [
   "packages/opencode/AGENTS.md",
   "packages/codex/AGENTS.md",
   "packages/dsh/AGENTS.md",
+  "packages/pi/AGENTS.md",
 ]
 const YOUCOM_OFFICIAL_DOCS = "https://you.com/docs/agents/mcp-server#choose-your-setup"
 
@@ -58,7 +62,7 @@ test("every README language has exactly the approved host installation surface",
     assert.doesNotMatch(text, /npx\s+@omagents\/omagents\s+codex\b/, file)
     assert.doesNotMatch(text, /npx\s+@omagents\/omagents\s+opencode\b/, file)
     assert.ok(text.includes("@omagents/core"), `${file} must identify the shared Core package`)
-    assert.ok(text.includes("0.20.0"), `${file} must identify the aligned release candidate`)
+    assert.ok(text.includes("0.21.0"), `${file} must identify the aligned release candidate`)
   }
 })
 
@@ -456,6 +460,21 @@ const AGENT_GUIDE_YOUCOM_CONTRACT = {
     firstFallback: "retains the first `fallback`",
     orderedFallbacks: "adds ordered `fallbacks`",
   },
+  "packages/pi/AGENTS.md": {
+    providerList:
+      "`OMAGENTS_SEARCH_PROVIDER` accepts exactly `auto`, `exa`, `keenable`, and `youcom`;",
+    timeout30:
+      "Each backend attempt has a 30-second budget including lazy initialization and the tool call",
+    timeout90: "approximate 90-second backend upper bound",
+    keylessTransport:
+      "keyless `https://api.you.com/mcp/free` sends no Authorization header and needs no OAuth flow",
+    keylessPrivacy: "keyless does not imply anonymous traffic or no provider logging",
+    degradation:
+      "`you-search` forwards `query` and maps `maxResults` to `count`, while `you-extract` receives only `url`; unsupported `objective` and `maxCharacters` are omitted only for that attempt without local rewriting or truncation.",
+    existingMetadata: "Existing Exa and Keenable metadata is unchanged",
+    firstFallback: "retains the first `fallback`",
+    orderedFallbacks: "adds ordered `fallbacks`",
+  },
 }
 
 const COMMON_STALE_SEARCH_CONTRACTS = ["there is no third attempt"]
@@ -820,9 +839,9 @@ test("candidate addendum narrowly supersedes the default decision and preserves 
   }
 })
 
-test("0.20.0 changelog records every reduced V2 recovery fix", () => {
+test("0.21.0 changelog records every reduced V2 recovery fix", () => {
   const release = read("CHANGELOG.md").split("## [0.19.0]")[0]
-  assert.match(release, /^## \[0\.20\.0\] - \d{4}-\d{2}-\d{2}$/m)
+  assert.match(release, /^## \[0\.21\.0\] - \d{4}-\d{2}-\d{2}$/m)
   assert.match(release, /^### Fixed$/m)
   for (const required of [
     "OpenCode V2 restart and multi-step recovery",
@@ -831,7 +850,7 @@ test("0.20.0 changelog records every reduced V2 recovery fix", () => {
     "Interruption, compaction, revert, and fork handling",
     "Diagnosed non-durable fallback",
   ]) {
-    assert.ok(release.includes(required), `0.20.0 changelog omits ${required}`)
+    assert.ok(release.includes(required), `0.21.0 changelog omits ${required}`)
   }
 })
 
@@ -950,14 +969,14 @@ test("public-rollout guard rejects spaced Durable V2 claims only in candidate sc
   )
 })
 
-test("release guidance keeps four versions aligned and publishes Core before sequential hosts", () => {
+test("release guidance keeps five versions aligned and publishes Core before sequential hosts", () => {
   assert.deepEqual(
     PACKAGE_MANIFESTS.map((file) => readJson(file).version),
-    ["0.20.0", "0.20.0", "0.20.0", "0.20.0"]
+    ["0.21.0", "0.21.0", "0.21.0", "0.21.0", "0.21.0"]
   )
   for (const file of HOST_MANIFESTS) {
     const pkg = readJson(file)
-    assert.equal(pkg.dependencies["@omagents/core"], "0.20.0", file)
+    assert.equal(pkg.dependencies["@omagents/core"], "0.21.0", file)
     for (const otherHost of PACKAGE_NAMES.slice(1)) {
       assert.equal(
         pkg.dependencies[otherHost],
@@ -972,9 +991,71 @@ test("release guidance keeps four versions aligned and publishes Core before seq
   for (const file of ["AGENTS.md", "CONTRIBUTING.md"]) {
     assert.match(
       read(file),
-      /build, test, pack, and publish all four/i,
+      /build, test, pack, and publish all five/i,
       `${file} must require build, test, pack, and publish for every aligned release`
     )
+  }
+})
+
+test("all README languages document Pi and on-demand loading", () => {
+  const headings = {
+    "README.md": ["## On-demand Loading", "## Pi Job Board Behavior"],
+    "README.zh-cn.md": ["## 按需加载", "## Pi Job Board 行为"],
+    "README.ja.md": ["## オンデマンド読み込み", "## Pi Job Boardの動作"],
+    "README.ko.md": ["## 온디맨드 로딩", "## Pi Job Board 동작"],
+    "README.tr.md": ["## İsteğe Bağlı Yükleme", "## Pi Job Board Davranışı"],
+  }
+  for (const file of READMES) {
+    const text = read(file)
+    for (const heading of headings[file]) {
+      assert.ok(text.includes(heading), `${file} omits ${heading}`)
+    }
+    for (const required of [
+      "npx @omagents/omagents-pi",
+      "@omagents/omagents-pi",
+      "resources_discover",
+      "mcp__<server>__load_tools",
+      "PI_CODING_AGENT_DIR",
+      "~/.pi/agent",
+      "job-board.json",
+      "parallel_status",
+      "injected",
+      "acknowledged",
+    ]) {
+      assert.ok(text.includes(required), `${file} omits Pi/on-demand detail: ${required}`)
+    }
+  }
+})
+
+test("root AGENTS guide pins the Pi host invariants", () => {
+  const text = read("AGENTS.md")
+  for (const required of [
+    "## Pi Host (`packages/pi/`)",
+    "@omagents/omagents-pi",
+    "pi.extensions",
+    "engine",
+    "resources_discover",
+    "OMAGENTS_PI_ROLE=subagent",
+    "pi --mode json -p --no-session",
+    "HOST_RESTARTED",
+    "injected",
+    "acknowledged",
+    "parallel_status",
+    "no acknowledgement boundary",
+  ]) {
+    assert.ok(text.includes(required), `AGENTS.md omits Pi invariant: ${required}`)
+  }
+  const piGuide = read("packages/pi/AGENTS.md")
+  for (const required of [
+    "peerDependencies",
+    "resources_discover",
+    "pi.registerMcpServer",
+    "OMAGENTS_PI_ROLE=subagent",
+    "HOST_RESTARTED",
+    "injected",
+    "parallel_status",
+  ]) {
+    assert.ok(piGuide.includes(required), `packages/pi/AGENTS.md omits: ${required}`)
   }
 })
 

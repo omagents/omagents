@@ -8,7 +8,7 @@
 
 [English](README.md) | [简体中文](README.zh-cn.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md)
 
-OmAgents 是面向 **OpenCode**、**Codex** 和 **DeepSeek Harness (DSH)** 的多宿主 agent 工具包。它打包了 19 个 OmAgents skills、15 个 Superpowers skills、MCP servers、原生后台 agent 集成、深度研究和 Python 工具链；共享的 Core 包负责统一状态及宿主无关行为。
+OmAgents 是面向 **OpenCode**、**Codex**、**DeepSeek Harness (DSH)** 和 **Pi** 的多宿主 agent 工具包。它打包了 19 个 OmAgents skills、15 个 Superpowers skills、MCP servers、原生后台 agent 集成、深度研究和 Python 工具链；共享的 Core 包负责统一状态及宿主无关行为。
 
 ---
 
@@ -25,11 +25,14 @@ npx @omagents/omagents-codex
 
 # DeepSeek Harness
 dsh plugin --profile web add @omagents/omagents-dsh
+
+# Pi
+npx @omagents/omagents-pi
 ```
 
-安装后重启宿主。`@omagents/core` 会作为依赖自动安装；**不要将它作为 plugin 单独安装**。当前发布候选版本将四个软件包统一为 **0.20.0**。
+安装后重启宿主。`@omagents/core` 会作为依赖自动安装；**不要将它作为 plugin 单独安装**。当前发布候选版本将五个软件包统一为 **0.21.0**。
 
-Python 驱动的 skills 要求 PATH 中可使用 Python 3.11+。DSH 要求 Node.js 24.22.3 或更高版本（或 26.13.1+），并要求 DSH 版本位于软件包声明的已测试兼容范围内。
+Python 驱动的 skills 要求 PATH 中可使用 Python 3.11+。DSH 要求 Node.js 24.22.3 或更高版本（或 26.13.1+），并要求 DSH 版本位于软件包声明的已测试兼容范围内。Pi 要求 Pi 1.10 或更高版本。
 
 ### 搜索 Provider 与可选 API Keys
 
@@ -82,7 +85,7 @@ OmAgents 的 OpenCode 插件遵循 OpenCode 的插件更新规则。
   ```
 
   版本范围（如 `@omagents/omagents@^0.17`）只在范围内移动。编辑该条目后请重启 OpenCode。
-- Codex 和 DSH 通过重新运行各自的安装器更新：`npx @omagents/omagents-codex` 会刷新复制的 Search Proxy 和 provider/凭据快照，`dsh plugin --profile web add @omagents/omagents-dsh` 会刷新 DSH bundle 行。
+- Codex、DSH 和 Pi 通过重新运行各自的安装器更新：`npx @omagents/omagents-codex` 会刷新复制的 Search Proxy 和 provider/凭据快照，`dsh plugin --profile web add @omagents/omagents-dsh` 会刷新 DSH bundle 行，`npx @omagents/omagents-pi` 会刷新 `~/.pi/agent/settings.json` 中的 Pi 软件包条目。
 
 ## 支持矩阵
 
@@ -91,9 +94,20 @@ OmAgents 的 OpenCode 插件遵循 OpenCode 的插件更新规则。
 | **OpenCode 1.x 和 OpenCode 2.x** | `@omagents/omagents` | `npx @omagents/omagents` | **34**：19 个 OmAgents + 15 个 Superpowers | V1 使用 `task(background: true)`；V2 使用原生 `subagent(...)`，始终在后台运行。持久化 Core Job Board、结果投递和恢复。 | `/ps`、`parallel_status`、`cancel_task`、父上下文结果和 OpenCode TUI 状态 |
 | **Codex** | `@omagents/omagents-codex` | `npx @omagents/omagents-codex` | **34**：19 个 OmAgents + 15 个 Superpowers | Codex 原生 subagents。不安装 OpenCode 并行引擎或 DSH Web Job Board。 | Codex 原生界面和 skills |
 | **DeepSeek Harness (DSH)** | `@omagents/omagents-dsh` | `dsh plugin --profile web add @omagents/omagents-dsh` | **34**：19 个 OmAgents + 15 个 Superpowers | 原生异步 `subagent` 生命周期、持久化 `job-board.json`、取消、恢复、`/ps`、`parallel_status` 和 `cancel_task` | 经授权的 Remote `watchJobs` 流和原生 React Web Job Board |
+| **Pi** | `@omagents/omagents-pi` | `npx @omagents/omagents-pi` | **34**：19 个 OmAgents + 15 个 Superpowers | 通过共享 Core Job Board 运行真实的后台 `pi` 子会话，持久化到 `job-board.json`，支持取消和重启恢复 | `/ps`、`parallel_status`、`cancel_task` 和父上下文结果 |
 | **共享库，不是宿主 plugin** | `@omagents/core` | 作为依赖自动安装，无需用户单独安装 | 共享 skill 定义和 Superpowers 资源 | 宿主无关的执行状态、持久化、MCP 解析、研究资源和 Python 环境 | 无独立 UI |
 
 所有宿主软件包只依赖相同版本的 Core，互不依赖。
+
+## 按需加载
+
+OmAgents 不会把庞大的目录常驻在提示词中。只有紧凑的路由契约和当前 Job Board 状态始终存在。
+
+- **Skills：**所有宿主都获得相同的 34 个 skills。DSH 注册原生 skill provider，Pi 通过 `resources_discover` 注册原生惰性目录；两者都先提供每个 skill 的名称、描述和绝对路径，仅在模型选择时才加载渲染后的 `SKILL.md` 正文。完整的 `using-superpowers` 工作流从不常驻。
+- **MCP 工具：**内置 server 通过各宿主原生 MCP 支持注册。DSH 将大型目录（`agentmemory`、`github`）标记为 `on-demand`，在调用 `mcp__<server>__load_tools` 之前，其 schema 不会出现在任何 agent 的工具列表中；小型且研究关键的 server 保持 eager。Pi 以 `mcp__<server>__<tool>` 暴露同一目录，加载策略由 Pi 决定。
+- **Python：**持久 base 在首次使用时配置，而不是在启动时；只有 `jinja2` 是自动安装的。DSH 会延迟到某个 skill 正文引用 base 解释器时才配置；Pi 在首次会话时启动且不阻塞。项目 overlay 仅在项目需要时创建。
+- **路由契约：**每次 provider 请求都会注入一份紧凑的 Superpowers 与 OmAgents 契约。它把模型路由到正确的工具和 skill，而不嵌入完整 skill 正文；如果已经存在另一个 Superpowers Pi 或 DSH bootstrap 标记，OmAgents 会跳过自己的副本。
+- **Pi Job Board：**`subagent` 启动真实的 `pi` 子进程并立即返回 Job Board ID。终态结果只注入一次并标记为 `injected`；Pi 没有确认边界，因此 OmAgents 绝不会声称 `acknowledged`。
 
 ## 核心特性
 
@@ -102,8 +116,9 @@ OmAgents 的 OpenCode 插件遵循 OpenCode 的插件更新规则。
 | **Loop Engineering** | 为迭代 skills 提供持久任务队列、重试、验证和可恢复状态 |
 | **Superpowers** | Brainstorming、TDD、系统化调试、计划、代码审查、worktrees 和验证 |
 | **Deep Research** | 多来源 items × fields 研究、缺口检测、持久证据和 Jinja2 报告 |
-| **Parallel Execution** | 在 OpenCode 和 DSH 上通过共享 Core 执行模型使用宿主原生后台 agents |
+| **Parallel Execution** | 在 OpenCode、DSH 和 Pi 上通过共享 Core 执行模型使用宿主原生后台 agents |
 | **DSH Web Job Board** | 原生 React 筛选、详情、通知状态、确认取消、重连和健康状态显示 |
+| **Pi 后台 Subagents** | 真实 `pi` 子进程、即时 Job Board ID、取消升级和重启核对 |
 | **内置 MCPs** | agentmemory、codegraph、context7、websearch/keenable/youdotcom 和 github/grep_app |
 | **Python 工具链** | 持久 agent base 和按需项目 overlay，不修改已有项目 `.venv` |
 | **文档与 Web 工具** | MarkItDown 转换、OfficeCLI 文档和 Playwright 抓取 |
@@ -128,7 +143,7 @@ Deep Research 的 `--workspace <dir>` 只用于公开交付物。计划、原始
 
 `deep-research`、`parallel-execution`、`privilege-escalation`、`agents-python-tools`、`markitdown-converter`、`officecli`、`playwright-web-scraping`、`init-deep`、`doctor`、`remove-ai-slops`、`remove-deadcode`、`github-triage`、`tech-debt-audit`、`lsp-guide`、`ast-grep`、`work-with-pr`、`pre-publish-review`、`hyperplan` 和 `refactor`。
 
-Superpowers 另外提供 15 个流程 skills。Core 为 `opencode-v1`、`opencode-v2`、`codex` 和 `dsh` 渲染共享 skills；控制流程不同时使用完整的宿主专用覆盖版本。对于 Superpowers skills，所有以 `docs/superpowers` 为根目录的文档路径都会渲染为以 `docs` 为根目录，并保留后续目录（例如 `docs/specs/` 和 `docs/plans/`）。每个渲染后的 Superpowers skill 还附带一条文档路径注记：项目中扁平化之前的遗留目录树是只读历史，新文档一律写入扁平化后的 `docs/` 路径。现有文档永远不会被自动迁移、移动或删除。OpenCode V2 和 DSH 使用原生 `subagent` 语义，均不带 `background` 参数。
+Superpowers 另外提供 15 个流程 skills。Core 为 `opencode-v1`、`opencode-v2`、`codex`、`dsh` 和 `pi` 渲染共享 skills；控制流程不同时使用完整的宿主专用覆盖版本。对于 Superpowers skills，所有以 `docs/superpowers` 为根目录的文档路径都会渲染为以 `docs` 为根目录，并保留后续目录（例如 `docs/specs/` 和 `docs/plans/`）。每个渲染后的 Superpowers skill 还附带一条文档路径注记：项目中扁平化之前的遗留目录树是只读历史，新文档一律写入扁平化后的 `docs/` 路径。现有文档永远不会被自动迁移、移动或删除。OpenCode V2、DSH 和 Pi 使用原生 `subagent` 语义，均不带 `background` 参数。
 
 | MCP | 类型 | 行为 |
 | :--- | :--- | :--- |
@@ -154,6 +169,12 @@ DSH 软件包安装完整的 Host 和 Web Client，而不是仅有 skills 的 pl
 
 重启后，DSH 会根据宿主权威状态核对持久化任务。只有在**没有可权威观测到的活动运行**时，缺失或不可读的结果才会变为 `interrupted`，绝不会伪造成功。已观测到的 **active external** 运行遇到 **cold session-not-found**（冷启动会话缺失）时仍保持活动状态，不会被误判为中断。Remote 访问受活动 DSH profile 和已授权 parent-session scope 限制。有关 UI、取消、恢复、授权、安全和故障排除的详情，请参阅 [DSH 软件包指南](packages/dsh/README.md)和 [Job Board 指南](packages/dsh/docs/job-board.md)。
 
+## Pi Job Board 行为
+
+Pi 软件包注册 `subagent`、`parallel_status`、`cancel_task` 和 `/ps`。每次 `subagent` 调用都会以 `OMAGENTS_PI_ROLE=subagent` 启动一个独立的 `pi` 子进程并立即返回，因此一条 assistant 消息可以同时启动多个 lane。记录持久化在 `<config-dir>/omagents/job-board.json`，其中 config 目录为 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。
+
+完成和失败由子进程结果决定，绝不依据空闲状态推断。取消会发送 `SIGTERM`，五秒后升级为 `SIGKILL`，并在子进程退出前保持 `cancelling`。父进程重启会将未完成任务核对为 `interrupted`；OmAgents 绝不会重新附着旧进程或推断成功。Pi 没有确认边界，因此终态结果只注入一次并保持 `injected`；`parallel_status` 是权威完整读取接口。
+
 ## 架构
 
 ```text
@@ -166,7 +187,7 @@ DSH 软件包安装完整的 Host 和 Web Client，而不是仅有 skills 的 pl
 │ OmAgents 基础设施与共享 Core                     │
 │ Skills · MCP · Job Board · research · Python    │
 ├─────────────────────────────────────────────────┤
-│ OpenCode · Codex · DeepSeek Harness             │
+│ OpenCode · Codex · DeepSeek Harness · Pi        │
 └─────────────────────────────────────────────────┘
 ```
 
@@ -174,7 +195,7 @@ OmAgents 提供基础设施，不强制指定开发方法论。Superpowers 提�
 
 ## 开发
 
-本仓库是私有 npm-workspaces 根，包含 `packages/core`、`packages/opencode`、`packages/codex` 和 `packages/dsh`。仓库中的 `.opencode/plugins/index.js` 仅是开发用 re-export；产品代码位于各软件包中。Deep Research 模板保留在 `packages/core/skills/deep-research/templates/`。
+本仓库是私有 npm-workspaces 根，包含 `packages/core`、`packages/opencode`、`packages/codex`、`packages/dsh` 和 `packages/pi`。仓库中的 `.opencode/plugins/index.js` 仅是开发用 re-export；产品代码位于各软件包中。Deep Research 模板保留在 `packages/core/skills/deep-research/templates/`。
 
 ```bash
 # 所有根测试和 workspace 测试
@@ -189,15 +210,15 @@ npm run test:packed
 npm run test:browser
 ```
 
-每个版本都必须使用统一版本号，并**一起构建、测试、打包和发布全部四个软件包**，顺序固定为：
+每个版本都必须使用统一版本号，并**一起构建、测试、打包和发布全部五个软件包**，顺序固定为：
 
-`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh`
+`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh → @omagents/omagents-pi`
 
-Core 首先发布，因为所有宿主都依赖它。三个宿主顺序发布只是为了确定日志和失败处理顺序；它们之间不存在依赖关系。验证要求和当前平台/浏览器确认范围请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)。
+Core 首先发布，因为所有宿主都依赖它。四个宿主顺序发布只是为了确定日志和失败处理顺序；它们之间不存在依赖关系。验证要求和当前平台/浏览器确认范围请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 卸载
 
-使用所选宿主的 plugin 管理功能移除或禁用对应的 OmAgents 软件包。对于 DSH，禁用指向软件包根目录的 `@omagents/omagents-dsh` Loader 行会同时禁用 Host 和 Web Client。Core 仅作为已安装宿主的依赖保留。Python 环境不会自动删除。
+使用所选宿主的 plugin 管理功能移除或禁用对应的 OmAgents 软件包。对于 DSH，禁用指向软件包根目录的 `@omagents/omagents-dsh` Loader 行会同时禁用 Host 和 Web Client。对于 Pi，使用 `pi remove @omagents/omagents-pi` 或从 `~/.pi/agent/settings.json` 中删除该条目。Core 仅作为已安装宿主的依赖保留。Python 环境不会自动删除。
 
 ## 许可证
 

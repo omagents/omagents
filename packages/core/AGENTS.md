@@ -1,14 +1,14 @@
 # Core Package Guide
 
-`packages/core` is `@omagents/core`, the automatic shared dependency of OpenCode, Codex, and DSH. It is not a standalone user plugin and has no separate installation command. Read the root `AGENTS.md` first.
+`packages/core` is `@omagents/core`, the automatic shared dependency of OpenCode, Codex, DSH, and Pi. It is not a standalone user plugin and has no separate installation command. Read the root `AGENTS.md` first.
 
 ## Boundaries
 
-Core must remain host-neutral. Do not import OpenCode, Codex, DSH, Cordis, React, or host SDK packages. Host adapters inject storage paths, lifecycle queries, cancellation, event delivery, and presentation behavior.
+Core must remain host-neutral. Do not import OpenCode, Codex, DSH, Pi, Cordis, React, or host SDK packages. Host adapters inject storage paths, lifecycle queries, cancellation, event delivery, and presentation behavior.
 
 - `src/job-board/`: execution state, independent notification state, transitions, and presenters.
 - `src/storage/`: validated, versioned, serialized, atomic JSON persistence and recovery.
-- `src/skills/`: discovery and full-content rendering for exactly `opencode-v1`, `opencode-v2`, `codex`, and `dsh`.
+- `src/skills/`: discovery and full-content rendering for exactly `opencode-v1`, `opencode-v2`, `codex`, `dsh`, and `pi`.
 - `src/mcp/` and `mcp-servers/base.json`: canonical environment-dependent MCP resolution. `OMAGENTS_SEARCH_PROVIDER` accepts exactly `auto`, `exa`, `keenable`, and `youcom`; unset or empty defaults to `auto`. Explicit providers retain direct registration, with explicit `youcom` named `youdotcom`.
 - `mcp-servers/search-proxy/`: self-contained Node.js built-ins-only Proxy with exactly six modules: `index.mjs`, `stdio-server.mjs`, `remote-client.mjs`, `router.mjs`, `backends.mjs`, and `errors.mjs`. It exposes generic `search`/single-URL `fetch` and initially follows Exa → Keenable → You.com with at most one attempt per provider per call after fallback-eligible failures. After a fallback-eligible Exa failure, every later call in the same Router/Proxy process uses Keenable → You.com → Exa until that process is recreated; the memory-only state is shared across sessions using the process, is not session-scoped or persisted, and has no cooldown. Empty success, auth/permission/parameter/non-retryable failures, and cancellation never fall back or change the order. Each backend attempt has a 30-second budget including lazy initialization and the tool call, producing an approximate 90-second backend upper bound after three attempts; there is no fourth attempt or model-driven failover. Initialization is lazy and errors are redacted. Existing Exa/Keenable metadata is unchanged, while a twice-fallen-back You.com success retains the first `fallback` and adds ordered `fallbacks` plus readable per-failure lines. Eligible fallback can disclose the same query or URL to Exa, Keenable, and You.com; explicit `exa`, `keenable`, or `youcom` are single-provider opt-outs, and user-owned or host-native tools remain outside the guarantee. The stdio server negotiates the initialize protocol revision — echoing any supported requested revision (2025-03-26, 2025-06-18, 2026-07-28) and otherwise answering with the legacy 2025-06-18 baseline — so no host registration pins a protocol field.
 - You.com resolution and adaptation: optional `YDC_API_KEY` selects keyed `https://api.you.com/mcp` with `Authorization: Bearer <YDC_API_KEY>` or keyless `https://api.you.com/mcp/free` without an Authorization header or OAuth flow, but never selects a provider. The [official You.com MCP documentation](https://you.com/docs/agents/mcp-server#choose-your-setup) advertises 100 queries/day for keyless use; this does not imply anonymous traffic or no provider logging. `you-search` forwards `query` and maps `maxResults` to `count`; `you-extract` receives only `url`. Unsupported `objective` and `maxCharacters` are omitted only for the You.com attempt without query rewriting or local truncation.
@@ -63,8 +63,8 @@ Core `prepack` materializes the pinned installed Superpowers dependency into an 
 
 ## Release
 
-Core and all hosts share one exact version. Every release builds, tests, packs, and publishes all four packages. Core is published first, followed sequentially by OpenCode, Codex, and DSH:
+Core and all hosts share one exact version. Every release builds, tests, packs, and publishes all five packages. Core is published first, followed sequentially by OpenCode, Codex, DSH, and Pi:
 
-`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh`
+`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh → @omagents/omagents-pi`
 
 Do not add dependencies between host packages. Versioning, publication, and Git mutations require explicit user authorization.

@@ -8,7 +8,7 @@
 
 [English](README.md) | [简体中文](README.zh-cn.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md)
 
-OmAgents는 **OpenCode**, **Codex**, **DeepSeek Harness (DSH)**를 위한 멀티 호스트 에이전트 툴킷입니다. 19개 OmAgents skills, 15개 Superpowers skills, MCP servers, 네이티브 백그라운드 에이전트 통합, Deep Research, Python 도구를 제공하며, 공유 Core 패키지가 상태와 호스트 독립 동작을 일관되게 유지합니다.
+OmAgents는 **OpenCode**, **Codex**, **DeepSeek Harness (DSH)**, **Pi**를 위한 멀티 호스트 에이전트 툴킷입니다. 19개 OmAgents skills, 15개 Superpowers skills, MCP servers, 네이티브 백그라운드 에이전트 통합, Deep Research, Python 도구를 제공하며, 공유 Core 패키지가 상태와 호스트 독립 동작을 일관되게 유지합니다.
 
 ---
 
@@ -25,11 +25,14 @@ npx @omagents/omagents-codex
 
 # DeepSeek Harness
 dsh plugin --profile web add @omagents/omagents-dsh
+
+# Pi
+npx @omagents/omagents-pi
 ```
 
-설치 후 호스트를 다시 시작하세요. `@omagents/core`는 의존성으로 자동 설치되므로 **plugin으로 별도 설치하지 마세요**. 현재 릴리스 후보는 네 패키지 모두 **0.20.0**로 정렬되어 있습니다.
+설치 후 호스트를 다시 시작하세요. `@omagents/core`는 의존성으로 자동 설치되므로 **plugin으로 별도 설치하지 마세요**. 현재 릴리스 후보는 다섯 패키지 모두 **0.21.0**로 정렬되어 있습니다.
 
-Python 기반 skills를 사용하려면 PATH에서 Python 3.11+를 사용할 수 있어야 합니다. DSH에는 Node.js 24.22.3 이상(또는 26.13.1+)과 패키지에 명시된 테스트 완료 호환 범위의 DSH 버전이 필요합니다.
+Python 기반 skills를 사용하려면 PATH에서 Python 3.11+를 사용할 수 있어야 합니다. DSH에는 Node.js 24.22.3 이상(또는 26.13.1+)과 패키지에 명시된 테스트 완료 호환 범위의 DSH 버전이 필요합니다. Pi에는 Pi 1.10 이상이 필요합니다.
 
 ### 검색 Provider 및 선택적 API Keys
 
@@ -82,7 +85,7 @@ OmAgents의 OpenCode 플러그인은 OpenCode의 플러그인 업데이트 규�
   ```
 
   `@omagents/omagents@^0.17`과 같은 버전 범위는 범위 내에서만 이동합니다. 항목을 편집한 후 OpenCode를 다시 시작하세요.
-- Codex와 DSH는 각 설치 프로그램을 재실행하여 업데이트합니다: `npx @omagents/omagents-codex`는 복사된 Search Proxy와 provider/자격 증명 스냅샷을 새로 고치고, `dsh plugin --profile web add @omagents/omagents-dsh`는 DSH 번들 행을 새로 고칩니다.
+- Codex, DSH, Pi는 각 설치 프로그램을 재실행하여 업데이트합니다: `npx @omagents/omagents-codex`는 복사된 Search Proxy와 provider/자격 증명 스냅샷을 새로 고치고, `dsh plugin --profile web add @omagents/omagents-dsh`는 DSH 번들 행을 새로 고치며, `npx @omagents/omagents-pi`는 `~/.pi/agent/settings.json`의 Pi 패키지 항목을 새로 고칩니다.
 
 ## 지원 매트릭스
 
@@ -91,9 +94,20 @@ OmAgents의 OpenCode 플러그인은 OpenCode의 플러그인 업데이트 규�
 | **OpenCode 1.x 및 OpenCode 2.x** | `@omagents/omagents` | `npx @omagents/omagents` | **34**: OmAgents 19 + Superpowers 15 | V1은 `task(background: true)`, V2는 항상 백그라운드에서 실행되는 네이티브 `subagent(...)` 사용. 영구 Core Job Board, 완료 전달 및 복구. | `/ps`, `parallel_status`, `cancel_task`, 부모 컨텍스트 결과 및 OpenCode TUI 상태 |
 | **Codex** | `@omagents/omagents-codex` | `npx @omagents/omagents-codex` | **34**: OmAgents 19 + Superpowers 15 | Codex 네이티브 subagents. OpenCode 병렬 엔진과 DSH Web Job Board는 설치되지 않습니다. | Codex 네이티브 인터페이스와 skills |
 | **DeepSeek Harness (DSH)** | `@omagents/omagents-dsh` | `dsh plugin --profile web add @omagents/omagents-dsh` | **34**: OmAgents 19 + Superpowers 15 | 네이티브 비동기 `subagent` 생명주기, 영구 `job-board.json`, 취소, 복구, `/ps`, `parallel_status`, `cancel_task` | 권한이 부여된 Remote `watchJobs` 스트림과 네이티브 React Web Job Board |
+| **Pi** | `@omagents/omagents-pi` | `npx @omagents/omagents-pi` | **34**: OmAgents 19 + Superpowers 15 | 공유 Core Job Board를 통한 실제 백그라운드 `pi` 자식 세션, `job-board.json`에 영구 저장, 취소 및 재시작 복구 지원 | `/ps`, `parallel_status`, `cancel_task`, 부모 컨텍스트 결과 |
 | **공유 라이브러리(호스트 plugin 아님)** | `@omagents/core` | 자동 의존성이며 사용자가 별도 설치하지 않음 | 공유 skill 정의와 Superpowers 자산 | 호스트 독립 실행 상태, 영속성, MCP 해석, research 자산 및 Python 환경 | 독립 UI 없음 |
 
 모든 호스트 패키지는 동일 버전의 Core에만 의존하며 다른 호스트 패키지에는 의존하지 않습니다.
+
+## 온디맨드 로딩
+
+OmAgents는 대규모 카탈로그를 상주 프롬프트에 포함하지 않습니다. 항상 존재하는 것은 간결한 라우팅 계약과 현재 Job Board 상태뿐입니다.
+
+- **Skills:** 모든 호스트가 동일한 34개 skills를 받습니다. DSH는 네이티브 skill provider를, Pi는 `resources_discover`를 통해 네이티브 지연 카탈로그를 등록합니다. 둘 다 먼저 각 skill의 이름, 설명, 절대 경로를 제공하고 모델이 선택할 때만 렌더링된 `SKILL.md` 본문을 로드합니다. 전체 `using-superpowers` 워크플로는 상주하지 않습니다.
+- **MCP 도구:** 내장 server는 각 호스트의 네이티브 MCP 지원을 통해 등록됩니다. DSH는 대규모 카탈로그(`agentmemory`, `github`)를 `on-demand`로 표시하므로 `mcp__<server>__load_tools`가 호출되기 전까지 해당 schema는 어떤 agent의 도구 목록에도 포함되지 않습니다. 작고 연구에 중요한 server는 eager로 유지됩니다. Pi는 동일한 카탈로그를 `mcp__<server>__<tool>`로 노출하며 로딩 정책은 Pi에 맡깁니다.
+- **Python:** 영구 base는 시작 시가 아니라 최초 사용 시 프로비저닝되며 자동으로 설치되는 것은 `jinja2`뿐입니다. DSH는 skill 본문이 base 인터프리터를 참조할 때까지 프로비저닝을 지연하고, Pi는 첫 세션에서 차단하지 않고 시작합니다. 프로젝트 overlay는 프로젝트가 요청할 때만 생성됩니다.
+- **라우팅 계약:** 각 provider 요청마다 간결한 Superpowers 및 OmAgents 계약이 주입됩니다. 전체 skill 본문을 포함하지 않고 모델을 올바른 도구와 skill로 안내합니다. 다른 Superpowers Pi 또는 DSH bootstrap 마커가 이미 있으면 OmAgents는 자체 사본을 건너뜁니다.
+- **Pi Job Board:** `subagent`는 실제 `pi` 자식 프로세스를 시작하고 즉시 Job Board ID를 반환합니다. 종료 결과는 한 번만 `injected`로 주입됩니다. Pi에는 acknowledgement 경계가 없으므로 OmAgents는 `acknowledged`를 주장하지 않습니다.
 
 ## 주요 기능
 
@@ -102,8 +116,9 @@ OmAgents의 OpenCode 플러그인은 OpenCode의 플러그인 업데이트 규�
 | **Loop Engineering** | 반복 skills를 위한 영구 작업 큐, 재시도, 검증 및 재개 가능한 상태 |
 | **Superpowers** | Brainstorming, TDD, 체계적 debugging, plan, code review, worktree 및 검증 |
 | **Deep Research** | 다중 소스 items × fields research, gap detection, 영구 evidence 및 Jinja2 보고서 |
-| **Parallel Execution** | OpenCode와 DSH에서 공유 Core 실행 모델을 사용하는 호스트 네이티브 백그라운드 에이전트 |
+| **Parallel Execution** | OpenCode, DSH, Pi에서 공유 Core 실행 모델을 사용하는 호스트 네이티브 백그라운드 에이전트 |
 | **DSH Web Job Board** | 네이티브 React 필터, 세부 정보, 알림 상태, 확인 기반 취소, 재연결 및 health 표시 |
+| **Pi 백그라운드 Subagents** | 실제 `pi` 자식 프로세스, 즉시 Job Board ID, 취소 escalation, 재시작 조정 |
 | **내장 MCPs** | agentmemory, codegraph, context7, websearch/keenable/youdotcom, github/grep_app |
 | **Python Tooling** | 영구 agent base와 온디맨드 project overlay를 제공하며 기존 project `.venv`를 수정하지 않음 |
 | **문서 및 Web 도구** | MarkItDown 변환, OfficeCLI 문서, Playwright scraping |
@@ -128,7 +143,7 @@ Deep Research에서 `--workspace <dir>`는 공개 결과물에만 사용합니�
 
 `deep-research`, `parallel-execution`, `privilege-escalation`, `agents-python-tools`, `markitdown-converter`, `officecli`, `playwright-web-scraping`, `init-deep`, `doctor`, `remove-ai-slops`, `remove-deadcode`, `github-triage`, `tech-debt-audit`, `lsp-guide`, `ast-grep`, `work-with-pr`, `pre-publish-review`, `hyperplan`, `refactor`.
 
-Superpowers는 15개 프로세스 skills를 추가로 제공합니다. Core는 `opencode-v1`, `opencode-v2`, `codex`, `dsh`용으로 공유 skills를 렌더링하며, 제어 흐름이 다른 경우 완전한 호스트별 override를 사용합니다. Superpowers skills에서는 `docs/superpowers`를 루트로 하는 모든 문서 경로를 `docs`를 루트로 하는 경로로 렌더링하며, 이후 디렉터리(예: `docs/specs/`, `docs/plans/`)를 유지합니다. 렌더링된 모든 Superpowers skill에는 문서 경로에 관한 안내도 함께 전달됩니다. 평탄화 이전의 레거시 디렉터리 트리는 읽기 전용 기록으로 취급되며, 새 문서는 항상 평탄화된 `docs/` 경로에 작성됩니다. 기존 문서는 자동으로 마이그레이션, 이동 또는 삭제되지 않습니다. OpenCode V2와 DSH는 모두 `background` 인자 없이 네이티브 `subagent` 의미를 사용합니다.
+Superpowers는 15개 프로세스 skills를 추가로 제공합니다. Core는 `opencode-v1`, `opencode-v2`, `codex`, `dsh`, `pi`용으로 공유 skills를 렌더링하며, 제어 흐름이 다른 경우 완전한 호스트별 override를 사용합니다. Superpowers skills에서는 `docs/superpowers`를 루트로 하는 모든 문서 경로를 `docs`를 루트로 하는 경로로 렌더링하며, 이후 디렉터리(예: `docs/specs/`, `docs/plans/`)를 유지합니다. 렌더링된 모든 Superpowers skill에는 문서 경로에 관한 안내도 함께 전달됩니다. 평탄화 이전의 레거시 디렉터리 트리는 읽기 전용 기록으로 취급되며, 새 문서는 항상 평탄화된 `docs/` 경로에 작성됩니다. 기존 문서는 자동으로 마이그레이션, 이동 또는 삭제되지 않습니다. OpenCode V2, DSH, Pi는 모두 `background` 인자 없이 네이티브 `subagent` 의미를 사용합니다.
 
 | MCP | 유형 | 동작 |
 | :--- | :--- | :--- |
@@ -154,6 +169,12 @@ DSH 패키지는 skills만 제공하는 plugin이 아니라 완전한 Host와 We
 
 재시작 후 DSH는 저장된 jobs를 호스트의 권위 있는 상태와 대조합니다. **권위 있게 관찰 가능한 활성 실행이 없을 때만** 결과가 없거나 읽을 수 없는 job이 `interrupted`가 되며 성공이 꾸며지지 않습니다. 관찰된 **active external** 실행은 **cold session-not-found**(콜드 시작 시 Session 누락)에서도 활성 상태로 유지되며 중단으로 잘못 분류되지 않습니다. Remote 접근은 활성 DSH profile과 권한이 부여된 parent-session scope로 제한됩니다. UI, 취소, 복구, 권한 부여, 보안 및 문제 해결은 [DSH 패키지 가이드](packages/dsh/README.md)와 [Job Board 가이드](packages/dsh/docs/job-board.md)를 참조하세요.
 
+## Pi Job Board 동작
+
+Pi 패키지는 `subagent`, `parallel_status`, `cancel_task`, `/ps`를 등록합니다. 각 `subagent` 호출은 `OMAGENTS_PI_ROLE=subagent`로 독립적인 `pi` 자식 프로세스를 시작하고 즉시 반환하므로 하나의 assistant 메시지에서 여러 lane을 시작할 수 있습니다. 레코드는 `<config-dir>/omagents/job-board.json`에 영구 저장되며, config 디렉터리는 `PI_CODING_AGENT_DIR` 또는 `~/.pi/agent`입니다.
+
+완료와 실패는 자식 프로세스 결과로 결정되며 비활성 상태로 추론하지 않습니다. 취소는 `SIGTERM`을 보내고 5초 후 `SIGKILL`로 escalate하며 자식이 종료될 때까지 `cancelling` 상태를 유지합니다. 부모 재시작은 미완료 job을 `interrupted`로 조정합니다. OmAgents는 이전 프로세스에 다시 연결하거나 성공을 추론하지 않습니다. Pi에는 acknowledgement 경계가 없으므로 종료 결과는 한 번만 주입되고 `injected`로 유지됩니다. `parallel_status`가 권위 있는 전체 읽기입니다.
+
 ## 아키텍처
 
 ```text
@@ -166,7 +187,7 @@ DSH 패키지는 skills만 제공하는 plugin이 아니라 완전한 Host와 We
 │ OmAgents 인프라 및 공유 Core                     │
 │ Skills · MCP · Job Board · research · Python    │
 ├─────────────────────────────────────────────────┤
-│ OpenCode · Codex · DeepSeek Harness             │
+│ OpenCode · Codex · DeepSeek Harness · Pi        │
 └─────────────────────────────────────────────────┘
 ```
 
@@ -174,7 +195,7 @@ OmAgents는 인프라를 제공하며 개발 방법론을 강제하지 않습니
 
 ## 개발
 
-이 저장소는 `packages/core`, `packages/opencode`, `packages/codex`, `packages/dsh`를 포함하는 비공개 npm-workspaces 루트입니다. 저장소의 `.opencode/plugins/index.js`는 개발 전용 re-export이며 제품 코드는 각 패키지에 있습니다. Deep Research 템플릿은 `packages/core/skills/deep-research/templates/`에 있습니다.
+이 저장소는 `packages/core`, `packages/opencode`, `packages/codex`, `packages/dsh`, `packages/pi`를 포함하는 비공개 npm-workspaces 루트입니다. 저장소의 `.opencode/plugins/index.js`는 개발 전용 re-export이며 제품 코드는 각 패키지에 있습니다. Deep Research 템플릿은 `packages/core/skills/deep-research/templates/`에 있습니다.
 
 ```bash
 # 모든 루트 및 workspace 테스트
@@ -189,15 +210,15 @@ npm run test:packed
 npm run test:browser
 ```
 
-모든 릴리스는 하나의 정렬된 버전을 사용하고 **네 패키지를 모두 함께 빌드, 테스트, 패킹 및 게시**해야 합니다. 순서는 다음으로 고정됩니다.
+모든 릴리스는 하나의 정렬된 버전을 사용하고 **다섯 패키지를 모두 함께 빌드, 테스트, 패킹 및 게시**해야 합니다. 순서는 다음으로 고정됩니다.
 
-`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh`
+`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh → @omagents/omagents-pi`
 
 모든 호스트가 Core에 의존하므로 Core를 먼저 게시합니다. 호스트를 순차적으로 게시하는 것은 로그와 실패 처리를 결정적으로 하기 위해서만이며 호스트 간 의존성은 없습니다. 검증 요구 사항과 현재 플랫폼/브라우저 확인 범위는 [CONTRIBUTING.md](CONTRIBUTING.md)를 참조하세요.
 
 ## 제거
 
-선택한 호스트의 plugin 관리 기능으로 해당 OmAgents 패키지를 제거하거나 비활성화하세요. DSH에서는 패키지 루트를 가리키는 `@omagents/omagents-dsh` Loader 행을 비활성화하면 Host와 Web Client가 모두 비활성화됩니다. Core는 설치된 호스트의 의존성으로만 남습니다. Python 환경은 자동 삭제되지 않습니다.
+선택한 호스트의 plugin 관리 기능으로 해당 OmAgents 패키지를 제거하거나 비활성화하세요. DSH에서는 패키지 루트를 가리키는 `@omagents/omagents-dsh` Loader 행을 비활성화하면 Host와 Web Client가 모두 비활성화됩니다. Pi에서는 `pi remove @omagents/omagents-pi`를 실행하거나 `~/.pi/agent/settings.json`에서 해당 항목을 삭제하세요. Core는 설치된 호스트의 의존성으로만 남습니다. Python 환경은 자동 삭제되지 않습니다.
 
 ## 라이선스
 

@@ -1,6 +1,6 @@
 {
   "name": "@omagents/omagents-pi",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "Pi agent toolkit: bundled skills, MCP servers, background subagents, and superpowers",
   "type": "module",
   "main": "src/extension.js",
@@ -35,7 +35,7 @@
     "pi": ">=1.10.0 <2"
   },
   "dependencies": {
-    "@omagents/core": "0.20.0"
+    "@omagents/core": "0.21.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

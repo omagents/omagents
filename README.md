@@ -8,7 +8,7 @@
 
 [English](README.md) | [简体中文](README.zh-cn.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md)
 
-OmAgents is a multi-host agent toolkit for **OpenCode**, **Codex**, and **DeepSeek Harness (DSH)**. It bundles 19 OmAgents skills, 15 Superpowers skills, MCP servers, native background-agent integration, deep research, and Python tooling. A shared Core package keeps state and host-neutral behavior consistent.
+OmAgents is a multi-host agent toolkit for **OpenCode**, **Codex**, **DeepSeek Harness (DSH)**, and **Pi**. It bundles 19 OmAgents skills, 15 Superpowers skills, MCP servers, native background-agent integration, deep research, and Python tooling. A shared Core package keeps state and host-neutral behavior consistent.
 
 ---
 
@@ -25,11 +25,14 @@ npx @omagents/omagents-codex
 
 # DeepSeek Harness
 dsh plugin --profile web add @omagents/omagents-dsh
+
+# Pi
+npx @omagents/omagents-pi
 ```
 
-Restart the host after installation. `@omagents/core` is installed automatically as a dependency; **do not install it separately as a plugin**. The current release candidate aligns all four packages at **0.20.0**.
+Restart the host after installation. `@omagents/core` is installed automatically as a dependency; **do not install it separately as a plugin**. The current release candidate aligns all five packages at **0.21.0**.
 
-Python 3.11+ must be available on PATH for Python-backed skills. DSH requires Node.js 24.22.3 or newer (or 26.13.1+) and a DSH version in the package's tested compatibility range.
+Python 3.11+ must be available on PATH for Python-backed skills. DSH requires Node.js 24.22.3 or newer (or 26.13.1+) and a DSH version in the package's tested compatibility range. Pi requires Pi 1.10 or newer.
 
 ### Search Providers and Optional API Keys
 
@@ -82,7 +85,7 @@ OmAgents for OpenCode follows OpenCode's plugin update rules.
   ```
 
   A version range such as `@omagents/omagents@^0.17` follows matching versions only. Restart OpenCode after editing the entry.
-- Codex and DSH are updated by rerunning their installers: `npx @omagents/omagents-codex` refreshes the copied Search Proxy and the provider/credential snapshot, and `dsh plugin --profile web add @omagents/omagents-dsh` refreshes the DSH bundle row.
+- Codex, DSH, and Pi are updated by rerunning their installers: `npx @omagents/omagents-codex` refreshes the copied Search Proxy and the provider/credential snapshot, `dsh plugin --profile web add @omagents/omagents-dsh` refreshes the DSH bundle row, and `npx @omagents/omagents-pi` refreshes the Pi package entry in `~/.pi/agent/settings.json`.
 
 ## Support Matrix
 
@@ -91,9 +94,20 @@ OmAgents for OpenCode follows OpenCode's plugin update rules.
 | **OpenCode 1.x and OpenCode 2.x** | `@omagents/omagents` | `npx @omagents/omagents` | **34**: 19 OmAgents + 15 Superpowers | V1 uses `task(background: true)`; V2 uses native `subagent(...)`, which is always background. Durable Core Job Board, completion delivery, and recovery. | `/ps`, `parallel_status`, `cancel_task`, parent-context results, and OpenCode TUI state |
 | **Codex** | `@omagents/omagents-codex` | `npx @omagents/omagents-codex` | **34**: 19 OmAgents + 15 Superpowers | Codex-native subagents. The OpenCode parallel engine and DSH Web Job Board are not installed. | Codex-native interface and skills |
 | **DeepSeek Harness (DSH)** | `@omagents/omagents-dsh` | `dsh plugin --profile web add @omagents/omagents-dsh` | **34**: 19 OmAgents + 15 Superpowers | Native asynchronous `subagent` lifecycle, durable `job-board.json`, cancellation, recovery, `/ps`, `parallel_status`, and `cancel_task` | Authorized Remote `watchJobs` stream plus a native React Web Job Board |
+| **Pi** | `@omagents/omagents-pi` | `npx @omagents/omagents-pi` | **34**: 19 OmAgents + 15 Superpowers | Real background `pi` child sessions through the shared Core Job Board, persisted at `job-board.json`, with cancellation and restart recovery | `/ps`, `parallel_status`, `cancel_task`, and parent-context outcomes |
 | **Shared library, not a host plugin** | `@omagents/core` | Automatic dependency; no separate user install | Shared skill definitions and Superpowers assets | Host-neutral execution state, persistence, MCP resolution, research assets, and Python environments | No standalone UI |
 
 All host packages depend only on the aligned Core version, never on another host package.
+
+## On-demand Loading
+
+OmAgents keeps large catalogs out of the resident prompt. Only the compact routing contract and the current Job Board state are always present.
+
+- **Skills:** every host receives the same 34 skills. DSH registers native skill providers and Pi registers its native lazy catalog through `resources_discover`; both advertise each skill's name, description, and absolute path first and load the rendered `SKILL.md` body only when the model selects it. The full `using-superpowers` workflow is never resident.
+- **MCP tools:** built-in servers register through each host's native MCP support. DSH marks large catalogs (`agentmemory`, `github`) as `on-demand`, so their schemas stay out of every agent tool list until `mcp__<server>__load_tools` is called; small research-critical servers stay eager. Pi exposes the same catalog as `mcp__<server>__<tool>` and leaves loading policy to Pi.
+- **Python:** the persistent base is provisioned on first use, not at startup, and only `jinja2` is automatic. DSH defers provisioning until a skill body references the base interpreter; Pi starts it on the first session without blocking. Project overlays are created only when a project asks for them.
+- **Routing contract:** a compact Superpowers and OmAgents contract is injected per provider request. It routes the model to the right tool and skill without embedding full skill bodies; when another Superpowers Pi or DSH bootstrap marker is already present, OmAgents skips its own copy.
+- **Pi Job Board:** `subagent` starts a real `pi` child process and returns a Job Board ID immediately. Terminal outcomes are injected once as `injected`; Pi has no acknowledgement boundary, so OmAgents never claims `acknowledged`.
 
 ## Highlights
 
@@ -102,8 +116,9 @@ All host packages depend only on the aligned Core version, never on another host
 | **Loop Engineering** | Durable task queues, retries, verification, and resumable state for iterative skills |
 | **Superpowers** | Brainstorming, TDD, systematic debugging, plans, code review, worktrees, and verification |
 | **Deep Research** | Multi-source items × fields research, gap detection, durable evidence, and Jinja2 reports |
-| **Parallel Execution** | Host-native background agents with a shared Core execution model on OpenCode and DSH |
+| **Parallel Execution** | Host-native background agents with a shared Core execution model on OpenCode, DSH, and Pi |
 | **DSH Web Job Board** | Native React filters, details, notification state, confirmed cancellation, reconnect, and health displays |
+| **Pi Background Subagents** | Real `pi` child processes, immediate Job Board IDs, cancellation escalation, and restart reconciliation |
 | **Built-in MCPs** | agentmemory, codegraph, context7, websearch/keenable/youdotcom, and github/grep_app |
 | **Python Tooling** | Persistent agent base and on-demand project overlays without modifying an existing project `.venv` |
 | **Document and Web Tools** | MarkItDown conversion, OfficeCLI documents, and Playwright scraping |
@@ -128,7 +143,7 @@ The 19 OmAgents skills are:
 
 `deep-research`, `parallel-execution`, `privilege-escalation`, `agents-python-tools`, `markitdown-converter`, `officecli`, `playwright-web-scraping`, `init-deep`, `doctor`, `remove-ai-slops`, `remove-deadcode`, `github-triage`, `tech-debt-audit`, `lsp-guide`, `ast-grep`, `work-with-pr`, `pre-publish-review`, `hyperplan`, and `refactor`.
 
-Superpowers contributes 15 additional process skills. Core renders shared skills for `opencode-v1`, `opencode-v2`, `codex`, and `dsh`, using complete host-specific overrides where control flow differs. For Superpowers skills, every `docs/superpowers` documentation root is rendered as `docs`, preserving all following directories (for example, `docs/specs/` and `docs/plans/`). Every rendered Superpowers skill also carries a documentation-path note: a legacy pre-flattening tree in a project is read-only history, so new documents always go under the flattened `docs/` paths. Existing documents are never migrated, moved, or deleted automatically. OpenCode V2 and DSH use native `subagent` semantics without a `background` argument.
+Superpowers contributes 15 additional process skills. Core renders shared skills for `opencode-v1`, `opencode-v2`, `codex`, `dsh`, and `pi`, using complete host-specific overrides where control flow differs. For Superpowers skills, every `docs/superpowers` documentation root is rendered as `docs`, preserving all following directories (for example, `docs/specs/` and `docs/plans/`). Every rendered Superpowers skill also carries a documentation-path note: a legacy pre-flattening tree in a project is read-only history, so new documents always go under the flattened `docs/` paths. Existing documents are never migrated, moved, or deleted automatically. OpenCode V2, DSH, and Pi use native `subagent` semantics without a `background` argument.
 
 | MCP | Type | Behavior |
 | :--- | :--- | :--- |
@@ -154,6 +169,12 @@ Cancellation acceptance is not confirmed termination. Local interruption stops t
 
 On restart, DSH reconciles persisted jobs against authoritative host state. Missing or unreadable outcomes become `interrupted` only when **no active run is authoritatively observable**, never fabricated successes. An observed **active external** run remains active on a **cold session-not-found** instead of being misclassified as interrupted. Remote access is limited by the active DSH profile and authorized parent-session scope. See the [DSH package guide](packages/dsh/README.md) and [Job Board guide](packages/dsh/docs/job-board.md) for UI, cancellation, recovery, authorization, security, and troubleshooting details.
 
+## Pi Job Board Behavior
+
+The Pi package registers `subagent`, `parallel_status`, `cancel_task`, and `/ps`. Each `subagent` call starts an independent `pi` child process with `OMAGENTS_PI_ROLE=subagent` and returns immediately, so one assistant message can start several lanes. Records persist at `<config-dir>/omagents/job-board.json`, where the config directory is `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+
+Completion and failure come from the child process outcome, never from inactivity. Cancellation sends `SIGTERM`, escalates to `SIGKILL` after five seconds, and remains `cancelling` until the child exits. A parent restart reconciles unfinished jobs to `interrupted`; OmAgents never reattaches to an old process or infers success. Pi has no acknowledgement boundary, so terminal outcomes are injected once and stay `injected`; `parallel_status` is the authoritative complete read.
+
 ## Architecture
 
 ```text
@@ -166,7 +187,7 @@ On restart, DSH reconciles persisted jobs against authoritative host state. Miss
 │ OmAgents infrastructure and shared Core         │
 │ Skills · MCP · Job Board · research · Python    │
 ├─────────────────────────────────────────────────┤
-│ OpenCode · Codex · DeepSeek Harness             │
+│ OpenCode · Codex · DeepSeek Harness · Pi        │
 └─────────────────────────────────────────────────┘
 ```
 
@@ -174,7 +195,7 @@ OmAgents supplies infrastructure, not a mandatory development methodology. Super
 
 ## Development
 
-The repository is a private npm-workspaces root containing `packages/core`, `packages/opencode`, `packages/codex`, and `packages/dsh`. The repository `.opencode/plugins/index.js` is only a development re-export; product code lives in the packages. Deep-research templates remain under `packages/core/skills/deep-research/templates/`.
+The repository is a private npm-workspaces root containing `packages/core`, `packages/opencode`, `packages/codex`, `packages/dsh`, and `packages/pi`. The repository `.opencode/plugins/index.js` is only a development re-export; product code lives in the packages. Deep-research templates remain under `packages/core/skills/deep-research/templates/`.
 
 ```bash
 # All root and workspace tests
@@ -189,15 +210,15 @@ npm run test:packed
 npm run test:browser
 ```
 
-Every release must use one aligned version and **build, test, pack, and publish all four packages together**, in this deterministic order:
+Every release must use one aligned version and **build, test, pack, and publish all five packages together**, in this deterministic order:
 
-`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh`
+`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh → @omagents/omagents-pi`
 
 Core is published first because every host depends on it. The hosts are sequential only for deterministic logs and failure handling; there are no host-to-host dependencies. See [CONTRIBUTING.md](CONTRIBUTING.md) for verification requirements and the current platform/browser confirmation scope.
 
 ## Uninstallation
 
-Use the selected host's plugin management to remove or disable its OmAgents package. For DSH, disabling the bare `@omagents/omagents-dsh` Loader row disables both the Host and its Web Client. Core remains only as a dependency of an installed host. Python environments are not automatically deleted.
+Use the selected host's plugin management to remove or disable its OmAgents package. For DSH, disabling the bare `@omagents/omagents-dsh` Loader row disables both the Host and its Web Client. For Pi, use `pi remove @omagents/omagents-pi` or delete the entry from `~/.pi/agent/settings.json`. Core remains only as a dependency of an installed host. Python environments are not automatically deleted.
 
 ## License
 

@@ -5,9 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.20.0] - 2026-12-17
+## [0.21.0] - 2026-12-17
+
+### Added
+
+- **Pi host (`@omagents/omagents-pi`):** OmAgents now installs as a real Pi package through `npx @omagents/omagents-pi`, which delegates to `pi install npm:@omagents/omagents-pi@<version>`. Pi receives all 34 Core-rendered skills through its native lazy catalog (`resources_discover`), the shared MCP catalog through `pi.registerMcpServer()`, deduplicated PATH injection, first-session non-blocking Python base provisioning, and a compact resident Superpowers routing contract that defers to an existing Superpowers Pi bootstrap.
+
+- **Pi background Job Board:** `subagent` starts an independent `pi` child process (`OMAGENTS_PI_ROLE=subagent`) and returns a Core Job Board ID immediately; `parallel_status`, `cancel_task`, and `/ps` read the same durable Board at `<config-dir>/omagents/job-board.json`. Completion and failure come from the child outcome, cancellation sends `SIGTERM` and escalates to `SIGKILL` after five seconds, restart reconciliation marks unfinished jobs `interrupted`, and terminal outcomes are injected once and stay `injected` because Pi has no acknowledgement boundary.
+
+- **On-demand loading documentation:** all five README languages now describe lazy skill bodies, DSH `on-demand` MCP tools through `mcp__<server>__load_tools`, first-use Python provisioning, the compact routing contract, Pi's native lazy catalog, and Pi's `injected`-only Board semantics.
 
 ### Changed
+
+- **Five-package release alignment:** release tooling, the publish workflow, packed clean rooms, and documentation now align and publish `@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh → @omagents/omagents-pi`.
 
 - **DeepSeek Harness 0.3 host line:** `@omagents/omagents-dsh` now targets DSH `>=0.3.0-rc.3 <0.3.1-0` with every pinned `@deepseek-ai/*` dependency at `0.3.0-rc.3`, Cordis `4.2.1`, and the Cordis Plugin Loader `1.2.1`; React and React DOM move to 19 and the Node floor to `^24.22.3 || >=26.13.1`. The 0.2.x line is no longer supported. The native DSH `subagent` tool no longer accepts `cwd`, so DSH tool mapping and skill overrides direct children to use the caller's workspace directory and absolute paths in the prompt. Test fixtures move to `dsh-session-store`/`dsh-session-data` session construction, the root tool registry, and the `webserver/entry-url` authenticated URL contract. Board storage path, persistence fields, notification semantics, Remote authorization, cancellation behavior, compaction-safe context, and Client UI are unchanged.
 

@@ -37,8 +37,8 @@ Installer tests must cover generated artifacts, skills, MCP, Python hooks, idemp
 
 ## Release
 
-All four packages share one version and are built, tested, packed, and published together. Publish Core first, then OpenCode, Codex, and DSH sequentially:
+All five packages share one version and are built, tested, packed, and published together. Publish Core first, then OpenCode, Codex, DSH, and Pi sequentially:
 
-`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh`
+`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh → @omagents/omagents-pi`
 
 Codex has no dependency on another host. Versioning, publication, and Git mutations require explicit user authorization.

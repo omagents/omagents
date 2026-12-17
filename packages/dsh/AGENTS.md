@@ -56,12 +56,12 @@ npm run test:browser
 
 Host tests must use the real Cordis Plugin Loader with an isolated `DSH_HOME`; do not replace them with direct `apply()` smoke tests. Keep real local MCP handshakes, automatic Proxy registration and native-child prompt evidence, explicit-provider/user-precedence regressions, Remote authorization/stream cleanup, React accessibility, lifecycle cancellation/recovery, package-surface, and lazy-CJS artifact coverage. Never require an external model API key or public search call; the browser gate uses the packed built-in Proxy with lazy backends and only four unrelated echo fixtures.
 
-Current 0.20.0 release-candidate verification includes local Linux x64 formatting, unit, pack, packed-install, and browser gates; the tag-triggered publish workflow reruns the complete release gate including browser verification with the default pinned `chromium_headless_shell-1259` on Ubuntu before publishing. The prior 0.18.2 candidate passed PR CI run `46791326081` on Linux, macOS, and Windows with the default pinned Chromium.
+Current 0.21.0 release-candidate verification includes local Linux x64 formatting, unit, pack, packed-install, and browser gates; the tag-triggered publish workflow reruns the complete release gate including browser verification with the default pinned `chromium_headless_shell-1259` on Ubuntu before publishing. The prior 0.18.2 candidate passed PR CI run `46791326081` on Linux, macOS, and Windows with the default pinned Chromium.
 
 ## Release
 
-All four packages share one version and are built, tested, packed, and published together. Core is published first, then OpenCode, Codex, and DSH:
+All five packages share one version and are built, tested, packed, and published together. Core is published first, then OpenCode, Codex, DSH, and Pi:
 
-`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh`
+`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh → @omagents/omagents-pi`
 
 DSH has no host-to-host dependency. Build before packing and inspect the actual publish allowlist. Versioning, publication, and Git mutations require explicit user authorization.

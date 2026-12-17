@@ -8,7 +8,7 @@
 
 [English](README.md) | [简体中文](README.zh-cn.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md)
 
-OmAgents; **OpenCode**, **Codex** ve **DeepSeek Harness (DSH)** için geliştirilmiş çoklu ortam (multi-host) ajan araç setidir. 19 OmAgents becerisi (skill), 15 Superpowers becerisi, MCP sunucuları, yerel arka plan ajanı entegrasyonu, derin araştırma (deep research) ve Python araçlarını bir araya getirir. Paylaşılan Core paketi, durum yönetimini ve ortamdan bağımsız davranışı tutarlı tutar.
+OmAgents; **OpenCode**, **Codex**, **DeepSeek Harness (DSH)** ve **Pi** için geliştirilmiş çoklu ortam (multi-host) ajan araç setidir. 19 OmAgents becerisi (skill), 15 Superpowers becerisi, MCP sunucuları, yerel arka plan ajanı entegrasyonu, derin araştırma (deep research) ve Python araçlarını bir araya getirir. Paylaşılan Core paketi, durum yönetimini ve ortamdan bağımsız davranışı tutarlı tutar.
 
 ---
 
@@ -25,11 +25,14 @@ npx @omagents/omagents-codex
 
 # DeepSeek Harness
 dsh plugin --profile web add @omagents/omagents-dsh
+
+# Pi
+npx @omagents/omagents-pi
 ```
 
-Kurulumdan sonra ortamı yeniden başlatın. `@omagents/core` bağımlılık olarak otomatik kurulur; **ayrı bir eklenti olarak kurmayın**. Mevcut sürüm adayı dört paketin tamamını **0.20.0** sürümünde hizalar.
+Kurulumdan sonra ortamı yeniden başlatın. `@omagents/core` bağımlılık olarak otomatik kurulur; **ayrı bir eklenti olarak kurmayın**. Mevcut sürüm adayı beş paketin tamamını **0.21.0** sürümünde hizalar.
 
-Python tabanlı beceriler için PATH üzerinde Python 3.11+ bulunmalıdır. DSH ise Node.js 24.22.3 veya daha yeni bir sürüm (veya 26.13.1+) ile paketin test edilmiş uyumluluk aralığında bir DSH sürümü gerektirir.
+Python tabanlı beceriler için PATH üzerinde Python 3.11+ bulunmalıdır. DSH ise Node.js 24.22.3 veya daha yeni bir sürüm (veya 26.13.1+) ile paketin test edilmiş uyumluluk aralığında bir DSH sürümü gerektirir. Pi için Pi 1.10 veya daha yeni bir sürüm gerekir.
 
 ### Arama Sağlayıcıları ve İsteğe Bağlı API Anahtarları
 
@@ -82,7 +85,7 @@ OmAgents'ın OpenCode eklentisi OpenCode'un eklenti güncelleme kurallarını iz
   ```
 
   `@omagents/omagents@^0.17` gibi bir sürüm aralığı yalnızca aralık içindeki sürümlere geçer. Girdiyi düzenledikten sonra OpenCode'u yeniden başlatın.
-- Codex ve DSH, kendi yükleyicilerini yeniden çalıştırarak güncellenir: `npx @omagents/omagents-codex` kopyalanan Search Proxy'yi ve sağlayıcı/kimlik bilgisi anlık görüntüsünü tazeler, `dsh plugin --profile web add @omagents/omagents-dsh` ise DSH paket satırını tazeler.
+- Codex, DSH ve Pi, kendi yükleyicilerini yeniden çalıştırarak güncellenir: `npx @omagents/omagents-codex` kopyalanan Search Proxy'yi ve sağlayıcı/kimlik bilgisi anlık görüntüsünü tazeler, `dsh plugin --profile web add @omagents/omagents-dsh` DSH paket satırını tazeler ve `npx @omagents/omagents-pi` ise `~/.pi/agent/settings.json` içindeki Pi paket girdisini tazeler.
 
 ## Destek Matrisi
 
@@ -91,9 +94,20 @@ OmAgents'ın OpenCode eklentisi OpenCode'un eklenti güncelleme kurallarını iz
 | **OpenCode 1.x ve OpenCode 2.x** | `@omagents/omagents` | `npx @omagents/omagents` | **34**: 19 OmAgents + 15 Superpowers | V1 `task(background: true)` kullanır; V2 ise her zaman arka planda çalışan yerel `subagent(...)` kullanır. Kalıcı Core Job Board, tamamlanma teslimi ve kurtarma. | `/ps`, `parallel_status`, `cancel_task`, üst bağlam sonuçları ve OpenCode TUI durumu |
 | **Codex** | `@omagents/omagents-codex` | `npx @omagents/omagents-codex` | **34**: 19 OmAgents + 15 Superpowers | Codex yerel alt ajanları. OpenCode paralel motoru ve DSH Web Job Board kurulmaz. | Codex yerel arayüzü ve becerileri |
 | **DeepSeek Harness (DSH)** | `@omagents/omagents-dsh` | `dsh plugin --profile web add @omagents/omagents-dsh` | **34**: 19 OmAgents + 15 Superpowers | Yerel eşzamansız `subagent` yaşam döngüsü, kalıcı `job-board.json`, iptal, kurtarma, `/ps`, `parallel_status` ve `cancel_task` | Yetkili Remote `watchJobs` akışı ve yerel React Web Job Board |
+| **Pi** | `@omagents/omagents-pi` | `npx @omagents/omagents-pi` | **34**: 19 OmAgents + 15 Superpowers | Paylaşılan Core Job Board üzerinden gerçek arka plan `pi` alt oturumları, `job-board.json` içinde kalıcı kayıt, iptal ve yeniden başlatma kurtarması | `/ps`, `parallel_status`, `cancel_task` ve üst bağlam sonuçları |
 | **Paylaşılan kütüphane, ortam eklentisi değil** | `@omagents/core` | Otomatik bağımlılık; ayrı kullanıcı kurulumu yok | Paylaşılan beceri tanımları ve Superpowers varlıkları | Ortamdan bağımsız yürütme durumu, kalıcılık, MCP çözümlemesi, araştırma varlıkları ve Python ortamları | Bağımsız arayüz yok |
 
 Tüm ortam paketleri yalnızca hizalanmış Core sürümüne bağımlıdır; hiçbir zaman başka bir ortam paketine bağımlı değildir.
+
+## İsteğe Bağlı Yükleme
+
+OmAgents büyük katalogları kalıcı istemde tutmaz. Her zaman yalnızca kompakt yönlendirme sözleşmesi ve güncel Job Board durumu bulunur.
+
+- **Beceriler:** her ortam aynı 34 beceriyi alır. DSH yerel beceri sağlayıcıları, Pi ise `resources_discover` aracılığıyla yerel tembel kataloğunu kaydeder; ikisi de önce her becerinin adını, açıklamasını ve mutlak yolunu sunar, işlenmiş `SKILL.md` gövdesini yalnızca model seçtiğinde yükler. `using-superpowers` iş akışının tamamı kalıcı değildir.
+- **MCP araçları:** yerleşik sunucular her ortamın yerel MCP desteğiyle kaydedilir. DSH büyük katalogları (`agentmemory`, `github`) `on-demand` olarak işaretler; bu nedenle şemaları `mcp__<server>__load_tools` çağrılana kadar hiçbir ajanın araç listesinde yer almaz. Küçük ve araştırma açısından kritik sunucular eager kalır. Pi aynı kataloğu `mcp__<server>__<tool>` olarak sunar ve yükleme politikasını Pi'ye bırakır.
+- **Python:** kalıcı taban başlangıçta değil, ilk kullanımda hazırlanır ve yalnızca `jinja2` otomatiktir. DSH, bir beceri gövdesi taban yorumlayıcısına başvurana kadar hazırlığı erteler; Pi ilk oturumda engellemeden başlatır. Proje katmanları yalnızca proje istediğinde oluşturulur.
+- **Yönlendirme sözleşmesi:** her sağlayıcı isteğinde kompakt bir Superpowers ve OmAgents sözleşmesi eklenir. Tam beceri gövdelerini yerleştirmeden modeli doğru araca ve beceriye yönlendirir; başka bir Superpowers Pi veya DSH bootstrap işaretçisi zaten varsa OmAgents kendi kopyasını atlar.
+- **Pi Job Board:** `subagent` gerçek bir `pi` alt süreci başlatır ve hemen bir Job Board kimliği döndürür. Terminal sonuçlar bir kez `injected` olarak eklenir; Pi'de acknowledgement sınırı yoktur, bu nedenle OmAgents asla `acknowledged` iddiasında bulunmaz.
 
 ## Öne Çıkanlar
 
@@ -102,8 +116,9 @@ Tüm ortam paketleri yalnızca hizalanmış Core sürümüne bağımlıdır; hi�
 | **Döngü Mühendisliği (Loop Engineering)** | Yinelemeli beceriler için kalıcı görev kuyrukları, yeniden denemeler, doğrulama ve devam ettirilebilir durum |
 | **Superpowers** | Beyin fırtınası, TDD, sistematik hata ayıklama, planlar, kod inceleme, worktree'ler ve doğrulama |
 | **Derin Araştırma (Deep Research)** | Çok kaynaklı öğe × alan araştırması, boşluk tespiti, kalıcı kanıtlar ve Jinja2 raporları |
-| **Paralel Yürütme** | OpenCode ve DSH üzerinde paylaşılan Core yürütme modeliyle ortamın kendi arka plan ajanları |
+| **Paralel Yürütme** | OpenCode, DSH ve Pi üzerinde paylaşılan Core yürütme modeliyle ortamın kendi arka plan ajanları |
 | **DSH Web Job Board** | Yerel React filtreleri, ayrıntılar, bildirim durumu, onaylı iptal, yeniden bağlanma ve sağlık görünümleri |
+| **Pi Arka Plan Subagent'ları** | Gerçek `pi` alt süreçleri, anında Job Board kimlikleri, iptal yükseltmesi ve yeniden başlatma uzlaştırması |
 | **Yerleşik MCP'ler** | agentmemory, codegraph, context7, websearch/keenable/youdotcom ve github/grep_app |
 | **Python Araçları** | Mevcut bir projenin `.venv` ortamını değiştirmeden kalıcı ajan tabanı ve isteğe bağlı proje katmanları |
 | **Belge ve Web Araçları** | MarkItDown dönüştürme, OfficeCLI belgeleri ve Playwright veri kazıma (scraping) |
@@ -128,7 +143,7 @@ Derin Araştırma (Deep Research), `--workspace <dir>` parametresini yalnızca g
 
 `deep-research`, `parallel-execution`, `privilege-escalation`, `agents-python-tools`, `markitdown-converter`, `officecli`, `playwright-web-scraping`, `init-deep`, `doctor`, `remove-ai-slops`, `remove-deadcode`, `github-triage`, `tech-debt-audit`, `lsp-guide`, `ast-grep`, `work-with-pr`, `pre-publish-review`, `hyperplan` ve `refactor`.
 
-Superpowers, 15 ek süreç becerisi sunar. Core; kontrol akışının farklılaştığı yerlerde ortama özel tam geçersiz kılmalar kullanarak paylaşılan becerileri `opencode-v1`, `opencode-v2`, `codex` ve `dsh` için işler. Superpowers becerileri için her `docs/superpowers` dokümantasyon kökü, sonraki tüm dizinler korunarak `docs` olarak işlenir (örneğin `docs/specs/` ve `docs/plans/`). İşlenen her Superpowers becerisine bir dokümantasyon yolu notu da eklenir: düzleştirme öncesi eski dizin ağacı salt okunur geçmiş sayılır ve yeni belgeler her zaman düzleştirilmiş `docs/` yollarına yazılır. Mevcut belgeler asla otomatik olarak taşınmaz, kopyalanmaz veya silinmez. OpenCode V2 ve DSH, `background` argümanı olmadan yerel `subagent` semantiğini kullanır.
+Superpowers, 15 ek süreç becerisi sunar. Core; kontrol akışının farklılaştığı yerlerde ortama özel tam geçersiz kılmalar kullanarak paylaşılan becerileri `opencode-v1`, `opencode-v2`, `codex`, `dsh` ve `pi` için işler. Superpowers becerileri için her `docs/superpowers` dokümantasyon kökü, sonraki tüm dizinler korunarak `docs` olarak işlenir (örneğin `docs/specs/` ve `docs/plans/`). İşlenen her Superpowers becerisine bir dokümantasyon yolu notu da eklenir: düzleştirme öncesi eski dizin ağacı salt okunur geçmiş sayılır ve yeni belgeler her zaman düzleştirilmiş `docs/` yollarına yazılır. Mevcut belgeler asla otomatik olarak taşınmaz, kopyalanmaz veya silinmez. OpenCode V2, DSH ve Pi, `background` argümanı olmadan yerel `subagent` semantiğini kullanır.
 
 | MCP | Tür | Davranış |
 | :--- | :--- | :--- |
@@ -154,6 +169,12 @@ DSH paketi yalnızca becerilerden oluşan bir eklenti değil, eksiksiz bir Host 
 
 Yeniden başlatmada DSH, kalıcı işleri yetkili ortam durumuyla uzlaştırır. Eksik veya okunamayan çıktılar, yalnızca **yetkili olarak gözlemlenebilir etkin bir çalıştırma olmadığında** `interrupted` durumuna geçer; asla sahte başarı üretilmez. Gözlemlenen **active external** çalıştırma, **soğuk oturum bulunamadı (cold session-not-found)** durumunda `interrupted` olarak yanlış sınıflandırılmak yerine etkin kalır. Uzaktan erişim, etkin DSH profili ve yetkili üst oturum kapsamıyla sınırlıdır. Arayüz, iptal, kurtarma, yetkilendirme, güvenlik ve sorun giderme ayrıntıları için [DSH paket kılavuzuna](packages/dsh/README.md) ve [Job Board kılavuzuna](packages/dsh/docs/job-board.md) bakın.
 
+## Pi Job Board Davranışı
+
+Pi paketi `subagent`, `parallel_status`, `cancel_task` ve `/ps` kaydeder. Her `subagent` çağrısı `OMAGENTS_PI_ROLE=subagent` ile bağımsız bir `pi` alt süreci başlatır ve hemen döner; böylece tek bir assistant mesajı birden fazla lane başlatabilir. Kayıtlar `<config-dir>/omagents/job-board.json` altında saklanır; config dizini `PI_CODING_AGENT_DIR` veya `~/.pi/agent` şeklindedir.
+
+Tamamlanma ve hata, alt sürecin sonucuyla belirlenir; asla hareketsizlikten çıkarılmaz. İptal `SIGTERM` gönderir, beş saniye sonra `SIGKILL` seviyesine yükselir ve alt süreç çıkana kadar `cancelling` durumunda kalır. Üst sürecin yeniden başlatılması tamamlanmamış işleri `interrupted` olarak uzlaştırır; OmAgents eski bir sürece asla yeniden bağlanmaz veya başarı çıkarsamaz. Pi'de acknowledgement sınırı yoktur; terminal sonuçlar bir kez eklenir ve `injected` kalır. `parallel_status` yetkili ve eksiksiz okumadır.
+
 ## Mimari
 
 ```text
@@ -166,7 +187,7 @@ Yeniden başlatmada DSH, kalıcı işleri yetkili ortam durumuyla uzlaştırır.
 │ OmAgents altyapısı ve paylaşılan Core           │
 │ Beceriler · MCP · Job Board · araştırma · Python│
 ├─────────────────────────────────────────────────┤
-│ OpenCode · Codex · DeepSeek Harness             │
+│ OpenCode · Codex · DeepSeek Harness · Pi        │
 └─────────────────────────────────────────────────┘
 ```
 
@@ -174,7 +195,7 @@ OmAgents zorunlu bir geliştirme metodolojisi değil, altyapı sunar. Superpower
 
 ## Geliştirme
 
-Depo; `packages/core`, `packages/opencode`, `packages/codex` ve `packages/dsh` paketlerini içeren özel bir npm-workspaces köküdür. Depodaki `.opencode/plugins/index.js` yalnızca bir geliştirme yeniden dışa aktarımıdır; ürün kodu paketlerin içinde yer alır. Derin araştırma şablonları `packages/core/skills/deep-research/templates/` altında kalır.
+Depo; `packages/core`, `packages/opencode`, `packages/codex`, `packages/dsh` ve `packages/pi` paketlerini içeren özel bir npm-workspaces köküdür. Depodaki `.opencode/plugins/index.js` yalnızca bir geliştirme yeniden dışa aktarımıdır; ürün kodu paketlerin içinde yer alır. Derin araştırma şablonları `packages/core/skills/deep-research/templates/` altında kalır.
 
 ```bash
 # Tüm kök ve çalışma alanı testleri
@@ -189,15 +210,15 @@ npm run test:packed
 npm run test:browser
 ```
 
-Her sürüm tek bir hizalanmış sürüm numarası kullanmalı ve dört paketin tamamını şu deterministik sırayla **birlikte derlemeli, test etmeli, paketlemeli ve yayımlamalıdır**:
+Her sürüm tek bir hizalanmış sürüm numarası kullanmalı ve beş paketin tamamını şu deterministik sırayla **birlikte derlemeli, test etmeli, paketlemeli ve yayımlamalıdır**:
 
-`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh`
+`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh → @omagents/omagents-pi`
 
 Her ortam Core'a bağımlı olduğu için önce Core yayımlanır. Ortamların sıralı olması yalnızca deterministik günlükler ve hata yönetimi içindir; ortamlar arasında birbirine bağımlılık yoktur. Doğrulama gereksinimleri ve mevcut platform/tarayıcı onay kapsamı için [CONTRIBUTING.md](CONTRIBUTING.md) dosyasına bakın.
 
 ## Kaldırma
 
-OmAgents paketini kaldırmak veya devre dışı bırakmak için seçtiğiniz ortamın eklenti yönetimini kullanın. DSH için yalın `@omagents/omagents-dsh` Loader satırını devre dışı bırakmak hem Host'u hem de Web Client'ı devre dışı bırakır. Core yalnızca kurulu bir ortamın bağımlılığı olarak kalır. Python ortamları otomatik olarak silinmez.
+OmAgents paketini kaldırmak veya devre dışı bırakmak için seçtiğiniz ortamın eklenti yönetimini kullanın. DSH için yalın `@omagents/omagents-dsh` Loader satırını devre dışı bırakmak hem Host'u hem de Web Client'ı devre dışı bırakır. Pi için `pi remove @omagents/omagents-pi` komutunu çalıştırın veya `~/.pi/agent/settings.json` dosyasından ilgili girdiyi silin. Core yalnızca kurulu bir ortamın bağımlılığı olarak kalır. Python ortamları otomatik olarak silinmez.
 
 ## Lisans
 

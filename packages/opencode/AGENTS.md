@@ -59,8 +59,8 @@ Run the complete suite before finishing shared-Core changes. Preserve cross-plat
 
 ## Release
 
-All four packages use one aligned version and are built, tested, packed, and published together. Publish Core first, then OpenCode, Codex, and DSH in that order:
+All five packages use one aligned version and are built, tested, packed, and published together. Publish Core first, then OpenCode, Codex, DSH, and Pi in that order:
 
-`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh`
+`@omagents/core → @omagents/omagents → @omagents/omagents-codex → @omagents/omagents-dsh → @omagents/omagents-pi`
 
 No host-to-host dependency is allowed. Versioning, publication, and Git mutations require explicit user authorization.
