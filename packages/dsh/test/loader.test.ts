@@ -211,10 +211,14 @@ test(
     function createSkillBatch() {
       const batch = { registrations: [], activated: deferred() }
       batch.registry = {
-        register(skill) {
-          const registration = { name: skill.name, disposed: false }
+        registerProvider(create) {
+          const provider = create({
+            signal: new AbortController().signal,
+            invalidate() {},
+          })
+          const registration = { name: provider.name, disposed: false }
           batch.registrations.push(registration)
-          if (batch.registrations.length === 34) batch.activated.resolve()
+          if (batch.registrations.length === 2) batch.activated.resolve()
           return () => {
             registration.disposed = true
           }
@@ -276,7 +280,11 @@ test(
       Promise.all([firstSkills.activated.promise, firstMcp.activated.promise]),
       "initial delayed capability activation"
     )
-    assert.equal(firstSkills.registrations.length, 34)
+    assert.equal(firstSkills.registrations.length, 2)
+    assert.deepEqual(
+      firstSkills.registrations.map((skill) => skill.name).sort(),
+      ["omagents", "superpowers"]
+    )
     assert.ok(firstMcp.registrations.length > 0)
     assert.equal(runtime.health.skills.status, "ready")
     assert.equal(runtime.health.mcp.status, "ready")
@@ -292,7 +300,7 @@ test(
       Promise.all([secondSkills.activated.promise, secondMcp.activated.promise]),
       "capability reactivation"
     )
-    assert.equal(secondSkills.registrations.length, 34)
+    assert.equal(secondSkills.registrations.length, 2)
     assert.equal(secondMcp.registrations.length, firstMcp.registrations.length)
     assert.ok(firstSkills.registrations.every((skill) => skill.disposed))
     assert.ok(firstMcp.registrations.every((mcp) => mcp.disposed))
@@ -324,8 +332,12 @@ test("Loader teardown composes capability disposers and blocks late Python healt
     rejectPython = reject
   })
   root.provide("skills", {
-    register(skill) {
-      const registration = { name: skill.name, disposed: false }
+    registerProvider(create) {
+      const provider = create({
+        signal: new AbortController().signal,
+        invalidate() {},
+      })
+      const registration = { name: provider.name, disposed: false }
       skills.push(registration)
       return () => {
         registration.disposed = true
@@ -363,7 +375,11 @@ test("Loader teardown composes capability disposers and blocks late Python healt
   await entry.fiber.await()
   const runtime = (entry.fiber.ctx as Context & { omagents?: DshRuntime }).omagents
   assert.ok(runtime)
-  assert.equal(skills.length, 34)
+  assert.equal(skills.length, 2)
+  assert.deepEqual(
+    skills.map((skill) => skill.name).sort(),
+    ["omagents", "superpowers"]
+  )
   assert.ok(mcps.length > 0)
 
   await entry.fiber.dispose()

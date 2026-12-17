@@ -412,3 +412,25 @@ test("the V1 documentation preference states the legacy-tree rule", () => {
   assert.match(SUPERPOWERS_DOCS_PATH_PREFERENCE, /read-only history/)
   assert.match(SUPERPOWERS_DOCS_PATH_PREFERENCE, /docs\/superpowers/)
 })
+
+test("listSkillDefinitions isolates one unreadable skill when onError is supplied", (t) => {
+  const doctor = listSkillDefinitions({ host: "dsh" }).find((skill) => skill.name === "doctor")
+  assert.ok(doctor)
+  const original = fs.readFileSync
+  t.mock.method(fs, "readFileSync", function (file, ...args) {
+    if (file === doctor.path) throw new Error("unreadable doctor skill")
+    return original.call(this, file, ...args)
+  })
+  const failures = []
+  const definitions = listSkillDefinitions({
+    host: "dsh",
+    onError(error, name) {
+      failures.push({ error, name })
+    },
+  })
+  assert.equal(definitions.length, 33)
+  assert.equal(definitions.some((skill) => skill.name === "doctor"), false)
+  assert.equal(failures.length, 1)
+  assert.equal(failures[0].name, "doctor")
+  assert.match(failures[0].error.message, /unreadable doctor skill/)
+})

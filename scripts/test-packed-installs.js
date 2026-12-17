@@ -290,12 +290,17 @@ try {
 const { Context } = await import("@deepseek-ai/cordis")
 const { default: Loader } = await import("@deepseek-ai/cordis-plugin-loader")
 root = new Context()
-const skills = []
+const skillProviders = []
 const tools = new Map()
 const commands = new Map()
 root.provide("omagentsPython", { ensureBaseEnvironment: async () => ({ status: "isolated" }) })
 root.provide("mcpManager", { has: () => true, register: () => { throw new Error("unexpected MCP override") } })
-root.provide("skills", { register(skill) { skills.push(skill); return () => {} } })
+root.provide("skills", {
+  registerProvider(create) {
+    skillProviders.push(create({ signal: new AbortController().signal, invalidate() {} }))
+    return () => {}
+  },
+})
 root.provide("tools", { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name) } })
 root.provide("commands", { register(command) { commands.set(command.name, command); return () => commands.delete(command.name) } })
 root.provide("subagents", { interrupt() {} })
@@ -311,7 +316,18 @@ assert.ok(runtime)
 assert.equal(runtime.health.host.status, "ready")
 assert.equal(runtime.health.persistence.status, "ready")
 await new Promise((resolve) => setImmediate(resolve))
-assert.equal(skills.length, 34)
+assert.deepEqual(skillProviders.map((provider) => provider.name).sort(), ["omagents", "superpowers"])
+const listedSkills = []
+for (const provider of skillProviders) {
+  const observation = await provider.list({})
+  listedSkills.push(...(Array.isArray(observation) ? observation : observation.candidates))
+}
+assert.equal(listedSkills.length, 34)
+const parallel = listedSkills.find((skill) => skill.name === "parallel-execution")
+assert.ok(parallel)
+const loadedParallel = await skillProviders.find((provider) => provider.name === parallel.provider).get(parallel, {})
+assert.ok(loadedParallel)
+assert.match(loadedParallel.content, /native DSH subagents/)
 assert.ok(tools.has("parallel_status"))
 assert.ok(commands.has("ps"))
 const job = runtime.board.registerLaunch({ host: "dsh", hostTaskId: "packed-loader", parentSessionId: "packed-parent", childName: "packed-loader", agent: "spawn", description: "Packed Loader smoke" })
@@ -337,7 +353,7 @@ await new Promise((resolve) => server.close(resolve))
 root.loader.remove(id)
 await entry.fiber.dispose()
 await root.fiber.dispose()
-console.log(JSON.stringify({ realLoader: true, skills: skills.length, clientServed: true, prepareScriptsRun: 0, clientArtifact }))
+console.log(JSON.stringify({ realLoader: true, skills: listedSkills.length, clientServed: true, prepareScriptsRun: 0, clientArtifact }))
 } finally {
   if (server?.listening) await new Promise((resolve) => server.close(resolve))
   if (entry?.fiber) await Promise.resolve(entry.fiber.dispose()).catch(() => {})

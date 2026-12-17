@@ -3,7 +3,7 @@ import path from "node:path"
 import { getCorePaths } from "../paths.js"
 import { parseSkillFrontmatter, selectSkillPath, SKILL_HOSTS } from "./render.js"
 
-function discoverSkills(skillsRoot, source, host) {
+function discoverSkills(skillsRoot, source, host, onError) {
   const entries = fs.readdirSync(skillsRoot, { withFileTypes: true })
 
   return entries
@@ -15,35 +15,41 @@ function discoverSkills(skillsRoot, source, host) {
     .flatMap((entry) => {
       const directory = path.join(skillsRoot, entry.name)
       const sharedPath = path.join(directory, "SKILL.md")
-      if (!fs.existsSync(sharedPath)) return []
+      try {
+        if (!fs.existsSync(sharedPath)) return []
 
-      const selectedPath = selectSkillPath(directory, host)
-      const { frontmatter } = parseSkillFrontmatter(fs.readFileSync(selectedPath, "utf8"))
-      return [
-        {
-          id: entry.name,
-          name: frontmatter.name || entry.name,
-          ...(frontmatter.description ? { description: frontmatter.description } : {}),
-          source,
-          directory,
-          sharedPath,
-          path: selectedPath,
-        },
-      ]
+        const selectedPath = selectSkillPath(directory, host)
+        const { frontmatter } = parseSkillFrontmatter(fs.readFileSync(selectedPath, "utf8"))
+        return [
+          {
+            id: entry.name,
+            name: frontmatter.name || entry.name,
+            ...(frontmatter.description ? { description: frontmatter.description } : {}),
+            source,
+            directory,
+            sharedPath,
+            path: selectedPath,
+          },
+        ]
+      } catch (error) {
+        if (typeof onError !== "function") throw error
+        onError(error, entry.name)
+        return []
+      }
     })
 }
 
 /** List OmAgents and Superpowers file-based skills for one explicit host. */
-export function listSkillDefinitions({ host } = {}) {
+export function listSkillDefinitions({ host, onError } = {}) {
   if (!SKILL_HOSTS.includes(host)) {
     throw new RangeError(`Unsupported skill host: ${host}. Expected one of ${SKILL_HOSTS.join(", ")}`)
   }
 
   const paths = getCorePaths()
   return [
-    ...discoverSkills(paths.skillsDir, "omagents", host),
+    ...discoverSkills(paths.skillsDir, "omagents", host, onError),
     ...(paths.superpowersDir
-      ? discoverSkills(path.join(paths.superpowersDir, "skills"), "superpowers", host)
+      ? discoverSkills(path.join(paths.superpowersDir, "skills"), "superpowers", host, onError)
       : []),
   ]
 }

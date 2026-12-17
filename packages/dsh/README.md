@@ -20,7 +20,7 @@ Only `jinja2` is automatically provisioned. Optional Python tools are installed 
 
 ## Included Capabilities
 
-- **34 skills**: 19 OmAgents plus 15 Superpowers, rendered with DSH-native tool and delegation semantics.
+- **34 skills**: 19 OmAgents plus 15 Superpowers, listed through native lazy providers and rendered on demand with DSH-native tool and delegation semantics.
 - **Native background execution**: asynchronous `subagent` without an OpenCode `background` argument, authoritative lifecycle tracking, and exactly-once parent-outcome delivery.
 - **Shared status and control**: `/ps`, `parallel_status`, and idempotent `cancel_task` use the same Core Board as the Web UI.
 - **Durable state**: profile-scoped `job-board.json`, restart reconciliation, pending-outcome recovery, and visible degraded-health diagnostics.
