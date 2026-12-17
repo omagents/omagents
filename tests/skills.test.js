@@ -368,6 +368,39 @@ test("OpenCode and Codex keep their own native subagent rendering", () => {
   assert.doesNotMatch(codexHyperplan, /\btask\s*\(|background\s*[:=]\s*true/)
 })
 
+test("Codex rendering covers both multi-agent schemas and Codegraph's raw tool name", () => {
+  const definitions = listSkillDefinitions({ host: "codex" })
+  const render = (name) =>
+    renderSkillForHost(
+      definitions.find((skill) => skill.name === name),
+      "codex"
+    ).content
+
+  const research = render("deep-research")
+  const parallel = render("parallel-execution")
+  const hyperplan = render("hyperplan")
+  const lsp = render("lsp-guide")
+
+  for (const content of [research, parallel, hyperplan]) {
+    assert.match(content, /fork_context:\s*false/, "V1 uses a boolean fork_context")
+    assert.match(content, /fork_turns:\s*"none"/, "V2 uses the string fork_turns")
+  }
+
+  for (const content of [parallel, hyperplan]) {
+    assert.match(content, /send_input/, "V1 steers a running child with send_input")
+    assert.match(content, /resume_agent/, "V1 resumes an evicted child with resume_agent")
+    assert.match(content, /wait_agent/, "both schemas wait with wait_agent")
+    assert.match(content, /close_agent/, "V1 cleans up with close_agent")
+    assert.match(content, /followup_task/, "V2 steers or resumes with followup_task")
+    assert.match(content, /list_agents/, "V2 reconciles with list_agents")
+  }
+
+  for (const content of [research, lsp]) {
+    assert.match(content, /mcp__codegraph__codegraph_explore/)
+    assert.doesNotMatch(content, /mcp__codegraph__explore(?![\w])/)
+  }
+})
+
 test("all skill directories have SKILL.md", () => {
   const dirs = getSkillDirs()
   assert.ok(dirs.length >= 5, `Expected at least 5 skills, found ${dirs.length}`)

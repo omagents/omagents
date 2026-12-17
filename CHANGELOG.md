@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Codex multi-agent and Codegraph rendering:** Codex skills now describe both schema generations — V1 (`fork_context`, `send_input`, `resume_agent`, `close_agent`) and V2 (`fork_turns`, `followup_task`, `list_agents`) — instead of presenting V2-only arguments as the default, and the rendered Codegraph tool name is `mcp__codegraph__codegraph_explore`. Regression tests pin both contracts.
+
+- **DSH live-agent recovery reads:** recovery reads live Agent session events through the supported async `Session.readEvents()` instead of the deprecated synchronous `snapshotEvents()`.
+
 - **OpenCode V2 restart and multi-step recovery:** pending and previously injected current outcomes remain deliverable across primary contexts and process restarts until heuristic idle acknowledgement. File-backed captures are flushed before presentation, and failed or interrupted parent turns defer acknowledgement until a later healthy primary context.
 
 - **Conditional current-outcome fingerprints:** complete captured outcome blocks, live fingerprints, and parent-scoped process-local presented entries now guard injection and acknowledgement. Released OpenCode 2.5.1 uses the `experimental.idle` session hook for heuristic best-effort acknowledgement; deprecated `session.idle` remains only an idempotent compatibility fallback, while execution success alone acknowledges nothing.

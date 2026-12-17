@@ -143,9 +143,10 @@ const MARKER_START = "# >>> omagents >>>"
 const MARKER_END = "# <<< omagents <<<"
 
 // Codex budgets the available-skills catalog at 2% of the model's context
-// window by default; the 34 bundled skills exceed that, so descriptions get
-// truncated or skills omitted entirely on models with unknown context windows.
-// `skills.max_context_tokens` raises the budget (documented cap: 10000 tokens).
+// window by default. Name/locator rows alone can exceed that budget when
+// descriptions are omitted, causing entire skills to be omitted on models with
+// unknown context windows. `skills.max_context_tokens` raises the budget
+// (documented cap: 10000 tokens).
 const SKILLS_BUDGET_COMMENT = "# omagents: 34 bundled skills exceed the 2% default catalog budget"
 const SKILLS_BUDGET_ASSIGNMENT = "max_context_tokens = 10000"
 

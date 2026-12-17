@@ -102,6 +102,31 @@ test("missed completion is recovered from a real Session turn outcome, not infer
   assert.deepEqual(board.listPendingOutcomes("parent-1"), [completed])
 })
 
+test("live Agent outcomes are read through the async Session reader", async (t) => {
+  const session = sessionWithTurn("async-read-child", { kind: "completed" })
+  const events = await session.readEvents()
+  const agents = new Map([
+    [
+      "async-read-child",
+      {
+        id: session.id,
+        status: "idle",
+        session: {
+          id: session.id,
+          inheritedEventCount: session.inheritedEventCount,
+          async readEvents() {
+            return events
+          },
+        },
+      },
+    ],
+  ])
+  const { board, tracker } = await setup(t, { agents })
+  const job = launch(board, "async-read-child")
+
+  assert.deepEqual(await tracker.query(job), { kind: "terminal", state: "completed" })
+})
+
 test("persisted failed and cancelled outcomes reconcile after the live Agent is gone", async (t) => {
   const sessions = new Map([
     [

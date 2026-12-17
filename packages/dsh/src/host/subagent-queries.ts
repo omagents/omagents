@@ -204,7 +204,7 @@ export async function queryDshSubagent(
     try {
       return outcomeFromSnapshot(
         {
-          events: agent.session.snapshotEvents(),
+          events: await agent.session.readEvents(),
           inheritedEventCount: agent.session.inheritedEventCount,
         },
         observation,

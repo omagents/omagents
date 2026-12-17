@@ -26,7 +26,7 @@ Codex multi-agent support must be enabled and the actual session tool list is au
 
 ## Phase 2: Dispatch Three Codex-Native Critics
 
-Issue three independent `spawn_agent` calls concurrently with `fork_turns: "none"` so each child receives a clean context. Supply each critic's complete prompt through the actual spawn schema and follow the session's model/reasoning-effort rules. Do not copy another host's launch arguments.
+Issue three independent `spawn_agent` calls concurrently so each child receives a clean context: use `fork_context: false` on V1 or `fork_turns: "none"` on V2, matching the schema exposed by the session tool list. Supply each critic's complete prompt through the actual spawn schema and follow the session's model/reasoning-effort rules. Do not mix schemas or copy another host's launch arguments.
 
 1. **Security critic** — review input validation, authentication/authorization bypass, data exposure, injection vulnerabilities, and dependency risks.
 2. **Architecture critic** — review coupling, scalability, abstraction quality, error handling, and testability.
@@ -34,7 +34,7 @@ Issue three independent `spawn_agent` calls concurrently with `fork_turns: "none
 
 Every prompt must include the approved plan and require findings with severity (CRITICAL/HIGH/MEDIUM/LOW), exact file/line or plan-section references, and concrete fixes.
 
-Continue useful local work while children run. Codex delivers completion mail to the controller mailbox. When only waiting remains, use `wait_agent` in bounded five-to-ten-minute stretches rather than short polls; reconcile with `list_agents` after each wake.
+Continue useful local work while children run. Codex delivers completion mail to the controller mailbox. When only waiting remains, use `wait_agent` in bounded five-to-ten-minute stretches rather than short polls; reconcile with the version-appropriate management tools after each wake.
 
 ## Phase 3: Record Actual Outcomes
 
@@ -51,7 +51,7 @@ If a child fails without usable findings:
 <python> <skill-dir>/../_shared/scripts/loop_engine.py fail hyperplan edge-cases "No usable findings"
 ```
 
-Use the actual Codex child-management capabilities for any cancellation or follow-up. V2 children can receive `followup_task`; do not spawn a replacement merely because an existing child was evicted. Only V1 uses `close_agent` for cleanup. Never report an incomplete or cancelled critic as successful.
+Use the actual Codex child-management capabilities for any cancellation or follow-up. V1 uses `send_input`, `resume_agent`, and `close_agent`; V2 uses `followup_task` and `list_agents`. Do not spawn a replacement merely because an existing child was evicted. Never report an incomplete or cancelled critic as successful.
 
 ## Phase 4: Synthesize After Settlement
 
