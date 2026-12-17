@@ -130,6 +130,11 @@ test("clean DSH composition routes the exact React request through real native t
   const agent = realAgent(root.sessionData, "superpowers-parent")
   const assembly = await root.systemPrompt.assemble({ agent, scope: agent })
   const prompt = renderPrompt(assembly)
+  assert.match(prompt, /using-superpowers controller contract is resident/)
+  assert.match(prompt, /Invoke relevant or requested skills BEFORE any response or action/)
+  assert.match(prompt, /systematic-debugging/)
+  assert.doesNotMatch(prompt, /## Red Flags/)
+  assert.doesNotMatch(prompt, /## Platform Adaptation/)
   const user = createUserMessage({
     content: [{ type: "text", text: "Let's make a react todo list" }],
     source: { kind: "test", form: "message" },
@@ -144,6 +149,10 @@ test("clean DSH composition routes the exact React request through real native t
   const catalog = decision.messages.find((message) => message.source.kind === "skill-catalog")
   assert.ok(catalog, "the native DSH skill catalog must be published without session opt-in")
   assert.equal(catalog.source.entries.length, 34)
+  const fullController = await root.skills.get("using-superpowers")
+  assert.ok(fullController, "the full using-superpowers body must remain lazily loadable")
+  assert.match(fullController.content, /## Red Flags/)
+  assert.match(fullController.content, /## Platform Adaptation/)
 
   const backend = createDeterministicBackend(tools)
   const acceptance = await backend.complete({

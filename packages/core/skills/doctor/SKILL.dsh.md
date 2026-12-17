@@ -26,9 +26,9 @@ Check that the active DSH profile inserts the bare package-root Loader row:
 Inspect the current session's native `<available_skills>` catalog and call `skill` for representative entries.
 
 - **PASS:** all 34 packaged entries are present: 19 OmAgents and 15 Superpowers, including `deep-research`, `parallel-execution`, `brainstorming`, and `using-superpowers`. Additional user/project skills may also appear.
-- **PASS:** a new top-level session automatically contains the Superpowers bootstrap and the DSH tool mapping before the first task action. A creation request such as "Let's make a react todo list" loads `brainstorming` before product code.
-- **PASS:** a delegated session with `session.origin === "subagent"` keeps native skills available but does not restart the controller bootstrap.
-- **FAIL:** if entries are absent, inspect skills health and Loader disposal/reactivation diagnostics. Files on disk alone are not proof of native registration or automatic bootstrap.
+- **PASS:** a new top-level session automatically contains the small resident Superpowers routing contract and the DSH tool mapping before the first task action. The full `using-superpowers` body remains loadable through the skill catalog rather than being resident. A creation request such as "Let's make a react todo list" loads `brainstorming` before product code.
+- **PASS:** a delegated session with `session.origin === "subagent"` keeps native skills available but does not restart the controller routing contract.
+- **FAIL:** if entries are absent, inspect skills health and Loader disposal/reactivation diagnostics. Files on disk alone are not proof of native registration or automatic routing.
 
 ## 3. Native Subagents and Job Board
 
@@ -121,7 +121,7 @@ Check the active DSH profile's configured provider/model and the Web Client comp
 |-------|--------|--------------------------|
 | Loader Host | PASS | Bare @omagents/omagents-dsh row active |
 | Native skills | PASS | 34 entries (19 OmAgents + 15 Superpowers) |
-| Superpowers bootstrap | PASS | Automatic top-level bootstrap; brainstorming route verified |
+| Superpowers routing | PASS | Small resident top-level contract; full body lazy; brainstorming route verified |
 | Native subagents | PASS | Activation, Board settlement, and cancellation verified |
 | MCP | WARN | GitHub token absent; grep.app fallback active |
 | Python base | PASS | Jinja2 imports; optional packages remain on demand |

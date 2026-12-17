@@ -8,8 +8,6 @@ import {
   JOB_BOARD_ACK,
   JOB_BOARD_PENDING_HEADING,
   JOB_BOARD_SENTINEL,
-  listSkillDefinitions,
-  renderSkillForHost,
 } from "@omagents/core"
 
 import type { DshJobBoard } from "./runtime.js"
@@ -50,30 +48,30 @@ When Superpowers skills request actions, use these native DSH equivalents:
 
 Keep dependent delegations sequential. Start only independent delegations together, and use each child's authoritative result before synthesis.`
 
-let cachedSuperpowersBootstrap: string | undefined
-
-/** Build the DSH-native Superpowers controller bootstrap from Core's selected skill. */
-export function buildDshSuperpowersBootstrap(): string {
-  if (cachedSuperpowersBootstrap !== undefined) return cachedSuperpowersBootstrap
-  const definition = listSkillDefinitions({ host: "dsh" }).find(
-    (skill) => skill.source === "superpowers" && skill.name === "using-superpowers"
-  )
-  if (!definition) {
-    cachedSuperpowersBootstrap = ""
-    return cachedSuperpowersBootstrap
-  }
-
-  const { body } = renderSkillForHost(definition, "dsh")
-  cachedSuperpowersBootstrap = `<EXTREMELY_IMPORTANT>
+/**
+ * Small always-on contract for the DSH controller. The full `using-superpowers`
+ * body stays in the native catalog so it is paid for only when a model asks for it.
+ */
+export const DSH_SUPERPOWERS_ROUTING_CONTRACT = `<EXTREMELY_IMPORTANT>
 You have superpowers.
 
-**IMPORTANT: The using-superpowers skill content is included below. It is ALREADY LOADED - you are currently following it. Do NOT use the skill tool to load "using-superpowers" again - that would be redundant.**
+The using-superpowers controller contract is resident here. Do NOT load "using-superpowers" through the skill tool; load the specific skill that applies instead.
 
-${body}
+## The Rule
+Invoke relevant or requested skills BEFORE any response or action, including clarifying questions, exploring the codebase, or checking files. If a skill turns out not to apply, continue normally. If a skill might apply, invoke it; do not rationalize skipping it.
 
-${DSH_SUPERPOWERS_TOOL_MAPPING}
+- "Let's build X" → invoke brainstorming first.
+- "Fix this bug" → invoke systematic-debugging first.
+- Process skills choose the approach; implementation skills carry it out.
+- Announce "Using [skill] to [purpose]" and follow the selected skill exactly. If it has a checklist, create a todo per item.
+- Skills evolve; invoke the current version instead of relying on memory.
+
+User instructions (CLAUDE.md, AGENTS.md, direct requests) take precedence over skills, which override default behavior.
 </EXTREMELY_IMPORTANT>`
-  return cachedSuperpowersBootstrap
+
+/** Build the DSH-native resident contract and tool mapping. */
+export function buildDshSuperpowersBootstrap(): string {
+  return `${DSH_SUPERPOWERS_ROUTING_CONTRACT}\n\n${DSH_SUPERPOWERS_TOOL_MAPPING}`
 }
 
 /** Keep controller workflows out of delegated children while retaining their native skills. */

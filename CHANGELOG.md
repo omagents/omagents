@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **DSH on-demand MCP tool loading:** `registerDshMcp()` now forwards DSH 0.3 `toolLoading` on both the native manager and `McpClient.Config` paths. Large catalogs (`agentmemory` with 54 tools, and `github`) register with `on-demand`, exposing only `mcp__<server>__load_tools` and a prompt catalog until an agent loads specific tools for its own scope. Small and Deep Research-critical servers (`websearch`, `context7`, `codegraph`, `grep_app`, and explicit search providers) remain `eager`; user-defined profile rows still take precedence and control their own `toolLoading`.
 
+- **DSH resident routing contract:** top-level DSH prompts now include a compact Superpowers routing contract instead of the complete rendered `using-superpowers` body. The contract preserves skill-before-action rules, brainstorming and systematic-debugging routing, announcement, and user-precedence behavior, while the full body stays available through the lazy skill catalog. Subagent prompts still omit the controller contract.
+
 ### Fixed
 
 - **Codex multi-agent and Codegraph rendering:** Codex skills now describe both schema generations — V1 (`fork_context`, `send_input`, `resume_agent`, `close_agent`) and V2 (`fork_turns`, `followup_task`, `list_agents`) — instead of presenting V2-only arguments as the default, and the rendered Codegraph tool name is `mcp__codegraph__codegraph_explore`. Regression tests pin both contracts.

@@ -24,7 +24,7 @@ Only `jinja2` is automatically provisioned. Optional Python tools are installed 
 - **Native background execution**: asynchronous `subagent` without an OpenCode `background` argument, authoritative lifecycle tracking, and exactly-once parent-outcome delivery.
 - **Shared status and control**: `/ps`, `parallel_status`, and idempotent `cancel_task` use the same Core Board as the Web UI.
 - **Durable state**: profile-scoped `job-board.json`, restart reconciliation, pending-outcome recovery, and visible degraded-health diagnostics.
-- **Built-in integrations**: Core MCP resolution with native on-demand tool loading for large catalogs (`agentmemory`, `github`), Superpowers bootstrap, deep research, hyperplan, and on-demand Python project overlays. Small and research-critical servers stay eager; user-defined profile rows keep precedence and can set their own `toolLoading`.
+- **Built-in integrations**: Core MCP resolution with native on-demand tool loading for large catalogs (`agentmemory`, `github`), a small resident Superpowers routing contract with full lazy skill bodies, deep research, hyperplan, and on-demand Python project overlays. Small and research-critical servers stay eager; user-defined profile rows keep precedence and can set their own `toolLoading`.
 
 ## Native Web Job Board
 
