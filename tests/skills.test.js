@@ -235,6 +235,62 @@ test("privilege-escalation skill renders host-neutral guidance for every host", 
   }
 })
 
+test("material Pi workflows use full overrides and Pi-native tool mappings", () => {
+  const definitions = listSkillDefinitions({ host: "pi" })
+  const byName = Object.fromEntries(definitions.map((definition) => [definition.name, definition]))
+  for (const name of ["parallel-execution", "deep-research", "hyperplan", "doctor", "lsp-guide"]) {
+    const definition = byName[name]
+    assert.ok(definition, `missing ${name}`)
+    assert.equal(
+      renderSkillForHost(definition, "pi").path,
+      path.join(definition.directory, "SKILL.pi.md"),
+      `${name} must use a full Pi override`
+    )
+  }
+
+  const parallel = renderSkillForHost(byName["parallel-execution"], "pi").content
+  assert.match(parallel, /parallel_status/)
+  assert.match(parallel, /cancel_task/)
+  assert.match(parallel, /`\/ps`/)
+  assert.match(parallel, /injected/)
+  assert.match(parallel, /never marks an outcome `acknowledged`/)
+  assert.doesNotMatch(parallel, /\bTask\b|background:\s*true/)
+
+  const research = renderSkillForHost(byName["deep-research"], "pi").content
+  assert.match(research, /dispatch_subagent/)
+  assert.match(research, /mcp__websearch__search/)
+  assert.match(research, /mcp__websearch__web_search_exa/)
+  assert.match(research, /mcp__codegraph__codegraph_explore/)
+  const normalizePath = (value) => value.replaceAll("\\", "/")
+  assert.ok(
+    normalizePath(research).includes(
+      normalizePath(path.join(byName["deep-research"].directory, "scripts", "deep_research.py"))
+    ),
+    "Pi research must render the absolute packaged CLI path"
+  )
+  assert.doesNotMatch(normalizePath(research), /tools\.websearch\./)
+
+  const hyperplan = renderSkillForHost(byName.hyperplan, "pi").content
+  assert.equal(
+    (hyperplan.match(/description:\s*["'](?:Security|Architecture|Edge cases) critic/g) || [])
+      .length,
+    3
+  )
+  assert.match(hyperplan, /cwd:/)
+  assert.match(hyperplan, /loop_engine\.py/)
+
+  const doctor = renderSkillForHost(byName.doctor, "pi").content
+  assert.match(doctor, /@omagents\/omagents-pi/)
+  assert.match(doctor, /pi --version/)
+  assert.match(doctor, /pi mcp list/)
+  assert.match(doctor, /34/)
+  assert.doesNotMatch(doctor, /DSH/)
+
+  const lsp = renderSkillForHost(byName["lsp-guide"], "pi").content
+  assert.match(lsp, /no native LSP/i)
+  assert.doesNotMatch(lsp, /\bglob\b|opencode\.json|EXPERIMENTAL_LSP/)
+})
+
 test("material DSH workflows use full overrides and native tool mappings", () => {
   const definitions = listSkillDefinitions({ host: "dsh" })
   for (const name of ["parallel-execution", "deep-research", "hyperplan", "doctor", "lsp-guide"]) {

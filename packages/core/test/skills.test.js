@@ -199,8 +199,7 @@ test("direct You.com tool names render as Code Mode names for OpenCode 2.x and M
   const definition = makeSkillFixture(t, "omagents", source)
   const expected = {
     "opencode-v1": source,
-    "opencode-v2":
-      "Search: `tools.youdotcom.you-search`\nFetch: `tools.youdotcom.you-extract`\n",
+    "opencode-v2": "Search: `tools.youdotcom.you-search`\nFetch: `tools.youdotcom.you-extract`\n",
     codex: "Search: `mcp__youdotcom__you-search`\nFetch: `mcp__youdotcom__you-extract`\n",
     dsh: "Search: `mcp__youdotcom__you-search`\nFetch: `mcp__youdotcom__you-extract`\n",
   }
@@ -311,7 +310,8 @@ test("all Core hosts render the current Superpowers design and plan paths beneat
     (definition) => definition.source === "superpowers" && definition.id === "writing-plans"
   )
   const requestingCodeReview = definitions.find(
-    (definition) => definition.source === "superpowers" && definition.id === "requesting-code-review"
+    (definition) =>
+      definition.source === "superpowers" && definition.id === "requesting-code-review"
   )
   assert.ok(brainstorming)
   assert.ok(writingPlans)
@@ -438,6 +438,68 @@ test("generic Proxy tool names render as Pi MCP names for the pi host", (t) => {
   )
 })
 
+test("pi rendering resolves packaged scripts and the Python base to absolute paths", () => {
+  const definition = listSkillDefinitions({ host: "pi" }).find(
+    (entry) => entry.source === "omagents" && entry.id === "refactor"
+  )
+  assert.ok(definition, "pi discovery must include refactor")
+  const content = renderSkillForHost(definition, "pi").content
+  const loopEngine = path.resolve(
+    definition.directory,
+    "..",
+    "_shared",
+    "scripts",
+    "loop_engine.py"
+  )
+  assert.ok(content.includes(loopEngine), "pi must resolve loop_engine.py absolutely")
+  assert.doesNotMatch(content, /(?<![\w/.-])loop_engine\.py\s/)
+  assert.ok(content.includes(path.join("skills", "_shared")), "pi must resolve the Core root")
+})
+
+test("pi material workflows use native background subagents instead of OpenCode Task", () => {
+  const ids = ["parallel-execution", "deep-research", "hyperplan", "doctor", "lsp-guide"]
+  for (const id of ids) {
+    const definition = listSkillDefinitions({ host: "pi" }).find((skill) => skill.id === id)
+    assert.ok(definition, `pi discovery must include ${id}`)
+    assert.equal(definition.path, path.join(definition.directory, "SKILL.pi.md"), id)
+  }
+
+  const render = (id) =>
+    renderSkillForHost(
+      listSkillDefinitions({ host: "pi" }).find((skill) => skill.id === id),
+      "pi"
+    ).content
+
+  const parallel = render("parallel-execution")
+  assert.match(parallel, /parallel_status/)
+  assert.match(parallel, /cancel_task/)
+  assert.match(parallel, /\/ps/)
+  assert.match(parallel, /background/i)
+  assert.doesNotMatch(parallel, /\bTask\b/)
+  assert.doesNotMatch(parallel, /background:\s*true/)
+
+  const research = render("deep-research")
+  assert.match(research, /Pi Deep Research/)
+  assert.match(research, /mcp__websearch__search/)
+  assert.doesNotMatch(research, /\bTask\b/)
+  assert.doesNotMatch(research, /tools\.websearch\./)
+
+  const hyperplan = render("hyperplan")
+  assert.match(hyperplan, /cancel_task/)
+  assert.doesNotMatch(hyperplan, /DSH/)
+
+  const doctor = render("doctor")
+  assert.match(doctor, /pi --version/)
+  assert.match(doctor, /pi mcp list/)
+  assert.doesNotMatch(doctor, /DSH/)
+
+  const lsp = render("lsp-guide")
+  assert.match(lsp, /no native LSP/i)
+  assert.match(lsp, /grep/)
+  assert.match(lsp, /find/)
+  assert.doesNotMatch(lsp, /glob/)
+})
+
 test("listSkillDefinitions isolates one unreadable skill when onError is supplied", (t) => {
   const doctor = listSkillDefinitions({ host: "dsh" }).find((skill) => skill.name === "doctor")
   assert.ok(doctor)
@@ -454,7 +516,10 @@ test("listSkillDefinitions isolates one unreadable skill when onError is supplie
     },
   })
   assert.equal(definitions.length, 33)
-  assert.equal(definitions.some((skill) => skill.name === "doctor"), false)
+  assert.equal(
+    definitions.some((skill) => skill.name === "doctor"),
+    false
+  )
   assert.equal(failures.length, 1)
   assert.equal(failures[0].name, "doctor")
   assert.match(failures[0].error.message, /unreadable doctor skill/)

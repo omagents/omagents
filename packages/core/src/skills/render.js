@@ -228,8 +228,10 @@ function applyToolMapping(content, host) {
 }
 
 /**
- * Resolve DSH skill resources without assuming a cwd, PATH injection, or a
- * source checkout. Model-tool mappings stay separate from CLI subcommands.
+ * Resolve packaged skill resources without assuming a cwd, PATH injection, or a
+ * source checkout. Shared by DSH and Pi: both materialize rendered skill bodies
+ * away from the packaged scripts and neither exposes a cwd-relative `scripts/`
+ * guarantee. Model-tool mappings stay separate from CLI subcommands.
  */
 const BARE_PACKAGED_SCRIPT =
   /(?<![\w/.-])(?:\.\.\/[a-z0-9-]+\/scripts\/|scripts\/)[a-z0-9_.-]+/g
@@ -258,7 +260,7 @@ function resolveBarePackagedScripts(content, skillDirectory) {
     .join("\n")
 }
 
-function applyDshResourceMapping(content, definition, sharedSkill) {
+function applyPackagedResourceMapping(content, definition, sharedSkill) {
   const python = getVenvPython(AGENT_VENV)
   const skillDirectory = definition.directory
   let rendered = content
@@ -334,8 +336,8 @@ export function renderSkillForHost(definition, host) {
   if (definition.source === "superpowers") {
     content = content.replace(SUPERPOWERS_DOCS_ROOT, "docs") + SUPERPOWERS_DOCS_PATH_NOTE
   }
-  if (host === "dsh") {
-    content = applyDshResourceMapping(content, definition, sharedSkill)
+  if (host === "dsh" || host === "pi") {
+    content = applyPackagedResourceMapping(content, definition, sharedSkill)
   }
   const { frontmatter, body } = parseSkillFrontmatter(content)
 
