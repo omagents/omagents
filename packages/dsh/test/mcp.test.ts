@@ -7,7 +7,12 @@ import { fileURLToPath } from "node:url"
 import { Context } from "@deepseek-ai/cordis"
 
 import { createHealthRecords } from "../dist/host/health.js"
-import { createDshMcpManager, registerDshMcp, toDshMcpConfig } from "../dist/host/register-mcp.js"
+import {
+  createDshMcpManager,
+  registerDshMcp,
+  toDshMcpConfig,
+  toDshMcpEntry,
+} from "../dist/host/register-mcp.js"
 
 const fixture = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures", "stdio-mcp-server.mjs")
 const SEARCH_PROXY_ENTRY = resolve(
@@ -180,12 +185,17 @@ test("canonical MCP entries use DSH transports and never override existing names
   assert.deepEqual(stdio.args, ["-y", "@agentmemory/mcp"])
   assert.equal(stdio.serverName, "agentmemory")
   assert.equal(stdio.failOnStartupError, true)
+  assert.equal(stdio.toolLoading, "on-demand")
 
   const websearch = manager.registrations.find((entry) => entry.name === "websearch").config
   assert.equal(websearch.transport, "streamable-http")
   assert.equal(websearch.headers["x-api-key"], "exa")
+  assert.equal(websearch.toolLoading, "eager")
+  const codegraph = manager.registrations.find((entry) => entry.name === "codegraph").config
+  assert.equal(codegraph.toolLoading, "eager")
   const github = manager.registrations.find((entry) => entry.name === "github").config
   assert.equal(github.headers.Authorization, "Bearer github")
+  assert.equal(github.toolLoading, "on-demand")
 
   await dispose()
   assert.ok(manager.registrations.every((entry) => entry.disposed))
@@ -363,10 +373,14 @@ test("the built-in DSH mcp manager registers Core entries through its fleet API"
   assert.equal(stdio.transport, "stdio")
   assert.equal(stdio.command, "npx")
   assert.deepEqual(stdio.args, ["-y", "@agentmemory/mcp"])
+  assert.equal(stdio.toolLoading, "on-demand")
 
+  const websearch = registered.find((entry) => entry.name === "websearch").entry
+  assert.equal(websearch.toolLoading, "eager")
   const github = registered.find((entry) => entry.name === "github").entry
   assert.equal(github.transport, "streamable-http")
   assert.equal(github.headers.Authorization, "Bearer github")
+  assert.equal(github.toolLoading, "on-demand")
 
   await dispose()
   assert.deepEqual(removed.sort(), ["agentmemory", "codegraph", "github", "websearch"])
@@ -464,6 +478,49 @@ test("MCP registration failures are independent and visible in health", async ()
   assert.equal(health.python.status, "ready")
   assert.equal(health.host.status, "ready")
   await dispose()
+})
+
+test("DSH MCP config and native entries forward per-server toolLoading", () => {
+  const stdio = toDshMcpConfig(
+    "stdio_loaded",
+    { type: "local", command: ["node", "server.js"] },
+    "on-demand"
+  )
+  assert.equal(stdio.toolLoading, "on-demand")
+  assert.equal(toDshMcpEntry(stdio).toolLoading, "on-demand")
+
+  const remote = toDshMcpConfig(
+    "http_loaded",
+    { type: "remote", url: "http://localhost/mcp" },
+    "on-demand"
+  )
+  assert.equal(remote.toolLoading, "on-demand")
+  assert.equal(toDshMcpEntry(remote).toolLoading, "on-demand")
+
+  const defaulted = toDshMcpConfig("stdio_default", {
+    type: "local",
+    command: ["node", "server.js"],
+  })
+  assert.equal(defaulted.toolLoading, "eager")
+  assert.equal(toDshMcpEntry(defaulted).toolLoading, "eager")
+})
+
+test("DSH MCP on-demand loading registers only the loader until tools are requested", async (t) => {
+  const { root, tools } = createToolContext(t)
+  const manager = createDshMcpManager(root)
+  const config = toDshMcpConfig(
+    "ondemand_test",
+    { type: "local", command: [process.execPath, fixture] },
+    "on-demand"
+  )
+
+  const registration = manager.register("ondemand_test", config)
+  await withTimeout(registration.ready, "on-demand MCP handshake")
+  assert.ok(tools.has("mcp__ondemand_test__load_tools"))
+  assert.equal(tools.has("mcp__ondemand_test__echo"), false)
+
+  await registration.dispose()
+  assert.equal(tools.size, 0)
 })
 
 test("DSH MCP adapter completes a real stdio handshake with a local server", async (t) => {

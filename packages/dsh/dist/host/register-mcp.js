@@ -1,6 +1,17 @@
 import * as McpClient from "@deepseek-ai/dsh-mcp-client";
 import { resolveMcpServers } from "@omagents/core";
 import { appendDshCapabilityDiagnostic, setDshCapabilityDiagnostics, } from "./health.js";
+/**
+ * Canonical servers whose schemas are too large to send with every request.
+ * `agentmemory` exposes 54 `memory_*` tools and the GitHub MCP exposes its full
+ * toolset. The remaining servers expose one or two small tools, and `websearch`
+ * is called by every Deep Research child, so they stay eager to avoid an extra
+ * loader round-trip.
+ */
+const ON_DEMAND_MCP_SERVERS = new Set(["agentmemory", "github"]);
+function toolLoadingForServer(serverName) {
+    return ON_DEMAND_MCP_SERVERS.has(serverName) ? "on-demand" : "eager";
+}
 function isNativeMcpManager(value) {
     if (!value || typeof value !== "object")
         return false;
@@ -11,7 +22,7 @@ function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
 /** Translate Core's host-neutral catalog entry into the DSH 0.3 real client config. */
-export function toDshMcpConfig(serverName, definition) {
+export function toDshMcpConfig(serverName, definition, toolLoading = "eager") {
     if (definition.type === "local") {
         const [command, ...args] = definition.command ?? [];
         if (!command)
@@ -23,6 +34,7 @@ export function toDshMcpConfig(serverName, definition) {
             args,
             env: { ...definition.environment },
             failOnStartupError: true,
+            toolLoading,
         });
     }
     if (definition.type === "remote") {
@@ -34,6 +46,7 @@ export function toDshMcpConfig(serverName, definition) {
             url: definition.url,
             headers: { ...definition.headers },
             failOnStartupError: true,
+            toolLoading,
         });
     }
     throw new TypeError(`Unsupported MCP transport for "${serverName}"`);
@@ -46,12 +59,14 @@ export function toDshMcpEntry(config) {
             command: config.command,
             args: config.args,
             env: config.env,
+            toolLoading: config.toolLoading,
         };
     }
     return {
         transport: "streamable-http",
         url: config.url,
         headers: config.headers,
+        toolLoading: config.toolLoading,
     };
 }
 const NATIVE_MCP_MANAGER_ROW = "@deepseek-ai/dsh-mcp-manager";
@@ -245,7 +260,7 @@ export function registerDshMcp(ctx, env, health) {
                 try {
                     if (manager.has(name))
                         continue;
-                    const registration = manager.register(name, toDshMcpConfig(name, definition));
+                    const registration = manager.register(name, toDshMcpConfig(name, definition, toolLoadingForServer(name)));
                     registrations.push(registration);
                     void registration.ready.catch((error) => {
                         if (disposed || activationDisposed)

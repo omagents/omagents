@@ -165,6 +165,7 @@ async function startHost(summary, port) {
     )
     assert.ok(path.isAbsolute(packedProxyEntry))
     assert.equal(proxyRow.transport, "stdio")
+    assert.equal(proxyRow.toolLoading, "eager")
     assert.equal(proxyRow.command, "node")
     assert.deepEqual(proxyRow.args, [packedProxyEntry])
     const localMcpRowCount = mcpRows.length + 1

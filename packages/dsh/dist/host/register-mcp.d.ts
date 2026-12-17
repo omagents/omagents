@@ -34,9 +34,10 @@ export interface NativeMcpRegistration {
     cwd?: string;
     url?: string;
     headers?: Record<string, string>;
+    toolLoading?: "eager" | "on-demand";
 }
 /** Translate Core's host-neutral catalog entry into the DSH 0.3 real client config. */
-export declare function toDshMcpConfig(serverName: string, definition: CoreMcpDefinition): McpClient.Config;
+export declare function toDshMcpConfig(serverName: string, definition: CoreMcpDefinition, toolLoading?: "eager" | "on-demand"): McpClient.Config;
 /** Translate a validated `McpClient.Config` into the built-in manager's server entry. */
 export declare function toDshMcpEntry(config: McpClient.Config): NativeMcpRegistration;
 /**

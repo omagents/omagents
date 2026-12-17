@@ -46,6 +46,20 @@ export interface NativeMcpRegistration {
   cwd?: string
   url?: string
   headers?: Record<string, string>
+  toolLoading?: "eager" | "on-demand"
+}
+
+/**
+ * Canonical servers whose schemas are too large to send with every request.
+ * `agentmemory` exposes 54 `memory_*` tools and the GitHub MCP exposes its full
+ * toolset. The remaining servers expose one or two small tools, and `websearch`
+ * is called by every Deep Research child, so they stay eager to avoid an extra
+ * loader round-trip.
+ */
+const ON_DEMAND_MCP_SERVERS = new Set(["agentmemory", "github"])
+
+function toolLoadingForServer(serverName: string): "eager" | "on-demand" {
+  return ON_DEMAND_MCP_SERVERS.has(serverName) ? "on-demand" : "eager"
 }
 
 function isNativeMcpManager(value: unknown): value is NativeMcpManager {
@@ -61,7 +75,8 @@ function errorMessage(error: unknown): string {
 /** Translate Core's host-neutral catalog entry into the DSH 0.3 real client config. */
 export function toDshMcpConfig(
   serverName: string,
-  definition: CoreMcpDefinition
+  definition: CoreMcpDefinition,
+  toolLoading: "eager" | "on-demand" = "eager"
 ): McpClient.Config {
   if (definition.type === "local") {
     const [command, ...args] = definition.command ?? []
@@ -73,6 +88,7 @@ export function toDshMcpConfig(
       args,
       env: { ...definition.environment },
       failOnStartupError: true,
+      toolLoading,
     })
   }
 
@@ -84,6 +100,7 @@ export function toDshMcpConfig(
       url: definition.url,
       headers: { ...definition.headers },
       failOnStartupError: true,
+      toolLoading,
     })
   }
 
@@ -98,12 +115,14 @@ export function toDshMcpEntry(config: McpClient.Config): NativeMcpRegistration {
       command: config.command,
       args: config.args,
       env: config.env,
+      toolLoading: config.toolLoading,
     }
   }
   return {
     transport: "streamable-http",
     url: config.url,
     headers: config.headers,
+    toolLoading: config.toolLoading,
   }
 }
 
@@ -320,7 +339,7 @@ export function registerDshMcp(
           if (manager.has(name)) continue
           const registration = manager.register(
             name,
-            toDshMcpConfig(name, definition as CoreMcpDefinition)
+            toDshMcpConfig(name, definition as CoreMcpDefinition, toolLoadingForServer(name))
           )
           registrations.push(registration)
           void registration.ready.catch((error) => {
