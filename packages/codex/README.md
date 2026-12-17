@@ -112,7 +112,7 @@ npm run pack:all
 npm run test:packed
 ```
 
-Current 0.21.2 release-candidate verification includes local **Linux x64** formatting, unit, pack,
+Current 0.21.3 release-candidate verification includes local **Linux x64** formatting, unit, pack,
 packed-install, and browser gates; the tag-triggered publish workflow reruns the complete release
 gate including browser verification with the default pinned **`chromium_headless_shell-1259`** on
 Ubuntu before publishing.
