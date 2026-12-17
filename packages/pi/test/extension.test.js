@@ -61,8 +61,8 @@ function createFakeRunner() {
 }
 
 function makeOptions(t, overrides = {}) {
-  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-extension-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  const configDir =
+    overrides.configDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-extension-"))
   return {
     configDir,
     version: "9.9.9",
@@ -71,6 +71,20 @@ function makeOptions(t, overrides = {}) {
     runner: createFakeRunner(),
     ...overrides,
   }
+}
+
+// Dispose the Board before deleting its directory. Core's JobBoard persists
+// asynchronously, so removing the directory while a save is in flight can fail
+// with ENOTEMPTY (macOS) or leave a pending write behind.
+function setupExtension(t, overrides = {}) {
+  const pi = createFakePi()
+  const options = makeOptions(t, overrides)
+  extension(pi, options)
+  t.after(async () => {
+    await pi.handlers.get("session_shutdown")?.({ reason: "quit" }, makeCtx("cleanup"))
+    fs.rmSync(options.configDir, { recursive: true, force: true })
+  })
+  return { pi, options }
 }
 
 function makeCtx(sessionId, extra = {}) {
@@ -95,8 +109,7 @@ function statusOf(toolResult) {
 }
 
 test("the extension wires MCP, lazy skills, the contract, and first-session Python", async (t) => {
-  const pi = createFakePi()
-  extension(pi, makeOptions(t))
+  const { pi } = setupExtension(t)
 
   assert.ok(pi.registered.websearch, "the auto Proxy must be registered")
   assert.equal(typeof pi.handlers.get("resources_discover"), "function")
@@ -115,24 +128,24 @@ test("the extension wires MCP, lazy skills, the contract, and first-session Pyth
 })
 
 test("an invalid search provider degrades MCP only, never the session", async (t) => {
-  const pi = createFakePi()
-  const options = makeOptions(t, {
-    env: { PATH: process.env.PATH, OMAGENTS_SEARCH_PROVIDER: "bing" },
-  })
   const logged = []
   const original = console.error
   console.error = (message) => logged.push(String(message))
   t.after(() => (console.error = original))
 
-  assert.doesNotThrow(() => extension(pi, options))
+  let setup
+  assert.doesNotThrow(() => {
+    setup = setupExtension(t, {
+      env: { PATH: process.env.PATH, OMAGENTS_SEARCH_PROVIDER: "bing" },
+    })
+  })
+  const pi = setup.pi
   assert.deepEqual(pi.registered, {})
   assert.ok(logged.some((line) => line.includes("MCP registration failed")))
 })
 
 test("registers board tools, starts a real child, and returns immediately", async (t) => {
-  const pi = createFakePi()
-  const options = makeOptions(t)
-  extension(pi, options)
+  const { pi, options } = setupExtension(t)
   const ctx = makeCtx("p1")
   await start(pi, ctx)
 
@@ -158,9 +171,7 @@ test("registers board tools, starts a real child, and returns immediately", asyn
 })
 
 test("context injects one complete outcome block and then marks it injected", async (t) => {
-  const pi = createFakePi()
-  const options = makeOptions(t)
-  extension(pi, options)
+  const { pi, options } = setupExtension(t)
   const ctx = makeCtx("p1")
   await start(pi, ctx)
 
@@ -197,9 +208,7 @@ test("context injects one complete outcome block and then marks it injected", as
 })
 
 test("cancellation returns the current record and settles only after exit", async (t) => {
-  const pi = createFakePi()
-  const options = makeOptions(t)
-  extension(pi, options)
+  const { pi, options } = setupExtension(t)
   const ctx = makeCtx("p1")
   await start(pi, ctx)
 
@@ -239,8 +248,7 @@ test("cancellation returns the current record and settles only after exit", asyn
 })
 
 test("an unknown job is an error, not a fabricated cancellation", async (t) => {
-  const pi = createFakePi()
-  extension(pi, makeOptions(t))
+  const { pi } = setupExtension(t)
   const ctx = makeCtx("p1")
   await start(pi, ctx)
 
@@ -256,9 +264,7 @@ test("an unknown job is an error, not a fabricated cancellation", async (t) => {
 })
 
 test("cancel_task on a finished job reports that no signal was sent", async (t) => {
-  const pi = createFakePi()
-  const options = makeOptions(t)
-  extension(pi, options)
+  const { pi, options } = setupExtension(t)
   const ctx = makeCtx("p1")
   await start(pi, ctx)
 
@@ -284,9 +290,7 @@ test("cancel_task on a finished job reports that no signal was sent", async (t) 
 })
 
 test("/ps prints the calling session's board without a model prompt", async (t) => {
-  const pi = createFakePi()
-  const options = makeOptions(t)
-  extension(pi, options)
+  const { pi, options } = setupExtension(t)
   const ctx = makeCtx("p1")
   await start(pi, ctx)
 
@@ -312,7 +316,6 @@ test("/ps prints the calling session's board without a model prompt", async (t) 
 
 test("an isolated board warns once and /ps explains that jobs are not persisted", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-extension-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
   fs.mkdirSync(path.join(configDir, "omagents"), { recursive: true })
   fs.writeFileSync(
     path.join(configDir, "omagents", "job-board.lock"),
@@ -320,9 +323,7 @@ test("an isolated board warns once and /ps explains that jobs are not persisted"
   )
 
   const errorSpy = t.mock.method(console, "error", () => {})
-  const pi = createFakePi()
-  const options = makeOptions(t, { configDir, processAlive: () => true })
-  extension(pi, options)
+  const { pi } = setupExtension(t, { configDir, processAlive: () => true })
   const ctx = makeCtx("p1")
 
   await start(pi, ctx)
@@ -342,8 +343,7 @@ test("an unusable config directory warns once and /ps reports it", async (t) => 
   fs.writeFileSync(configDir, "blocked")
 
   const errorSpy = t.mock.method(console, "error", () => {})
-  const pi = createFakePi()
-  extension(pi, makeOptions(t, { configDir }))
+  const { pi } = setupExtension(t, { configDir })
   const ctx = makeCtx("p1")
 
   await start(pi, ctx)
@@ -366,17 +366,13 @@ test("an unusable config directory warns once and /ps reports it", async (t) => 
 })
 
 test("a child role keeps skills and MCP but registers no board tools or command", async (t) => {
-  const pi = createFakePi()
-  extension(
-    pi,
-    makeOptions(t, {
-      env: {
-        PATH: process.env.PATH,
-        OMAGENTS_SEARCH_PROVIDER: "auto",
-        OMAGENTS_PI_ROLE: "subagent",
-      },
-    })
-  )
+  const { pi } = setupExtension(t, {
+    env: {
+      PATH: process.env.PATH,
+      OMAGENTS_SEARCH_PROVIDER: "auto",
+      OMAGENTS_PI_ROLE: "subagent",
+    },
+  })
   const ctx = makeCtx("child")
   await start(pi, ctx)
 
@@ -389,9 +385,7 @@ test("a child role keeps skills and MCP but registers no board tools or command"
 })
 
 test("session shutdown interrupts live jobs and clears the instance", async (t) => {
-  const pi = createFakePi()
-  const options = makeOptions(t)
-  extension(pi, options)
+  const { pi, options } = setupExtension(t)
   const ctx = makeCtx("p1")
   await start(pi, ctx)
 

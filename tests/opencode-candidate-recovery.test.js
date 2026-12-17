@@ -209,12 +209,15 @@ function deliveries(filePath, parentSessionId) {
 }
 
 async function waitFor(predicate, message = "condition") {
-  for (let attempt = 0; attempt < 150; attempt += 1) {
+  // Persistence is asynchronous and CI runners (especially Windows) can pause
+  // longer than a few hundred milliseconds between the write and the read.
+  const deadline = Date.now() + 15_000
+  for (;;) {
     const value = await predicate()
     if (value) return value
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    if (Date.now() >= deadline) assert.fail(`Timed out waiting for ${message}`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
   }
-  assert.fail(`Timed out waiting for ${message}`)
 }
 
 async function turn() {
