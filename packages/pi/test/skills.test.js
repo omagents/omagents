@@ -1,0 +1,115 @@
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { test } from "node:test"
+
+import * as core from "@omagents/core"
+
+import { materializePiSkills, piSkillDirectory } from "../src/skills.js"
+
+function makeConfigDir(t) {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-skills-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  return configDir
+}
+
+test("materializes all 34 rendered Pi skills into a versioned cache", (t) => {
+  const configDir = makeConfigDir(t)
+  const version = "9.9.9"
+  const first = materializePiSkills({ configDir, core, version })
+
+  assert.equal(first.skillPaths.length, 1)
+  assert.equal(first.skillPaths[0], piSkillDirectory(configDir, version))
+  assert.equal(first.written.length, 34)
+  assert.deepEqual(first.failures, [])
+
+  const entries = fs
+    .readdirSync(first.skillPaths[0], { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+  assert.equal(entries.length, 34)
+
+  for (const id of ["brainstorming", "deep-research", "parallel-execution", "lsp-guide"]) {
+    const body = fs.readFileSync(path.join(first.skillPaths[0], id, "SKILL.md"), "utf8")
+    assert.match(body, /^---\nname:/, `${id} must carry frontmatter`)
+    assert.doesNotMatch(body, /tools\.websearch\.search/, `${id} must not leak OpenCode V2 names`)
+  }
+
+  const research = fs.readFileSync(
+    path.join(first.skillPaths[0], "deep-research", "SKILL.md"),
+    "utf8"
+  )
+  assert.match(research, /Pi Deep Research/)
+  assert.match(research, /mcp__websearch__search/)
+})
+
+test("a complete cache for the same version is reused without rewriting files", (t) => {
+  const configDir = makeConfigDir(t)
+  const version = "9.9.9"
+  const first = materializePiSkills({ configDir, core, version })
+  const target = path.join(first.skillPaths[0], "brainstorming", "SKILL.md")
+  const before = fs.statSync(target).mtimeMs
+
+  const second = materializePiSkills({ configDir, core, version })
+
+  assert.equal(second.skillPaths[0], first.skillPaths[0])
+  assert.deepEqual(second.written, [])
+  assert.equal(fs.statSync(target).mtimeMs, before)
+})
+
+test("a changed render is rewritten even under the same version", (t) => {
+  const configDir = makeConfigDir(t)
+  const version = "9.9.9"
+  const first = materializePiSkills({ configDir, core, version })
+  const target = path.join(first.skillPaths[0], "brainstorming", "SKILL.md")
+  fs.writeFileSync(target, "stale content", { mode: 0o600 })
+
+  const second = materializePiSkills({ configDir, core, version })
+
+  assert.deepEqual(second.written, ["brainstorming"])
+  assert.match(fs.readFileSync(target, "utf8"), /^---\nname:/)
+})
+
+test("a new Core version materializes a fresh cache directory", (t) => {
+  const configDir = makeConfigDir(t)
+  const first = materializePiSkills({ configDir, core, version: "1.0.0" })
+  const second = materializePiSkills({ configDir, core, version: "1.0.1" })
+
+  assert.notEqual(second.skillPaths[0], first.skillPaths[0])
+  assert.equal(second.written.length, 34)
+})
+
+test("one unreadable skill fails alone and the other 33 stay available", (t) => {
+  const configDir = makeConfigDir(t)
+  const failures = []
+  const fakeCore = {
+    listSkillDefinitions: core.listSkillDefinitions,
+    renderSkillForHost(definition, host) {
+      if (definition.id === "doctor") throw new Error("unreadable doctor skill")
+      return core.renderSkillForHost(definition, host)
+    },
+  }
+
+  const result = materializePiSkills({
+    configDir,
+    core: fakeCore,
+    version: "9.9.9",
+    onError: (error, definition) => failures.push([error.message, definition.id]),
+  })
+
+  assert.equal(result.written.length, 33)
+  assert.equal(result.failures.length, 1)
+  assert.equal(result.failures[0].id, "doctor")
+  assert.match(result.failures[0].error.message, /unreadable doctor skill/)
+  assert.deepEqual(failures, [["unreadable doctor skill", "doctor"]])
+  assert.equal(fs.existsSync(path.join(result.skillPaths[0], "doctor")), false)
+  assert.equal(fs.existsSync(path.join(result.skillPaths[0], "brainstorming", "SKILL.md")), true)
+})
+
+test("materialized files are owner-only on POSIX", (t) => {
+  if (process.platform === "win32") return
+  const configDir = makeConfigDir(t)
+  const result = materializePiSkills({ configDir, core, version: "9.9.9" })
+  const mode = fs.statSync(path.join(result.skillPaths[0], "brainstorming", "SKILL.md")).mode
+  assert.equal(mode & 0o777, 0o600)
+})
