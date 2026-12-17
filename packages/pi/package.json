@@ -1,0 +1,46 @@
+{
+  "name": "@omagents/omagents-pi",
+  "version": "0.20.0",
+  "description": "Pi agent toolkit: bundled skills, MCP servers, background subagents, and superpowers",
+  "type": "module",
+  "main": "src/extension.js",
+  "bin": {
+    "omagents-pi": "bin/install.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md"
+  ],
+  "keywords": [
+    "pi",
+    "pi-package",
+    "plugin",
+    "skills",
+    "mcp",
+    "agents"
+  ],
+  "author": "",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/omagents/omagents"
+  },
+  "pi": {
+    "extensions": [
+      "./src/extension.js"
+    ]
+  },
+  "engines": {
+    "pi": ">=1.10.0 <2"
+  },
+  "dependencies": {
+    "@omagents/core": "0.20.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

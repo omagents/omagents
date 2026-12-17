@@ -1,0 +1,77 @@
+# @omagents/omagents-pi
+
+OmAgents for [Pi](https://pi.dev): 34 bundled skills, the shared MCP catalog, a persistent
+Python base, a compact Superpowers routing contract, and a real background Job Board.
+
+## Install
+
+```bash
+npx @omagents/omagents-pi
+```
+
+The installer delegates to `pi install npm:@omagents/omagents-pi@<exact-version>`. Pi
+writes the package entry into `~/.pi/agent/settings.json`; this package never edits
+that file itself. Start a new Pi session afterwards.
+
+Only `--help` and `--version` are accepted. There is no positional host argument.
+
+## What it adds
+
+- **Skills:** 19 OmAgents and 15 pinned Superpowers skills through Pi's native lazy
+  catalog. Pi advertises `name`, `description`, and path first; the rendered
+  `SKILL.md` loads on demand.
+- **MCP servers:** the shared catalog through `pi.registerMcpServer()`: the local
+  Search Proxy in `auto`, or direct Exa, Keenable, or You.com; Context7, codegraph,
+  agentmemory, GitHub (or grep.app fallback). A server already declared in `mcp.json`
+  keeps its own configuration.
+- **PATH and Python:** the persistent base `bin` directory and packaged skill script
+  directories are prepended to `PATH`. The base interpreter is provisioned on first
+  use, never at startup; only `jinja2` is automatic.
+- **Routing contract:** a compact Superpowers + OmAgents contract on each provider
+  request. The full `using-superpowers` body stays loadable through the catalog.
+  When another installed Superpowers Pi extension already injects its bootstrap
+  marker, OmAgents skips its own contract.
+- **Background subagents:** `subagent`, `parallel_status`, `cancel_task`, and `/ps`.
+  Each `subagent` call starts a real background `pi` child session and returns a Job
+  Board ID immediately.
+
+## Background Job Board
+
+Records persist at `<config-dir>/omagents/job-board.json`, where the config directory
+is `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+
+- Completion, failure, and cancellation are decided by the child process outcome,
+  never by inactivity.
+- Cancellation sends `SIGTERM`, escalates to `SIGKILL` after five seconds, and stays
+  `cancelling` until the child exits.
+- A parent restart reconciles unfinished jobs to `interrupted`; OmAgents never
+  reattaches to an old process or infers success.
+- Terminal outcomes are injected once and marked `injected`. Pi has no
+  acknowledgement boundary, so OmAgents never claims an outcome was `acknowledged`.
+
+## Configuration
+
+| Variable                   | Effect                                            |
+| -------------------------- | ------------------------------------------------- |
+| `OMAGENTS_SEARCH_PROVIDER` | `auto` (default), `exa`, `keenable`, or `youcom`  |
+| `EXA_API_KEY`              | Authenticates the explicit Exa route              |
+| `KEENABLE_API_KEY`         | Selects the keyed Keenable endpoint               |
+| `YDC_API_KEY`              | Selects the keyed You.com endpoint                |
+| `GITHUB_TOKEN`             | Selects the GitHub MCP server; otherwise grep.app |
+| `PI_CODING_AGENT_DIR`      | Overrides the Pi config directory                 |
+
+Automatic search routing can disclose the same query or URL to Exa, Keenable, and
+You.com as eligible attempts occur. Choose an explicit provider to opt out.
+
+## Verification
+
+```bash
+npm run build --workspace @omagents/omagents-dsh
+npm test --workspace @omagents/omagents-pi
+```
+
+The Pi suite never needs model credentials or network access.
+
+## License
+
+MIT
