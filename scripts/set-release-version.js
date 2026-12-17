@@ -57,7 +57,7 @@ if (isCli) {
   } else {
     try {
       const plan = setReleaseVersion(args[0])
-      console.log(`Aligned all four packages and workspace lockfile at ${plan.version}`)
+      console.log(`Aligned all five packages and workspace lockfile at ${plan.version}`)
     } catch (error) {
       console.error(error.message)
       process.exitCode = 1

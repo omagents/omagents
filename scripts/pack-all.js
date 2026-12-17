@@ -14,6 +14,7 @@ export const PACKAGE_WORKSPACES = Object.freeze([
   { id: "opencode", name: "@omagents/omagents" },
   { id: "codex", name: "@omagents/omagents-codex" },
   { id: "dsh", name: "@omagents/omagents-dsh" },
+  { id: "pi", name: "@omagents/omagents-pi" },
 ])
 
 export function run(command, args, options = {}) {
@@ -262,8 +263,8 @@ export async function packAll({ echo = true } = {}) {
 
 export function readPackManifest() {
   const manifest = JSON.parse(fs.readFileSync(PACK_MANIFEST, "utf8"))
-  if (manifest.artifacts?.length !== 4) {
-    throw new Error(`Expected four packed artifacts in ${PACK_MANIFEST}`)
+  if (manifest.artifacts?.length !== 5) {
+    throw new Error(`Expected five packed artifacts in ${PACK_MANIFEST}`)
   }
   for (const artifact of manifest.artifacts) {
     if (!fs.existsSync(artifact.tarball))

@@ -167,6 +167,7 @@ test("every workspace with tests is discovered exactly once, including Codex", (
   const output = `${result.stdout}\n${result.stderr}`
   assert.equal(output.match(/@omagents\/omagents-codex/g)?.length, 1, output)
   assert.equal(output.match(/@omagents\/omagents-dsh/g)?.length, 1, output)
+  assert.equal(output.match(/@omagents\/omagents-pi/g)?.length, 1, output)
 })
 
 test("development entry only re-exports the packaged OpenCode implementation", () => {

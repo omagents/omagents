@@ -361,6 +361,89 @@ console.log(JSON.stringify({ realLoader: true, skills: listedSkills.length, clie
 }
 `
 
+const PI_PROBE = String.raw`
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import path from "node:path"
+
+import * as core from "@omagents/core"
+
+const configDir = path.join(process.cwd(), "pi-agent")
+fs.mkdirSync(configDir, { recursive: true })
+process.env.PI_CODING_AGENT_DIR = configDir
+process.env.OMAGENTS_PI_ROLE = ""
+
+const { default: extension } = await import("@omagents/omagents-pi")
+assert.equal(typeof extension, "function", "packed Pi package must default-export its extension")
+
+const handlers = new Map()
+const tools = {}
+const commands = {}
+const registered = {}
+const pi = {
+  on(event, handler) {
+    handlers.set(event, handler)
+  },
+  registerMcpServer(name, config) {
+    registered[name] = config
+  },
+  registerTool(definition) {
+    tools[definition.name] = definition
+  },
+  registerCommand(name, definition) {
+    commands[name] = definition
+  },
+}
+
+extension(pi, {
+  configDir,
+  core,
+  env: { ...process.env, OMAGENTS_SEARCH_PROVIDER: "auto", OMAGENTS_PI_ROLE: "" },
+  ensureBaseEnvironment: async () => ({ status: "isolated" }),
+})
+
+assert.ok(registered.websearch, "the packed Pi extension must register the local Search Proxy")
+assert.deepEqual(Object.keys(tools).sort(), ["cancel_task", "parallel_status", "subagent"])
+assert.ok(commands.ps)
+
+const discovered = await handlers.get("resources_discover")({ reason: "startup" })
+const skillDirectories = fs
+  .readdirSync(discovered.skillPaths[0], { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+assert.equal(skillDirectories.length, 34)
+assert.match(
+  fs.readFileSync(path.join(discovered.skillPaths[0], "deep-research", "SKILL.md"), "utf8"),
+  /Pi Deep Research/
+)
+
+const ctx = {
+  cwd: process.cwd(),
+  model: { provider: "packed", id: "model" },
+  thinkingLevel: "off",
+  sessionManager: { getSessionId: () => "packed-parent" },
+  ui: { notify() {} },
+}
+await handlers.get("session_start")({ reason: "startup" }, ctx)
+const injected = await handlers.get("context")({ messages: [] }, ctx)
+assert.match(injected.messages[0].content[0].text, /omagents:pi-routing-contract/)
+
+const status = JSON.parse(
+  (await tools.parallel_status.execute("probe", {}, undefined, undefined, ctx)).content[0].text
+)
+assert.equal(status.total, 0)
+await handlers.get("session_shutdown")({ reason: "quit" }, ctx)
+
+console.log(
+  JSON.stringify({
+    piExtension: true,
+    skills: skillDirectories.length,
+    mcpServers: Object.keys(registered).length,
+    board: true,
+    contract: true,
+  })
+)
+`
+
 async function runProbe(name, source, cwd) {
   const probePath = path.join(cwd, `${name}.mjs`)
   fs.writeFileSync(probePath, source)
@@ -388,7 +471,7 @@ async function runProbe(name, source, cwd) {
 }
 
 test(
-  "four aligned tarballs install and run in an offline clean room",
+  "five aligned tarballs install and run in an offline clean room",
   { timeout: Number(process.env.OMAGENTS_PACKED_TEST_TIMEOUT_MS ?? 1_800_000) },
   async (t) => {
     const previousTestTmp = process.env.OMAGENTS_TEST_TMP
@@ -413,7 +496,7 @@ test(
       fs.realpathSync(summary.cleanRoot),
       "OMAGENTS_TEST_TMP aliases must produce canonical clean-room paths"
     )
-    assert.equal(summary.packed.artifacts.length, 4)
+    assert.equal(summary.packed.artifacts.length, 5)
     assert.equal(new Set(summary.packed.artifacts.map((artifact) => artifact.version)).size, 1)
     assert.equal(summary.prepareScriptsRun, 0)
 
@@ -436,6 +519,15 @@ test(
         windowsPython: true,
         dshBackgroundArgument: false,
       })
+    })
+
+    await t.test("packed Pi registers its extension, lazy skills, tools, and Board", async () => {
+      const result = await runProbe("pi-clean-room-probe", PI_PROBE, summary.hostProject)
+      assert.equal(result.piExtension, true)
+      assert.equal(result.skills, 34)
+      assert.ok(result.mcpServers >= 4)
+      assert.equal(result.board, true)
+      assert.equal(result.contract, true)
     })
 
     await t.test("packed DSH uses the real Loader and serves its built Client", async () => {

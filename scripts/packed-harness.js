@@ -459,6 +459,7 @@ export async function prepareCleanRoom({ pack = false, echo = true } = {}) {
     "@omagents/core": tarballDependency(artifacts.core),
     "@omagents/omagents": tarballDependency(artifacts.opencode),
     "@omagents/omagents-codex": tarballDependency(artifacts.codex),
+    "@omagents/omagents-pi": tarballDependency(artifacts.pi),
   })
   writePackage(profileDirectory, {
     "@omagents/core": tarballDependency(artifacts.core),

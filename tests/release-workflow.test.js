@@ -10,6 +10,7 @@ const PACKAGE_DEFINITIONS = [
   { id: "opencode", name: "@omagents/omagents" },
   { id: "codex", name: "@omagents/omagents-codex" },
   { id: "dsh", name: "@omagents/omagents-dsh" },
+  { id: "pi", name: "@omagents/omagents-pi" },
 ]
 const HOST_NAMES = PACKAGE_DEFINITIONS.slice(1).map(({ name }) => name)
 
@@ -91,12 +92,18 @@ test("release plan aligns all versions and publishes Core before sequential host
 
   assert.deepEqual(
     plan.packages.map((pkg) => pkg.version),
-    Array(4).fill(rootVersion)
+    Array(5).fill(rootVersion)
   )
-  assert.deepEqual(plan.publishOrder, ["core", "opencode", "codex", "dsh"])
+  assert.deepEqual(plan.publishOrder, ["core", "opencode", "codex", "dsh", "pi"])
   assert.deepEqual(
     plan.packages.map((pkg) => pkg.name),
-    ["@omagents/core", "@omagents/omagents", "@omagents/omagents-codex", "@omagents/omagents-dsh"]
+    [
+      "@omagents/core",
+      "@omagents/omagents",
+      "@omagents/omagents-codex",
+      "@omagents/omagents-dsh",
+      "@omagents/omagents-pi",
+    ]
   )
   for (const host of plan.hosts) {
     assert.equal(host.dependencies["@omagents/core"], rootVersion)
@@ -106,7 +113,7 @@ test("release plan aligns all versions and publishes Core before sequential host
   }
 })
 
-test("version setter updates four manifests, the private root, exact Core ranges, and lockfile", async (t) => {
+test("version setter updates five manifests, the private root, exact Core ranges, and lockfile", async (t) => {
   const root = makeWorkspace(t)
   const { setReleaseVersion } = await versionSetter()
 
@@ -209,7 +216,7 @@ test("release checker runs build, full tests, inspected packs, clean-room instal
     "npm run test:packed",
     "npm run test:browser",
   ])
-  assert.equal(result.artifacts.artifacts.length, 4)
+  assert.equal(result.artifacts.artifacts.length, 5)
 })
 
 test("publisher without --execute is a side-effect-free plan", async () => {
@@ -231,7 +238,7 @@ test("publisher without --execute is a side-effect-free plan", async () => {
   })
 
   assert.equal(result.execute, false)
-  assert.deepEqual(result.publishOrder, ["core", "opencode", "codex", "dsh"])
+  assert.deepEqual(result.publishOrder, ["core", "opencode", "codex", "dsh", "pi"])
   assert.equal(touched, false)
 })
 
@@ -295,7 +302,7 @@ test("publisher confirms the exact Core registry version before publishing hosts
 
   assert.deepEqual(
     events.filter((event) => event.startsWith("publish:")),
-    ["publish:core", "publish:opencode", "publish:codex", "publish:dsh"]
+    ["publish:core", "publish:opencode", "publish:codex", "publish:dsh", "publish:pi"]
   )
   const corePublish = events.indexOf("publish:core")
   const firstHostPublish = events.indexOf("publish:opencode")
@@ -317,6 +324,7 @@ test("publisher confirms the exact Core registry version before publishing hosts
       ["opencode", "published"],
       ["codex", "published"],
       ["dsh", "published"],
+      ["pi", "published"],
     ]
   )
 })
@@ -387,11 +395,12 @@ test("a slow registry that takes a minute to surface still confirms within budge
       ["opencode", "published"],
       ["codex", "published"],
       ["dsh", "published"],
+      ["pi", "published"],
     ]
   )
   // Each package: one preflight view + `lag` confirmation views, i.e. `lag`
   // waits, all inside the default attempt budget.
-  assert.equal(waits.length, 4 * lag)
+  assert.equal(waits.length, 5 * lag)
   assert.ok(waits.every((milliseconds) => milliseconds > 0))
 })
 
@@ -418,7 +427,7 @@ test("resume skips registry-verified packages and never republishes them", async
   }
 
   await publishAll(options)
-  assert.deepEqual(publishes, ["codex", "dsh"])
+  assert.deepEqual(publishes, ["codex", "dsh", "pi"])
 
   publishes.length = 0
   const resumed = await publishAll(options)

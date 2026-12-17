@@ -56,7 +56,7 @@ export function readReleasePlan(root = ROOT) {
   const versions = new Set([rootManifest.version, ...packages.map((pkg) => pkg.version)])
   if (versions.size !== 1) {
     throw new Error(
-      `The private root and all four packages must have aligned versions; received ${[
+      `The private root and all five packages must have aligned versions; received ${[
         ...versions,
       ].join(", ")}`
     )
@@ -136,7 +136,7 @@ export function inspectReleaseArtifacts(plan) {
     throw new Error("Pack manifest lockfile fingerprint is stale")
   }
   if (manifest.artifacts.length !== plan.packages.length) {
-    throw new Error("Pack manifest must contain exactly four artifacts")
+    throw new Error("Pack manifest must contain exactly five artifacts")
   }
   for (const [index, pkg] of plan.packages.entries()) {
     const artifact = manifest.artifacts[index]
