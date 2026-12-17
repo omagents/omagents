@@ -452,7 +452,7 @@ test("pi rendering resolves packaged scripts and the Python base to absolute pat
     "loop_engine.py"
   )
   assert.ok(content.includes(loopEngine), "pi must resolve loop_engine.py absolutely")
-  assert.doesNotMatch(content, /(?<![\w/.-])loop_engine\.py\s/)
+  assert.doesNotMatch(content, /(?<![\w/\\.-])loop_engine\.py\s/)
   assert.ok(content.includes(path.join("skills", "_shared")), "pi must resolve the Core root")
 })
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn as spawnProcess } from "node:child_process"
 import { test } from "node:test"
+import { fileURLToPath } from "node:url"
 
 import {
   buildChildArgs,
@@ -10,7 +11,7 @@ import {
   resolveTaskTimeout,
 } from "../src/runner.js"
 
-const FIXTURE = new URL("./fixtures/fake-pi-child.mjs", import.meta.url).pathname
+const FIXTURE = fileURLToPath(new URL("./fixtures/fake-pi-child.mjs", import.meta.url))
 
 function startFixture(mode, { killTimeoutMs, taskTimeoutMs, spawn } = {}) {
   const children = []
