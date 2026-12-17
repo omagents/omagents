@@ -37,7 +37,11 @@ and `packages/core/AGENTS.md` first.
   session; only `jinja2` is automatic.
 - `context` injects the compact contract once and one complete block per new terminal
   outcome. If the messages already carry another Superpowers Pi bootstrap marker, the
-  OmAgents contract is skipped rather than duplicated.
+  OmAgents contract is skipped rather than duplicated. The Board note is attached as
+  the first content part of the final user turn (or appended as its own final message
+  when the last turn is a tool result), never before the conversation, so a Board
+  update leaves every earlier message byte-identical and the provider's cached history
+  prefix survives. `insertNote()` has regression tests for that prefix property.
 - `session_shutdown` disposes the Board and running children.
 
 ## Job Board Rules

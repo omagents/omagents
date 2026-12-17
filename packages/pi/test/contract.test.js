@@ -5,6 +5,7 @@ import {
   buildPiContract,
   CONTRACT_MARKER,
   injectContract,
+  insertNote,
   SUPERPOWERS_BOOTSTRAP_MARKER,
 } from "../src/contract.js"
 
@@ -75,4 +76,82 @@ test("an empty history still receives the contract", () => {
   assert.ok(injected)
   assert.equal(injected.messages.length, 1)
   assert.match(injected.messages[0].content[0].text, new RegExp(CONTRACT_MARKER))
+})
+
+test("attaches the note to the final user turn so earlier messages never move", () => {
+  const messages = [
+    userMessage("first"),
+    { role: "assistant", content: [{ type: "text", text: "ok" }] },
+    userMessage("now"),
+  ]
+
+  const injected = insertNote(messages, "BOARD")
+
+  assert.equal(injected.length, messages.length)
+  assert.equal(injected[0], messages[0])
+  assert.equal(injected[1], messages[1])
+  assert.deepEqual(injected[2].content, [{ type: "text", text: "BOARD" }, ...messages[2].content])
+  assert.equal(messages[2].content.length, 1, "the original message is never mutated")
+})
+
+test("a changed note leaves the cached history prefix byte-identical", () => {
+  const messages = [
+    userMessage("first"),
+    { role: "assistant", content: [{ type: "text", text: "ok" }] },
+    userMessage("now"),
+  ]
+
+  const first = insertNote(messages, "OUTCOME A")
+  const second = insertNote(messages, "OUTCOME B")
+
+  assert.deepEqual(first.slice(0, -1), messages.slice(0, -1))
+  assert.deepEqual(second.slice(0, -1), messages.slice(0, -1))
+  assert.deepEqual(first.at(-1).content.slice(1), messages.at(-1).content)
+  assert.deepEqual(second.at(-1).content.slice(1), messages.at(-1).content)
+  assert.notDeepEqual(first.at(-1), second.at(-1))
+})
+
+test("appends a trailing note when the last turn is a tool result", () => {
+  const toolResult = { role: "toolResult", content: [{ type: "text", text: "done" }] }
+  const messages = [
+    userMessage("first"),
+    { role: "assistant", content: [{ type: "text", text: "call" }] },
+    toolResult,
+  ]
+
+  const injected = insertNote(messages, "BOARD")
+
+  assert.equal(injected.length, messages.length + 1)
+  assert.deepEqual(injected.slice(0, -1), messages)
+  assert.equal(injected.at(-1).role, "user")
+  assert.deepEqual(injected.at(-1).content, [{ type: "text", text: "BOARD" }])
+  assert.equal(typeof injected.at(-1).timestamp, "number")
+})
+
+test("never merges the note into the injected routing contract", () => {
+  const contract = injectContract([]).messages
+  const injected = insertNote(contract, "BOARD")
+
+  assert.equal(injected.length, 2)
+  assert.equal(injected[0], contract[0])
+  assert.match(injected[0].content[0].text, new RegExp(CONTRACT_MARKER))
+  assert.deepEqual(injected[1].content, [{ type: "text", text: "BOARD" }])
+})
+
+test("wraps string user content when the note is attached", () => {
+  const messages = [{ role: "user", content: "carry on" }]
+  const injected = insertNote(messages, "BOARD")
+
+  assert.equal(injected.length, 1)
+  assert.deepEqual(injected[0].content, [
+    { type: "text", text: "BOARD" },
+    { type: "text", text: "carry on" },
+  ])
+})
+
+test("adds the note when the history is empty", () => {
+  const injected = insertNote([], "BOARD")
+
+  assert.equal(injected.length, 1)
+  assert.deepEqual(injected[0].content, [{ type: "text", text: "BOARD" }])
 })

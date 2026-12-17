@@ -99,6 +99,19 @@ OmAgents for OpenCode follows OpenCode's plugin update rules.
 
 All host packages depend only on the aligned Core version, never on another host package.
 
+## Prompt Cache Compatibility
+
+Caching is handled by the host's AI layer and the model route; OmAgents only controls where its own per-turn content sits. This table records that placement, not measured savings.
+
+| Host | Token cache optimization | Per-turn OmAgents content | Placement |
+| :--- | :--- | :--- | :--- |
+| **OpenCode** | ✅ | Job Board text part | Front of the last user message; earlier history stays byte-identical |
+| **DSH** | ✅ | Runtime-context snapshot (fixed note + Board) | Its own final user message, committed only when the content changes |
+| **Pi** | ✅ | Job Board note | Final user turn, or appended after a tool result |
+| **Codex** | — | None | Static skills and MCP configuration generated at install time |
+
+✅ means OmAgents' per-turn content does not invalidate an already cached history prefix. It is not a promise of a cache-hit rate, token saving, or cost reduction on any route.
+
 ## On-demand Loading
 
 OmAgents keeps large catalogs out of the resident prompt. Only the compact routing contract and the current Job Board state are always present.

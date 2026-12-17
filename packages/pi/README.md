@@ -94,6 +94,10 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
 - **Background subagents:** `subagent`, `parallel_status`, `cancel_task`, and `/ps`.
   Each `subagent` call starts a real background `pi` child session and returns a Job
   Board ID immediately.
+- **Cache-friendly Board delivery:** the Board note is re-injected per request at the
+  tail (inside the final user turn, or appended after a tool result), so a Board update
+  changes only the request tail instead of shifting the conversation. Earlier messages
+  stay byte-identical, which keeps the provider's cached history prefix intact.
 
 ## Background Job Board
 

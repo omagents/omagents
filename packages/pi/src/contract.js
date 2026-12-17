@@ -56,20 +56,41 @@ function noteMessage(text) {
 }
 
 /**
- * Insert a transient provider-only note after leading compaction summaries and
- * after the routing contract, so the contract always stays first. Pi never
+ * Insert a transient provider-only note at the tail of the request. Pi never
  * persists messages returned from `context`, so notes are re-injected per
  * request rather than accumulated in history.
+ *
+ * The note is attached as the first content part of the final user turn, which
+ * keeps the user's request last while leaving every earlier message byte
+ * identical. When the last turn is not a user message (for example a tool
+ * result mid-loop), the note is appended as its own final user message. Either
+ * way a note that changes invalidates only the request tail instead of shifting
+ * the whole conversation, so the provider's cached history prefix survives a
+ * Board update. A routing-contract-only history is left alone so the contract
+ * stays first.
  */
 export function insertNote(messages, text) {
   if (!Array.isArray(messages)) return undefined
-  let insertAt = 0
-  while (insertAt < messages.length && isCompactionSummary(messages[insertAt])) insertAt += 1
-  if (insertAt < messages.length && messageText(messages[insertAt]).includes(CONTRACT_MARKER)) {
-    insertAt += 1
+  const last = messages[messages.length - 1]
+  if (!last) return [noteMessage(text)]
+
+  if (last.role === "user" && !messageText(last).includes(CONTRACT_MARKER)) {
+    return [...messages.slice(0, -1), withNotePart(last, text)]
   }
 
-  return [...messages.slice(0, insertAt), noteMessage(text), ...messages.slice(insertAt)]
+  return [...messages, noteMessage(text)]
+}
+
+function withNotePart(message, text) {
+  const content = message.content
+  const parts =
+    typeof content === "string"
+      ? [{ type: "text", text: content }]
+      : Array.isArray(content)
+        ? content
+        : []
+
+  return { ...message, content: [{ type: "text", text }, ...parts] }
 }
 
 /**

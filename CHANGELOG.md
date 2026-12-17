@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Pi Board note stays at the request tail:** `insertNote()` now attaches the complete Board block to the final user turn (or appends one final user message after a tool result) instead of inserting it before the conversation. A Board update therefore leaves every earlier message byte-identical, so Pi's provider-side cached history prefix survives instead of being invalidated on each change. Notification semantics, the routing-contract-first rule, and one complete block per new terminal outcome are unchanged; no measured cache, cost, or latency claim is made.
+- **Root README prompt-cache table:** all five README languages now document which hosts keep OmAgents' per-turn content out of the cached history prefix (OpenCode, DSH, and Pi), and that Codex has no per-turn OmAgents segment. The table states placement only and explicitly does not promise a cache-hit rate, token saving, or cost reduction.
+
 ## [0.21.2] - 2026-12-17
 
 ### Added

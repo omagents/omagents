@@ -99,6 +99,19 @@ OmAgents 的 OpenCode 插件遵循 OpenCode 的插件更新规则。
 
 所有宿主软件包只依赖相同版本的 Core，互不依赖。
 
+## Prompt Cache 兼容性
+
+缓存由宿主的 AI 层和模型路由负责；OmAgents 只决定自身每轮内容的位置。下表记录的是这种放置方式，不代表实测收益。
+
+| 宿主 | Token cache 优化 | 每轮 OmAgents 内容 | 放置位置 |
+| :--- | :--- | :--- | :--- |
+| **OpenCode** | ✅ | Job Board 文本 part | 最后一条 user 消息的最前面；更早的历史保持逐字节一致 |
+| **DSH** | ✅ | Runtime-context 快照（固定说明 + Board） | 独立的尾部 user 消息，仅在内容变化时提交 |
+| **Pi** | ✅ | Job Board note | 最后一条 user 消息内，或工具结果之后追加 |
+| **Codex** | — | 无 | 安装期生成的静态 skills 和 MCP 配置 |
+
+✅ 表示 OmAgents 的每轮内容不会让已缓存的历史前缀失效；这不代表任何路由上的缓存命中率、token 节省或成本下降承诺。
+
 ## 按需加载
 
 OmAgents 不会把庞大的目录常驻在提示词中。只有紧凑的路由契约和当前 Job Board 状态始终存在。

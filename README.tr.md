@@ -99,6 +99,19 @@ OmAgents'ın OpenCode eklentisi OpenCode'un eklenti güncelleme kurallarını iz
 
 Tüm ortam paketleri yalnızca hizalanmış Core sürümüne bağımlıdır; hiçbir zaman başka bir ortam paketine bağımlı değildir.
 
+## İstem Önbelleği Uyumluluğu
+
+Önbellekleme, ortamın AI katmanı ve model rotası tarafından sağlanır; OmAgents yalnızca kendi tur başına içeriğinin konumunu denetler. Bu tablo bu yerleşimi kaydeder, ölçülmüş tasarrufu değil.
+
+| Ortam | Token önbelleği optimizasyonu | Tur başına OmAgents içeriği | Yerleşim |
+| :--- | :--- | :--- | :--- |
+| **OpenCode** | ✅ | Job Board metin part'ı | Son user mesajının başı; önceki geçmiş bayt düzeyinde aynı kalır |
+| **DSH** | ✅ | runtime-context anlık görüntüsü (sabit not + Board) | Kendi son user mesajı; yalnızca içerik değiştiğinde işlenir |
+| **Pi** | ✅ | Job Board notu | Son user turu içinde veya bir tool sonucundan sonra eklenir |
+| **Codex** | — | Yok | Kurulum sırasında üretilen statik skills ve MCP yapılandırması |
+
+✅, OmAgents'in tur başına içeriğinin önbelleğe alınmış geçmiş önekini geçersiz kılmadığını gösterir; önbellek isabet oranı, token veya maliyet tasarrufu garantisi değildir.
+
 ## İsteğe Bağlı Yükleme
 
 OmAgents büyük katalogları kalıcı istemde tutmaz. Her zaman yalnızca kompakt yönlendirme sözleşmesi ve güncel Job Board durumu bulunur.
