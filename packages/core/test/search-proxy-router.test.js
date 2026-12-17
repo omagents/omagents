@@ -348,6 +348,33 @@ test("the router advertises only the bounded generic search and fetch schemas", 
   assert.equal(fetch.inputSchema.properties.maxCharacters.minimum, 1)
 })
 
+test("a malformed non-text result falls back instead of returning success", async (t) => {
+  const { router, exa, keenable } = await setup(t, {
+    exa: {
+      callTool: () => ({
+        content: [{ type: "image", mimeType: "image/png" }],
+      }),
+    },
+  })
+
+  const result = await router.callTool("search", { query: "malformed block" })
+
+  assert.equal(result.isError, undefined)
+  assert.deepEqual(result.content, [
+    {
+      type: "text",
+      text: "Provider: keenable\nFallback: exa failed (protocol)\n\n",
+    },
+    { type: "text", text: "Keenable backend content" },
+  ])
+  assert.deepEqual(result._meta.omagents, {
+    provider: "keenable",
+    fallback: { from: "exa", code: "protocol" },
+  })
+  assert.equal(toolCalls(exa).length, 1)
+  assert.equal(toolCalls(keenable).length, 1)
+})
+
 test("Exa success preserves backend content and adds direct-provider metadata", async (t) => {
   const backendResult = {
     content: [

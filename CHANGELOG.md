@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Diagnosed non-durable fallback:** OpenCode store-initialization failure retains an explicitly diagnosed in-memory best-effort path rather than claiming durability. File-backed flush failure retains records and diagnostics while preventing new presentation or acknowledgement; `parallel_status` remains the authoritative complete read of retained records.
 
+- **Search Proxy non-text content validation:** the local Proxy now validates MCP `text`, `image`, `audio`, `resource_link`, and embedded `resource` block shapes on both the remote-client and router boundaries. Malformed blocks and unknown types become fallback-eligible `protocol` failures instead of being returned as success, while valid non-text content is preserved unchanged.
+
 ## [0.19.0] - 2026-12-15
 
 ### Added

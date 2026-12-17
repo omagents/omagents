@@ -6,7 +6,7 @@ import {
   validateSearchInput,
 } from "./backends.mjs"
 import { ProxyFailure, classifyFailure, classifyToolResult, redactText } from "./errors.mjs"
-import { RemoteMcpClient } from "./remote-client.mjs"
+import { hasValidContentBlocks, RemoteMcpClient } from "./remote-client.mjs"
 
 export const DEFAULT_ATTEMPT_TIMEOUT_MS = 30_000
 
@@ -118,7 +118,7 @@ function validateBackendResult(result, provider, sensitiveValues) {
     result === null ||
     typeof result !== "object" ||
     Array.isArray(result) ||
-    !Array.isArray(result.content) ||
+    !hasValidContentBlocks(result.content) ||
     (result.isError !== undefined && typeof result.isError !== "boolean") ||
     (result._meta !== undefined && !isObject(result._meta)) ||
     (result.structuredContent !== undefined && !isObject(result.structuredContent))

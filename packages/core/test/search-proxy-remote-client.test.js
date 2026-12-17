@@ -405,6 +405,54 @@ test("an invalid tools/call success envelope is a protocol failure", async (t) =
   await assertProtocol(client.callTool({ name: "search", arguments: { query: "invalid" } }))
 })
 
+const VALID_CONTENT_BLOCKS = [
+  { type: "text", text: "plain text" },
+  { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+  { type: "audio", data: "aGVsbG8=", mimeType: "audio/wav" },
+  { type: "resource_link", name: "result", uri: "file:///result" },
+  { type: "resource", resource: { uri: "file:///text", text: "embedded text" } },
+  {
+    type: "resource",
+    resource: { uri: "file:///blob", blob: "aGVsbG8=", mimeType: "application/octet-stream" },
+  },
+]
+
+for (const [index, block] of VALID_CONTENT_BLOCKS.entries()) {
+  test(`valid content block ${index} (${block.type}) passes through unchanged`, async (t) => {
+    const result = { content: [block] }
+    const { client } = await setup(t, { callTool: () => result })
+    assert.deepEqual(
+      await client.callTool({ name: "search", arguments: { query: "valid" } }),
+      result
+    )
+  })
+}
+
+const INVALID_CONTENT_BLOCKS = [
+  ["unknown type", { type: "video", data: "aGVsbG8=" }],
+  ["image without data", { type: "image", mimeType: "image/png" }],
+  ["image without mimeType", { type: "image", data: "aGVsbG8=" }],
+  ["audio without data", { type: "audio", mimeType: "audio/wav" }],
+  ["audio without mimeType", { type: "audio", data: "aGVsbG8=" }],
+  ["resource without resource", { type: "resource" }],
+  ["resource without uri", { type: "resource", resource: { text: "missing uri" } }],
+  ["resource without text or blob", { type: "resource", resource: { uri: "file:///empty" } }],
+  [
+    "resource with both text and blob",
+    { type: "resource", resource: { uri: "file:///both", text: "x", blob: "eA==" } },
+  ],
+  ["resource_link without name", { type: "resource_link", uri: "file:///result" }],
+  ["resource_link without uri", { type: "resource_link", name: "result" }],
+  ["non-object block", "not a content block"],
+]
+
+for (const [name, block] of INVALID_CONTENT_BLOCKS) {
+  test(`a malformed content block (${name}) is a protocol failure`, async (t) => {
+    const { client } = await setup(t, { callTool: () => ({ content: [block] }) })
+    await assertProtocol(client.callTool({ name: "search", arguments: { query: "invalid" } }))
+  })
+}
+
 test("aborting a tool call cancels its incremental SSE response body", async (t) => {
   const callStarted = deferred()
   const responseClosed = deferred()

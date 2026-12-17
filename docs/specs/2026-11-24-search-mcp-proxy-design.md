@@ -402,9 +402,9 @@ The complete tracked-plus-untracked scoped diff received an author self-review a
 | 7. Deep Research children receive correct generic Proxy instructions on all hosts                 | Satisfied | Actual structured/pre-research dispatch tests, all-host rendering tests, and native DSH activation-prompt checks cover `auto` plus explicit-provider regressions.                                                                                                    |
 | 8. Documentation and verification reflect the default and guarantee boundary                      | Satisfied | Four synchronized README languages, five affected AGENTS guides, unreleased CHANGELOG wording, documentation assertions, and the complete deterministic gates above.                                                                                                 |
 
-### Deferred Minor
+### Resolved Minor — 2026-12-17
 
-`remote-client.mjs` validates the tool-result envelope and text blocks, but non-text content blocks are checked only for a non-empty `type`; type-specific required fields are not validated. A malformed non-text provider result could therefore pass through as success instead of becoming a fallback-eligible protocol failure. The verified text response path is unaffected, and no credential or security impact was identified. This remains an explicitly deferred protocol-hardening Minor, not a silently closed finding.
+`remote-client.mjs` previously validated only the tool-result envelope and text blocks, so a non-text content block with a non-empty `type` but missing type-specific fields could pass through as success. The shared `hasValidContentBlocks()` validator now enforces the MCP shapes for `text`, `image`, `audio`, `resource_link`, and `resource` (including exactly one of `resource.text` or `resource.blob`), and both `RemoteMcpClient.callTool()` and the router's backend-result validation use it. Malformed known blocks and unknown types become fallback-eligible `protocol` failures; valid image, audio, resource-link, and embedded-resource blocks remain unchanged. Remote-client and router regressions cover every valid shape, malformed variants, and an Exa malformed-block fallback to Keenable.
 
 ## Final Fix Verification — 2026-11-24
 
@@ -421,4 +421,4 @@ The original implementation evidence above remains the historical pre-review rec
 
 ### Final AC4 Status
 
-**Satisfied.** Optional-credential and keyless behavior remains intact, the new HTTP-200 JSON-RPC cases prove bounded provider/category summaries without raw response or cause leakage, packed/browser gates remain green, and the separate anonymous live Exa and Keenable checks both passed. The deferred non-text content behavior is unchanged and remains non-blocking.
+**Satisfied.** Optional-credential and keyless behavior remains intact, the new HTTP-200 JSON-RPC cases prove bounded provider/category summaries without raw response or cause leakage, packed/browser gates remain green, and the separate anonymous live Exa and Keenable checks both passed. The formerly deferred non-text content behavior is now validated on both the transport and router boundaries; see the resolved Minor above.

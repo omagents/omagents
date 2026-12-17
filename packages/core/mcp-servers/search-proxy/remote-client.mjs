@@ -7,6 +7,53 @@ function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
+function isOptionalString(value) {
+  return value === undefined || typeof value === "string"
+}
+
+function isOptionalFiniteNumber(value) {
+  return value === undefined || (typeof value === "number" && Number.isFinite(value))
+}
+
+function isValidEmbeddedResourceBlock(block) {
+  if (!isObject(block.resource)) return false
+  const resource = block.resource
+  if (typeof resource.uri !== "string") return false
+  if (!isOptionalString(resource.mimeType)) return false
+  const hasText = typeof resource.text === "string"
+  const hasBlob = typeof resource.blob === "string"
+  return hasText !== hasBlob
+}
+
+function isValidContentBlock(block) {
+  if (!isObject(block) || typeof block.type !== "string") return false
+  switch (block.type) {
+    case "text":
+      return typeof block.text === "string"
+    case "image":
+    case "audio":
+      return typeof block.data === "string" && typeof block.mimeType === "string"
+    case "resource_link":
+      return (
+        typeof block.name === "string" &&
+        typeof block.uri === "string" &&
+        isOptionalString(block.title) &&
+        isOptionalString(block.description) &&
+        isOptionalString(block.mimeType) &&
+        isOptionalFiniteNumber(block.size)
+      )
+    case "resource":
+      return isValidEmbeddedResourceBlock(block)
+    default:
+      return false
+  }
+}
+
+/** Validate the MCP content-block types this Proxy can preserve without lossy rewriting. */
+export function hasValidContentBlocks(content) {
+  return Array.isArray(content) && content.every(isValidContentBlock)
+}
+
 function abortReason(signal) {
   return signal?.reason ?? new DOMException("The operation was aborted", "AbortError")
 }
@@ -415,20 +462,10 @@ export class RemoteMcpClient {
   validateToolResult(result) {
     if (
       !isObject(result) ||
-      !Array.isArray(result.content) ||
+      !hasValidContentBlocks(result.content) ||
       (result.isError !== undefined && typeof result.isError !== "boolean")
     ) {
       throw this.protocolFailure()
-    }
-    for (const item of result.content) {
-      if (
-        !isObject(item) ||
-        typeof item.type !== "string" ||
-        !item.type ||
-        (item.type === "text" && typeof item.text !== "string")
-      ) {
-        throw this.protocolFailure()
-      }
     }
     return result
   }
