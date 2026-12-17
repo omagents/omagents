@@ -6,12 +6,25 @@ import { test } from "node:test"
 
 import * as core from "@omagents/core"
 
-import { materializePiSkills, piSkillDirectory } from "../src/skills.js"
+import { discoverPiSkillNames, materializePiSkills, piSkillDirectory } from "../src/skills.js"
 
 function makeConfigDir(t) {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-skills-"))
   t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
   return configDir
+}
+
+function writeSkill(skillsRoot, directoryName, { name = directoryName, description } = {}) {
+  const directory = path.join(skillsRoot, directoryName)
+  fs.mkdirSync(directory, { recursive: true })
+  const frontmatter = [`name: ${name}`]
+  if (description !== null) frontmatter.push(`description: ${description ?? "Use when testing."}`)
+  fs.writeFileSync(
+    path.join(directory, "SKILL.md"),
+    `---\n${frontmatter.join("\n")}\n---\n\n# ${name}\n`,
+    { mode: 0o600 }
+  )
+  return directory
 }
 
 test("materializes all 34 rendered Pi skills into a versioned cache", (t) => {
@@ -112,4 +125,76 @@ test("materialized files are owner-only on POSIX", (t) => {
   const result = materializePiSkills({ configDir, core, version: "9.9.9" })
   const mode = fs.statSync(path.join(result.skillPaths[0], "brainstorming", "SKILL.md")).mode
   assert.equal(mode & 0o777, 0o600)
+})
+
+test("discovers user and trusted-project skills that outrank the materialized catalog", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-discover-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const home = path.join(root, "home")
+  const configDir = path.join(root, "agent")
+  const repo = path.join(root, "repo")
+  const project = path.join(repo, "app")
+  fs.mkdirSync(project, { recursive: true })
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true })
+
+  writeSkill(path.join(configDir, "skills"), "agent-local")
+  writeSkill(path.join(home, ".agents", "skills"), "officecli")
+  writeSkill(path.join(home, ".agents", "skills"), "renamed-dir", { name: "custom-name" })
+  writeSkill(path.join(project, ".pi", "skills"), "project-pi")
+  writeSkill(path.join(project, ".agents", "skills"), "project-agents")
+  writeSkill(path.join(repo, ".agents", "skills"), "repo-agents")
+  writeSkill(path.join(root, ".agents", "skills"), "outside-repo")
+  writeSkill(path.join(project, ".pi", "skills"), "no-description", { description: null })
+
+  const untrusted = discoverPiSkillNames({
+    configDir,
+    home,
+    cwd: project,
+    isProjectTrusted: false,
+  })
+  assert.deepEqual(
+    [...untrusted].sort(),
+    ["agent-local", "custom-name", "officecli"],
+    "untrusted discovery keeps only user-level skills"
+  )
+
+  const trusted = discoverPiSkillNames({
+    configDir,
+    home,
+    cwd: project,
+    isProjectTrusted: true,
+  })
+  assert.deepEqual(
+    [...trusted].sort(),
+    ["agent-local", "custom-name", "officecli", "project-agents", "project-pi", "repo-agents"],
+    "trusted discovery stops at the repository root and ignores skills without descriptions"
+  )
+})
+
+test("skips overridden skills, removes stale copies, and restores them when no longer overridden", (t) => {
+  const configDir = makeConfigDir(t)
+  const version = "9.9.9"
+  const first = materializePiSkills({ configDir, core, version })
+  assert.equal(first.skipped.length, 0)
+  assert.equal(fs.existsSync(path.join(first.skillPaths[0], "officecli", "SKILL.md")), true)
+
+  const second = materializePiSkills({
+    configDir,
+    core,
+    version,
+    reservedNames: new Set(["officecli"]),
+  })
+  assert.deepEqual(second.skipped, ["officecli"])
+  assert.equal(second.written.includes("officecli"), false)
+  assert.equal(fs.existsSync(path.join(second.skillPaths[0], "officecli")), false)
+  assert.equal(fs.existsSync(path.join(second.skillPaths[0], "brainstorming", "SKILL.md")), true)
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(second.skillPaths[0], ".manifest.json"), "utf8")
+  )
+  assert.equal(manifest.skills.officecli, undefined)
+
+  const third = materializePiSkills({ configDir, core, version })
+  assert.equal(third.skipped.length, 0)
+  assert.ok(third.written.includes("officecli"))
+  assert.equal(fs.existsSync(path.join(third.skillPaths[0], "officecli", "SKILL.md")), true)
 })

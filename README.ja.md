@@ -103,7 +103,7 @@ OmAgentsのOpenCodeプラグインはOpenCodeのプラグイン更新ルール�
 
 OmAgentsは大規模なカタログを常駐プロンプトに含めません。常に存在するのはコンパクトなルーティング契約と現在のJob Board状態だけです。
 
-- **Skills：**すべてのホストが同じ34個のskillsを受け取ります。DSHはネイティブskill providerを、Piは`resources_discover`を通じてネイティブの遅延カタログを登録します。どちらもまず各skillの名前、説明、絶対パスを提示し、モデルが選択したときだけレンダリング済みの`SKILL.md`本文を読み込みます。`using-superpowers`のワークフロー全体は常駐しません。
+- **Skills：**すべてのホストが同じ34個のskillsを受け取ります。DSHはネイティブskill providerを、Piは`resources_discover`を通じてネイティブの遅延カタログを登録します。どちらもまず各skillの名前、説明、絶対パスを提示し、モデルが選択したときだけレンダリング済みの`SKILL.md`本文を読み込みます。`using-superpowers`のワークフロー全体は常駐しません。優先度の高いユーザーレベルのskillディレクトリ、または信頼済みプロジェクトのプロジェクトレベルディレクトリが同名のskillを既に提供している場合、PiはOmAgentsのコピーをmaterializeせず、そのskillを衝突警告なしで保持します。
 - **MCPツール：**組み込みserverは各ホストのネイティブMCPサポートを通じて登録されます。DSHは大規模なカタログ（`agentmemory`、`github`）を`on-demand`として扱うため、`mcp__<server>__load_tools`が呼ばれるまでそのschemaはどのagentのツールリストにも含まれません。小規模でresearchに重要なserverはeagerのままです。Piは同じカタログを`mcp__<server>__<tool>`として公開し、server単位の`exposure`（大規模な2つのカタログは`deferred`、それ以外は`direct`）を宣言します。
 - **Python：**永続baseは起動時ではなく初回利用時にprovisionされ、自動で入るのは`jinja2`だけです。DSHはskill本文がbase interpreterを参照するまでprovisionを遅延し、Piは最初のsessionでブロックせずに開始します。project overlayはprojectが必要としたときだけ作成されます。
 - **ルーティング契約：**providerリクエストごとにコンパクトなSuperpowersとOmAgentsの契約を注入します。完全なskill本文を埋め込まずに、モデルを適切なツールとskillへ導きます。別のSuperpowers PiまたはDSHのbootstrapマーカーが既にある場合、OmAgentsは自身のコピーをスキップします。

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Pi skill collisions with user and project skills:** `resources_discover` now scans Pi's higher-priority skill locations — `<agent-dir>/skills`, `~/.agents/skills`, and in a trusted project `.pi/skills` plus every `.agents/skills` up to the repository root — and skips materializing same-named OmAgents skills while removing stale cached copies. Pi keeps the higher-priority skill without a `[Skill warnings]` collision, and removing the override restores the OmAgents copy on the next session. Skills Pi itself would reject never reserve a name, and custom `settings.skills` paths remain Pi's own precedence domain.
+
 ## [0.21.0] - 2026-12-17
 
 ### Added

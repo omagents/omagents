@@ -103,7 +103,7 @@ OmAgents의 OpenCode 플러그인은 OpenCode의 플러그인 업데이트 규�
 
 OmAgents는 대규모 카탈로그를 상주 프롬프트에 포함하지 않습니다. 항상 존재하는 것은 간결한 라우팅 계약과 현재 Job Board 상태뿐입니다.
 
-- **Skills:** 모든 호스트가 동일한 34개 skills를 받습니다. DSH는 네이티브 skill provider를, Pi는 `resources_discover`를 통해 네이티브 지연 카탈로그를 등록합니다. 둘 다 먼저 각 skill의 이름, 설명, 절대 경로를 제공하고 모델이 선택할 때만 렌더링된 `SKILL.md` 본문을 로드합니다. 전체 `using-superpowers` 워크플로는 상주하지 않습니다.
+- **Skills:** 모든 호스트가 동일한 34개 skills를 받습니다. DSH는 네이티브 skill provider를, Pi는 `resources_discover`를 통해 네이티브 지연 카탈로그를 등록합니다. 둘 다 먼저 각 skill의 이름, 설명, 절대 경로를 제공하고 모델이 선택할 때만 렌더링된 `SKILL.md` 본문을 로드합니다. 전체 `using-superpowers` 워크플로는 상주하지 않습니다. 우선순위가 더 높은 사용자 수준 skill 디렉터리 또는 신뢰된 프로젝트의 프로젝트 수준 디렉터리에 같은 이름의 skill이 이미 있으면 Pi는 OmAgents 사본을 materialize하지 않으므로, 해당 skill을 충돌 경고 없이 유지합니다.
 - **MCP 도구:** 내장 server는 각 호스트의 네이티브 MCP 지원을 통해 등록됩니다. DSH는 대규모 카탈로그(`agentmemory`, `github`)를 `on-demand`로 표시하므로 `mcp__<server>__load_tools`가 호출되기 전까지 해당 schema는 어떤 agent의 도구 목록에도 포함되지 않습니다. 작고 연구에 중요한 server는 eager로 유지됩니다. Pi는 동일한 카탈로그를 `mcp__<server>__<tool>`로 노출하고 server 수준 `exposure`(두 대형 카탈로그는 `deferred`, 나머지는 `direct`)를 선언합니다.
 - **Python:** 영구 base는 시작 시가 아니라 최초 사용 시 프로비저닝되며 자동으로 설치되는 것은 `jinja2`뿐입니다. DSH는 skill 본문이 base 인터프리터를 참조할 때까지 프로비저닝을 지연하고, Pi는 첫 세션에서 차단하지 않고 시작합니다. 프로젝트 overlay는 프로젝트가 요청할 때만 생성됩니다.
 - **라우팅 계약:** 각 provider 요청마다 간결한 Superpowers 및 OmAgents 계약이 주입됩니다. 전체 skill 본문을 포함하지 않고 모델을 올바른 도구와 skill로 안내합니다. 다른 Superpowers Pi 또는 DSH bootstrap 마커가 이미 있으면 OmAgents는 자체 사본을 건너뜁니다.

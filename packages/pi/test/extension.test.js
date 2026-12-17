@@ -413,3 +413,58 @@ test("Core stays the only rendering source; the extension imports no Pi packages
   assert.match(source, /from "@omagents\/core"/)
   assert.ok(core.listSkillDefinitions({ host: "pi" }).length >= 34)
 })
+
+test("resources_discover skips a skill already provided by a user-level Pi skill", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-home-"))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const skillDir = path.join(home, ".agents", "skills", "officecli")
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(
+    path.join(skillDir, "SKILL.md"),
+    "---\nname: officecli\ndescription: Official officecli skill.\n---\n"
+  )
+
+  const { pi } = setupExtension(t, { home })
+  const ctx = makeCtx("s1", {
+    cwd: path.join(home, "project"),
+    isProjectTrusted: () => false,
+  })
+  const discovered = await pi.handlers.get("resources_discover")(
+    { cwd: ctx.cwd, reason: "startup" },
+    ctx
+  )
+
+  assert.equal(fs.existsSync(path.join(discovered.skillPaths[0], "officecli")), false)
+  assert.equal(
+    fs.existsSync(path.join(discovered.skillPaths[0], "brainstorming", "SKILL.md")),
+    true
+  )
+})
+
+test("resources_discover respects project skills only in a trusted project", async (t) => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-"))
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(project, ".git"), { recursive: true })
+  const skillDir = path.join(project, ".pi", "skills", "doctor")
+  fs.mkdirSync(skillDir, { recursive: true })
+  fs.writeFileSync(
+    path.join(skillDir, "SKILL.md"),
+    "---\nname: doctor\ndescription: Project doctor skill.\n---\n"
+  )
+
+  const { pi } = setupExtension(t)
+  const untrustedCtx = makeCtx("s1", { cwd: project, isProjectTrusted: () => false })
+  const untrusted = await pi.handlers.get("resources_discover")(
+    { cwd: project, reason: "startup" },
+    untrustedCtx
+  )
+  assert.equal(fs.existsSync(path.join(untrusted.skillPaths[0], "doctor", "SKILL.md")), true)
+
+  const trustedCtx = makeCtx("s2", { cwd: project, isProjectTrusted: () => true })
+  const trusted = await pi.handlers.get("resources_discover")(
+    { cwd: project, reason: "startup" },
+    trustedCtx
+  )
+  assert.equal(fs.existsSync(path.join(trusted.skillPaths[0], "doctor")), false)
+  assert.equal(fs.existsSync(path.join(trusted.skillPaths[0], "brainstorming", "SKILL.md")), true)
+})

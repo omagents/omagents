@@ -5,7 +5,7 @@ import { injectContract, insertNote } from "./contract.js"
 import { registerPiMcp } from "./mcp.js"
 import { createChildRunner } from "./runner.js"
 import { injectPath, piConfigDir, provisionBasePython } from "./runtime.js"
-import { materializePiSkills } from "./skills.js"
+import { discoverPiSkillNames, materializePiSkills } from "./skills.js"
 import { registerPiTools } from "./tools.js"
 
 /**
@@ -82,11 +82,25 @@ export default function omagentsPiExtension(pi, options = {}) {
     console.error(`[omagents] MCP registration failed: ${error.message}`)
   }
 
-  pi.on("resources_discover", async () => {
+  pi.on("resources_discover", async (event, ctx) => {
+    const cwd = event?.cwd ?? ctx?.cwd ?? process.cwd()
+    let isProjectTrusted = false
+    try {
+      isProjectTrusted = Boolean(ctx?.isProjectTrusted?.())
+    } catch {
+      isProjectTrusted = false
+    }
+    const reservedNames = discoverPiSkillNames({
+      configDir,
+      home: options.home,
+      cwd,
+      isProjectTrusted,
+    })
     const { skillPaths, failures } = materializePiSkills({
       configDir,
       core: coreModule,
       version: options.version,
+      reservedNames,
     })
     for (const failure of failures) {
       console.error(`[omagents] Pi skill ${failure.id} is unavailable:`, failure.error.message)

@@ -1,7 +1,10 @@
 import crypto from "node:crypto"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { createRequire } from "node:module"
+
+import { parseSkillFrontmatter } from "@omagents/core"
 
 const require = createRequire(import.meta.url)
 
@@ -9,6 +12,106 @@ const MANIFEST_NAME = ".manifest.json"
 
 export function piSkillDirectory(configDir, version) {
   return path.join(configDir, "omagents", "skills", version)
+}
+
+function readDeclaredSkillName(file) {
+  try {
+    const { frontmatter } = parseSkillFrontmatter(fs.readFileSync(file, "utf8"))
+    const name = typeof frontmatter.name === "string" ? frontmatter.name.trim() : ""
+    const description =
+      typeof frontmatter.description === "string" ? frontmatter.description.trim() : ""
+    if (!name || !description) return null
+    if (name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) return null
+    if (description.length > 1024) return null
+    return name
+  } catch {
+    return null
+  }
+}
+
+function collectSkillNamesFromRoot(root, names, visited) {
+  try {
+    if (!fs.statSync(root).isDirectory()) return
+  } catch {
+    return
+  }
+
+  const stack = [{ directory: root, topLevel: true }]
+  while (stack.length > 0) {
+    const { directory, topLevel } = stack.pop()
+    let real
+    try {
+      real = fs.realpathSync(directory)
+    } catch {
+      continue
+    }
+    if (visited.has(real)) continue
+    visited.add(real)
+
+    let entries
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true })
+    } catch {
+      continue
+    }
+
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue
+      const fullPath = path.join(directory, entry.name)
+      let stats
+      try {
+        stats = fs.statSync(fullPath)
+      } catch {
+        continue
+      }
+      if (stats.isDirectory()) {
+        stack.push({ directory: fullPath, topLevel: false })
+        continue
+      }
+      if (!stats.isFile()) continue
+      const isSkillFile = entry.name === "SKILL.md" || (topLevel && entry.name.endsWith(".md"))
+      if (!isSkillFile) continue
+      const name = readDeclaredSkillName(fullPath)
+      if (name) names.add(name)
+    }
+  }
+}
+
+function projectSkillRoots(cwd) {
+  const roots = [path.join(cwd, ".pi", "skills")]
+  let current = path.resolve(cwd)
+  while (true) {
+    roots.push(path.join(current, ".agents", "skills"))
+    if (fs.existsSync(path.join(current, ".git"))) break
+    const parent = path.dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return roots
+}
+
+/**
+ * Names Pi discovers ahead of extension-provided skills: user-level agent
+ * directories, and project directories only when the project is trusted.
+ * A same-named OmAgents skill would be skipped by Pi with a collision warning,
+ * so it is not materialized at all. Skills Pi itself would reject (no valid
+ * name or description) do not reserve a name.
+ */
+export function discoverPiSkillNames({
+  configDir,
+  home = os.homedir(),
+  cwd = process.cwd(),
+  isProjectTrusted = false,
+} = {}) {
+  const roots = []
+  if (configDir) roots.push(path.join(configDir, "skills"))
+  if (home) roots.push(path.join(home, ".agents", "skills"))
+  if (isProjectTrusted && cwd) roots.push(...projectSkillRoots(cwd))
+
+  const names = new Set()
+  const visited = new Set()
+  for (const root of roots) collectSkillNamesFromRoot(root, names, visited)
+  return names
 }
 
 function resolveCoreVersion(core) {
@@ -67,11 +170,14 @@ function removeDirectory(directory) {
  * Pi already advertises skills lazily; this never injects skill bodies into the
  * provider request. The directory is derived state: deleting it only forces a
  * rebuild on the next session. One failing skill never removes the others.
+ * Names in `reservedNames` are already provided by a higher-priority Pi skill
+ * location, so they are skipped and any stale cached copy is removed.
  */
 export function materializePiSkills({
   configDir,
   core,
   version = resolveCoreVersion(core),
+  reservedNames = [],
   onError,
 } = {}) {
   if (!configDir) throw new TypeError("materializePiSkills requires configDir")
@@ -79,16 +185,23 @@ export function materializePiSkills({
     throw new TypeError("materializePiSkills requires listSkillDefinitions and renderSkillForHost")
   }
 
+  const reserved = reservedNames instanceof Set ? reservedNames : new Set(reservedNames ?? [])
   const directory = piSkillDirectory(configDir, version)
   fs.mkdirSync(directory, { recursive: true })
 
   const definitions = core.listSkillDefinitions({ host: "pi" })
   const previous = readManifest(directory)
   const written = []
+  const skipped = []
   const failures = []
   const skills = {}
 
   for (const definition of definitions) {
+    if (reserved.has(definition.id) || (definition.name && reserved.has(definition.name))) {
+      removeDirectory(path.join(directory, definition.id))
+      skipped.push(definition.id)
+      continue
+    }
     try {
       const rendered = core.renderSkillForHost(definition, "pi")
       const digest = hashContent(rendered.content)
@@ -113,5 +226,5 @@ export function materializePiSkills({
     { encoding: "utf8", mode: 0o600 }
   )
 
-  return { skillPaths: [directory], written, failures }
+  return { skillPaths: [directory], written, skipped, failures }
 }

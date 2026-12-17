@@ -19,7 +19,11 @@ Only `--help` and `--version` are accepted. There is no positional host argument
 
 - **Skills:** 19 OmAgents and 15 pinned Superpowers skills through Pi's native lazy
   catalog. Pi advertises `name`, `description`, and path first; the rendered
-  `SKILL.md` loads on demand.
+  `SKILL.md` loads on demand. If a user-level skill directory (`<agent-dir>/skills`,
+  `~/.agents/skills`) or, in a trusted project, a project directory (`.pi/skills`,
+  `.agents/skills` up to the repository root) already provides a skill with the same
+  name, OmAgents omits its copy instead of triggering Pi's collision warning. Removing
+  the override restores the OmAgents copy on the next session.
 - **MCP servers:** the shared catalog through `pi.registerMcpServer()`: the local
   Search Proxy in `auto`, or direct Exa, Keenable, or You.com; Context7, codegraph,
   agentmemory, GitHub (or grep.app fallback). OmAgents declares server-level

@@ -23,6 +23,11 @@ and `packages/core/AGENTS.md` first.
 - `resources_discover` materializes every rendered skill under
   `<config-dir>/omagents/skills/<core-version>/` and returns absolute `skillPaths`.
   The cache is derived state: safe to delete, rebuilt on demand, never committed.
+  `discoverPiSkillNames()` scans higher-priority Pi skill locations (`<config-dir>/skills`,
+  `~/.agents/skills`, and in a trusted project `.pi/skills` plus `.agents/skills` through
+  the repository root); same-named OmAgents skills are not materialized and stale copies
+  are removed, so Pi keeps the higher-priority skill without a collision warning. Skills
+  Pi would reject never reserve a name; custom `settings.skills` paths stay Pi's domain.
 - `pi.registerMcpServer(name, config)` registers Core's catalog. A `mcp.json` entry with
   the same name keeps precedence. Large catalogs (`agentmemory`, `github`) are
   `deferred`; research-critical servers are `direct`, so a cold `npx` cache is paid

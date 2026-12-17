@@ -33,6 +33,7 @@ export { resolveMcpServers } from "./mcp/resolve-servers.js"
 export { getCorePaths } from "./paths.js"
 export { listSkillDefinitions } from "./skills/catalog.js"
 export {
+  parseSkillFrontmatter,
   renderSkillForHost,
   SKILL_HOSTS,
   SUPERPOWERS_DOCS_PATH_PREFERENCE,

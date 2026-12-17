@@ -103,7 +103,7 @@ OmAgents 的 OpenCode 插件遵循 OpenCode 的插件更新规则。
 
 OmAgents 不会把庞大的目录常驻在提示词中。只有紧凑的路由契约和当前 Job Board 状态始终存在。
 
-- **Skills：**所有宿主都获得相同的 34 个 skills。DSH 注册原生 skill provider，Pi 通过 `resources_discover` 注册原生惰性目录；两者都先提供每个 skill 的名称、描述和绝对路径，仅在模型选择时才加载渲染后的 `SKILL.md` 正文。完整的 `using-superpowers` 工作流从不常驻。
+- **Skills：**所有宿主都获得相同的 34 个 skills。DSH 注册原生 skill provider，Pi 通过 `resources_discover` 注册原生惰性目录；两者都先提供每个 skill 的名称、描述和绝对路径，仅在模型选择时才加载渲染后的 `SKILL.md` 正文。完整的 `using-superpowers` 工作流从不常驻。如果更高优先级的用户级技能目录已经提供同名 skill，或受信任项目中的项目级目录提供了同名 skill，Pi 就不再物化 OmAgents 的副本，因此 Pi 会保留该 skill 且不会输出冲突警告。
 - **MCP 工具：**内置 server 通过各宿主原生 MCP 支持注册。DSH 将大型目录（`agentmemory`、`github`）标记为 `on-demand`，在调用 `mcp__<server>__load_tools` 之前，其 schema 不会出现在任何 agent 的工具列表中；小型且研究关键的 server 保持 eager。Pi 以 `mcp__<server>__<tool>` 暴露同一目录，并声明 server 级 `exposure`（两个大型目录为 `deferred`，其余为 `direct`）。
 - **Python：**持久 base 在首次使用时配置，而不是在启动时；只有 `jinja2` 是自动安装的。DSH 会延迟到某个 skill 正文引用 base 解释器时才配置；Pi 在首次会话时启动且不阻塞。项目 overlay 仅在项目需要时创建。
 - **路由契约：**每次 provider 请求都会注入一份紧凑的 Superpowers 与 OmAgents 契约。它把模型路由到正确的工具和 skill，而不嵌入完整 skill 正文；如果已经存在另一个 Superpowers Pi 或 DSH bootstrap 标记，OmAgents 会跳过自己的副本。
