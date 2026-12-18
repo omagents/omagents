@@ -1,112 +1,103 @@
 ---
 name: playwright-web-scraping
-description: >
-  Use Playwright (Python) for all web scraping and page-fetching tasks instead of curl, wget, or requests.
-  Trigger this skill whenever the task involves: fetching a web page's content, scraping data from a URL,
-  reading a website's text, extracting information from HTML, or any task where a web page needs to be loaded
-  and parsed. Playwright handles JavaScript-rendered pages, cookies, redirects, and anti-bot measures far
-  better than curl. Do NOT use curl for fetching web page content — reserve curl exclusively for testing
-  HTTP APIs (REST/GraphQL endpoints, checking status codes, headers, JSON responses).
+description: "Use when web content requires a real browser for JavaScript rendering, navigation, form interaction, cookies, or screenshots; use native host web tools for static pages."
 ---
 
-# Playwright Web Scraping
+# Playwright for Browser-Required Web Tasks
 
-## When to Use
+Use Playwright only when the task needs browser behavior: JavaScript-rendered content, clicking/filling forms, stateful navigation, browser cookies, or screenshots. For static pages and ordinary URL extraction, use the host's native web/search tools instead. Test HTTP APIs with an HTTP client rather than a browser.
 
-- Fetching or scraping content from any web URL
-- Reading article text, product info, search results, or any page data
-- Extracting structured data from HTML pages
-- Pages that require JavaScript rendering
+Respect site authorization and access controls. Do not use Playwright to bypass CAPTCHAs, anti-bot controls, rate limits, authentication, or paywalls; this skill provides no evasion capability.
 
-## When NOT to Use
+## Bundled browser fetcher
 
-- Testing REST/GraphQL APIs (use `curl` directly)
-- Checking HTTP status codes or response headers of API endpoints (use `curl`)
-- Downloading binary files (use `wget` or `curl -O`)
-
-## Quick Start
-
-Run the bundled script to fetch page content as clean text:
+The helper uses Playwright's default browser identity, waits for document/selector conditions rather than sleeping, preserves navigation and extraction errors, and closes Chromium on every exit. It supports complete file output and bounded stdout.
 
 ```bash
-python scripts/fetch_page.py <URL>
+<python> <skill-dir>/scripts/fetch_page.py <URL>
+<python> <skill-dir>/scripts/fetch_page.py <URL> --format html --output artifacts/page.html
+<python> <skill-dir>/scripts/fetch_page.py <URL> --wait-for 'css=.content' --selector 'css=main'
+<python> <skill-dir>/scripts/fetch_page.py <URL> --format markdown --output artifacts/page.md
+<python> <skill-dir>/scripts/fetch_page.py <URL> --screenshot artifacts/page.png --output artifacts/page.txt
 ```
 
-Options:
-- `--format text` (default): output clean readable text
-- `--format html`: output raw HTML
-- `--format markdown`: output as Markdown
-- `--wait <seconds>`: extra wait time for dynamic content (default: 3)
-- `--screenshot <path>`: save a screenshot before extracting content
-- `--selector <css>`: extract only content matching the CSS selector
+- `--format text|html|markdown` selects visible text, source HTML, or Markdown. Markdown requires `markdownify`; a missing converter is an error, never a silent text fallback.
+- `--wait-for <selector>` waits for a required condition. `--selector <selector>` waits for and extracts only that element. A missing element produces the original Playwright timeout error.
+- `--timeout <ms>` bounds navigation and selector waits (default: 30,000). There is no fixed-delay `--wait` option and no network-idle retry that hides the first error.
+- Without `--output`, stdout is limited to 20,000 characters by default. Oversized content is rejected with guidance rather than truncated; use `--output` for the complete artifact and read it in bounded chunks. `--max-stdout-chars` can set another explicit nonnegative limit.
 
-## Writing Custom Playwright Code
+Pass selectors as Playwright CSS selectors (for example `main` or `.content`, not `css=main` unless using that explicit engine prefix). Quote URL/selector arguments in the shell.
 
-When the bundled script is insufficient, write inline Python with Playwright:
+## Custom browser code
+
+Write custom code only when the helper cannot express the required interaction. Wait on observable state and keep extraction bounded. Protect both cleanup stages: a browser-close or Playwright-manager shutdown failure must not replace the original navigation/extraction exception. Attempt both cleanups, attach later cleanup failures as notes, and re-raise the first primary exception:
 
 ```python
 import asyncio
 from playwright.async_api import async_playwright
 
 async def scrape(url):
-    async with async_playwright() as p:
+    manager = async_playwright()
+    entered = False
+    browser = None
+    result = None
+    primary = None
+    primary_tb = None
+
+    def cleanup_failed(label, error):
+        nonlocal primary, primary_tb
+        if primary is None:
+            primary, primary_tb = error, error.__traceback__
+        else:
+            primary.add_note(f"{label} also failed: {error}")
+
+    try:
+        p = await manager.__aenter__()
+        entered = True
         browser = await p.chromium.launch(headless=True)
         page = await browser.new_page()
-        await page.goto(url, wait_until="networkidle")
-        # Extract what you need
-        content = await page.content()          # full HTML
-        text = await page.inner_text("body")    # visible text
-        title = await page.title()
-        await browser.close()
-        return {"title": title, "text": text}
+        await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+        await page.wait_for_selector(".content", timeout=30_000)
+        result = {
+            "title": await page.title(),
+            "text": await page.locator(".content").inner_text(),
+        }
+    except BaseException as error:
+        primary, primary_tb = error, error.__traceback__
+    finally:
+        if browser is not None:
+            try:
+                await browser.close()
+            except BaseException as error:
+                cleanup_failed("Chromium cleanup", error)
+        if entered:
+            try:
+                await manager.__aexit__(
+                    type(primary) if primary is not None else None,
+                    primary,
+                    primary_tb,
+                )
+            except BaseException as error:
+                cleanup_failed("Playwright manager cleanup", error)
+
+    if primary is not None:
+        raise primary.with_traceback(primary_tb)
+    return result
 
 result = asyncio.run(scrape("https://example.com"))
 print(result["text"][:2000])
 ```
 
-## Key Patterns
+For scrolling or pagination, wait for the next item, updated selector, or another explicit condition after each action. Do not replace conditions with arbitrary `wait_for_timeout` delays.
 
-### Wait for specific element
-```python
-await page.wait_for_selector("div.content", timeout=15000)
-```
+## Environment
 
-### Handle infinite scroll
-```python
-for _ in range(5):
-    await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-    await page.wait_for_timeout(2000)
-```
-
-### Fill forms and click
-```python
-await page.fill("input[name='q']", "search term")
-await page.click("button[type='submit']")
-await page.wait_for_load_state("networkidle")
-```
-
-### Extract multiple elements
-```python
-items = await page.query_selector_all("div.item")
-for item in items:
-    name = await item.inner_text()
-    print(name)
-```
-
-## Environment Setup
-
-Playwright runs in the omagents Python venv (see agents-python-tools skill for setup and cross-platform paths):
-
-Check the Python package and Chromium separately through the base interpreter:
+Probe and install only the missing pieces through the base CLI (see `agents-python-tools`):
 
 ```bash
-~/.venvs/omagents/bin/python -c "from playwright.async_api import async_playwright" 2>/dev/null && echo "OK" || echo "NEED_INSTALL"
-~/.venvs/omagents/bin/python -c "from pathlib import Path; from playwright.sync_api import sync_playwright; p=sync_playwright().start(); executable=p.chromium.executable_path; p.stop(); print('OK' if Path(executable).exists() else 'NEED_INSTALL')"
+node <omagents-core>/hooks/base-venv.js run -- -c "from playwright.async_api import async_playwright"
+node <omagents-core>/hooks/base-venv.js pip -- install playwright
+node <omagents-core>/hooks/base-venv.js run -- -m playwright install chromium
 ```
 
-Run only the installation step whose check reports `NEED_INSTALL`:
-
-```bash
-~/.venvs/omagents/bin/python -m pip install playwright
-~/.venvs/omagents/bin/python -m playwright install chromium
-```
+Run pip only if the import probe fails, and install Chromium only if the browser executable is absent. For `--format markdown`, separately probe `import markdownify` and run `node <omagents-core>/hooks/base-venv.js pip -- install markdownify` only when needed.

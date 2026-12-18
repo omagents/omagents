@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from validate import _source_reference
+
 
 def load_findings(input_dir: Path) -> list[dict[str, Any]]:
     """Load all findings JSON files from a directory."""
@@ -16,7 +18,7 @@ def load_findings(input_dir: Path) -> list[dict[str, Any]]:
 
     findings: list[dict[str, Any]] = []
     for path in sorted(input_dir.glob("*.json")):
-        if path.name == "merged.json" or path.name.endswith("_merged.json"):
+        if path.name in {"merged.json", "findings_merged.json"}:
             continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -54,7 +56,7 @@ def merge_findings(findings: list[dict[str, Any]]) -> dict[str, Any]:
 
         items = finding.get("findings", [])
         for item in items:
-            source = item.get("source") or item.get("url") or item.get("file") or item.get("repo")
+            source = _source_reference(item, ftype)
             if source and source in seen_sources:
                 continue
             if source:

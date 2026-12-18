@@ -8,7 +8,13 @@
 
 [English](README.md) | [简体中文](README.zh-cn.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md)
 
-OmAgents는 **OpenCode**, **Codex**, **DeepSeek Harness (DSH)**, **Pi**를 위한 멀티 호스트 에이전트 툴킷입니다. 19개 OmAgents skills, 15개 Superpowers skills, MCP servers, 네이티브 백그라운드 에이전트 통합, Deep Research, Python 도구를 제공하며, 공유 Core 패키지가 상태와 호스트 독립 동작을 일관되게 유지합니다.
+**의례는 줄이고, 능력은 더하다.**
+
+OmAgents는 **OpenCode**, **Codex**, **DeepSeek Harness (DSH)**, **Pi**에 **31개 skills(OmAgents 16개 + Superpowers 15개)**, MCP 통합, 영구 백그라운드 작업, 적응형 Deep Research, Python 도구를 더합니다. 공유 Core 패키지가 상태와 호스트 독립 동작을 일관되게 유지합니다.
+
+- **기본은 네이티브.** 호스트 도구, subagents, 인터페이스가 주도권을 유지하며 두 번째 agent loop, 두 번째 LLM router, 강제 방법론이 없습니다.
+- **중요한 곳은 결정론적으로.** 코드가 상태, 예산, 리스, 검증을 담당하고 모델은 의미와 서술을 판단합니다.
+- **프롬프트 부피 없이 역량 확장.** 간결한 가이드 라우팅과 Board/상태 컨텍스트만 상주시키고 전체 skills와 대규모 MCP schemas는 온디맨드로 로드합니다.
 
 ---
 
@@ -32,9 +38,136 @@ npx @omagents/omagents-pi
 
 설치 후 호스트를 다시 시작하세요. `@omagents/core`는 의존성으로 자동 설치되므로 **plugin으로 별도 설치하지 마세요**. 현재 릴리스 후보는 다섯 패키지 모두 **0.21.3**로 정렬되어 있습니다.
 
-Python 기반 skills를 사용하려면 PATH에서 Python 3.11+를 사용할 수 있어야 합니다. DSH에는 Node.js 24.22.3 이상(또는 26.13.1+)과 패키지에 명시된 테스트 완료 호환 범위의 DSH 버전이 필요합니다. Pi에는 Pi 1.10 이상이 필요합니다.
+Python 기반 skills를 사용하려면 PATH에서 Python 3.11+를 사용할 수 있어야 합니다. DSH에는 Node.js `^24.22.3 || >=26.13.1` 및 DSH `>=0.3.0-rc.3 <0.3.1-0`이 필요합니다. Pi에는 Pi `>=1.10.0 <2`가 필요합니다.
 
-### 검색 Provider 및 선택적 API Keys
+## 지원 매트릭스
+
+| 호스트 또는 역할                        | 패키지                     | 설치                                                  | Skills                               | 백그라운드 실행 및 복구                                                                                                                 | 관리 화면                                                                        |
+| :-------------------------------------- | :------------------------- | :---------------------------------------------------- | :----------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------- |
+| **OpenCode 1.x 및 OpenCode 2.x**        | `@omagents/omagents`       | `npx @omagents/omagents`                              | **31**: OmAgents 16 + Superpowers 15 | V1은 `task(background: true)`, V2는 항상 백그라운드에서 실행되는 네이티브 `subagent(...)` 사용. 영구 Core Job Board, 완료 전달 및 복구. | `/ps`, `parallel_status`, `cancel_task`, 부모 컨텍스트 결과 및 OpenCode TUI 상태 |
+| **Codex**                               | `@omagents/omagents-codex` | `npx @omagents/omagents-codex`                        | **31**: OmAgents 16 + Superpowers 15 | Codex 네이티브 subagents. OpenCode 병렬 엔진과 DSH Web Job Board는 설치되지 않습니다.                                                   | Codex 네이티브 인터페이스와 skills                                               |
+| **DeepSeek Harness (DSH)**              | `@omagents/omagents-dsh`   | `dsh plugin --profile web add @omagents/omagents-dsh` | **31**: OmAgents 16 + Superpowers 15 | 네이티브 비동기 `subagent` 생명주기, 영구 `job-board.json`, 취소, 복구, `/ps`, `parallel_status`, `cancel_task`                         | 권한이 부여된 Remote `watchJobs` 스트림과 네이티브 React Web Job Board           |
+| **Pi**                                  | `@omagents/omagents-pi`    | `npx @omagents/omagents-pi`                           | **31**: OmAgents 16 + Superpowers 15 | 공유 Core Job Board를 통한 실제 백그라운드 `pi` 자식 세션, `job-board.json`에 영구 저장, 취소 및 재시작 복구 지원                       | `/ps`, `parallel_status`, `cancel_task`, 부모 컨텍스트 결과                      |
+| **공유 라이브러리(호스트 plugin 아님)** | `@omagents/core`           | 자동 의존성이며 사용자가 별도 설치하지 않음           | 공유 skill 정의와 Superpowers 자산   | 호스트 독립 실행 상태, 영속성, MCP 해석, research 자산 및 Python 환경                                                                   | 독립 UI 없음                                                                     |
+
+모든 호스트 패키지는 동일 버전의 Core에만 의존하며 다른 호스트 패키지에는 의존하지 않습니다.
+
+## 업데이트
+
+OmAgents의 OpenCode 플러그인은 OpenCode의 플러그인 업데이트 규칙을 따릅니다.
+
+- 설치 프로그램은 플러그인을 bare 패키지 이름(`@omagents/omagents`)으로 기록합니다. bare 이름은 OpenCode가 설치한 버전에 머무르며 자동 업데이트되지 않습니다. `npx @omagents/omagents`를 다시 실행해도 구성(`websearch` 기본값 포함)만 새로고침될 뿐 설치된 플러그인 본체는 업데이트되지 않습니다.
+- 언제든지 수동으로 업데이트를 확인하고 설치할 수 있습니다:
+
+  ```bash
+  opencode plugin check                      # 사용 가능한 업데이트 보고
+  opencode plugin update @omagents/omagents  # 최신 게시 버전 설치
+  ```
+
+- 자동 업데이트(시작 시와 24시간마다 확인, 그 자리에서 다시 로드, 새 버전 로드 실패 시 이전 버전 계속 실행)를 활성화하려면 `opencode.json`에서 버전을 따르세요:
+
+  ```json
+  { "plugins": ["@omagents/omagents@latest"] }
+  ```
+
+  `@omagents/omagents@^0.17`과 같은 버전 범위는 범위 내에서만 이동합니다. 항목을 편집한 후 OpenCode를 다시 시작하세요.
+
+- Codex, DSH, Pi는 각 설치 프로그램을 재실행하여 업데이트합니다: `npx @omagents/omagents-codex`는 복사된 Search Proxy와 provider/자격 증명 스냅샷을 새로 고치고, `dsh plugin --profile web add @omagents/omagents-dsh`는 DSH 번들 행을 새로 고치며, `npx @omagents/omagents-pi`는 `~/.pi/agent/settings.json`의 Pi 패키지 항목을 새로 고칩니다.
+
+## 프롬프트 캐시 호환성
+
+캐시는 호스트의 AI 계층과 모델 경로가 담당하며, OmAgents는 자체 턴별 콘텐츠의 위치만 제어합니다. 이 표는 그 배치를 기록한 것이며 측정된 절감량을 뜻하지 않습니다.
+
+| 호스트       | 토큰 캐시 최적화 | 턴별 OmAgents 콘텐츠                      | 배치                                                              |
+| :----------- | :--------------- | :---------------------------------------- | :---------------------------------------------------------------- |
+| **OpenCode** | ✅               | Job Board 텍스트 part                     | 마지막 user 메시지 맨 앞. 이전 기록은 바이트 단위로 동일하게 유지 |
+| **DSH**      | ✅               | runtime-context 스냅샷(고정 노트 + Board) | 별도의 마지막 user 메시지. 내용이 바뀔 때만 커밋                  |
+| **Pi**       | ✅               | Job Board 노트                            | 마지막 user 턴 안, 또는 tool 결과 뒤에 추가                       |
+| **Codex**    | —                | 없음                                      | 설치 시 생성되는 정적 skills 및 MCP 구성                          |
+
+✅는 OmAgents의 턴별 콘텐츠가 캐시된 기록 프리픽스를 무효화하지 않는다는 뜻입니다. 캐시 적중률, 토큰 절감, 비용 절감을 보장하지 않습니다.
+
+## 온디맨드 로딩
+
+OpenCode, DSH, Pi는 간결한 가이드 라우팅과 현재 Board/상태 안내를 유지하면서 대규모 카탈로그를 상주 프롬프트에 포함하지 않습니다. Codex는 설치 시 생성되는 정적 skills 및 MCP 구성을 사용하며, 요청마다 주입되는 OmAgents 라우팅 계약이나 Job Board는 없습니다.
+
+- **Skills:** 모든 호스트가 동일한 31개 skills를 받습니다. DSH는 네이티브 skill provider를, Pi는 `resources_discover`를 통해 네이티브 지연 카탈로그를 등록합니다. 둘 다 먼저 각 skill의 이름, 설명, 절대 경로를 제공하고 모델이 선택할 때만 렌더링된 `SKILL.md` 본문을 로드합니다. 전체 `using-superpowers` 워크플로는 상주하지 않습니다. 우선순위가 더 높은 사용자 수준 skill 디렉터리 또는 신뢰된 프로젝트의 프로젝트 수준 디렉터리에 같은 이름의 skill이 이미 있으면 Pi는 OmAgents 사본을 materialize하지 않으므로, 해당 skill을 충돌 경고 없이 유지합니다.
+- **MCP 도구:** 내장 server는 각 호스트의 네이티브 MCP 지원을 통해 등록됩니다. DSH는 대규모 카탈로그(`agentmemory`, `github`)를 `on-demand`로 표시하므로 `mcp__<server>__load_tools`가 호출되기 전까지 해당 schema는 어떤 agent의 도구 목록에도 포함되지 않습니다. 작고 연구에 중요한 server는 eager로 유지됩니다. Pi는 동일한 카탈로그를 `mcp__<server>__<tool>`로 노출하고 server 수준 `exposure`(두 대형 카탈로그는 `deferred`, 나머지는 `direct`)를 선언합니다.
+- **Python:** 자동 설치되는 것은 `jinja2`뿐이지만 프로비저닝 시점은 호스트마다 다릅니다. OpenCode V2에서는 plugin setup 시 영구 base 프로비저닝을 논블로킹으로 시작하고, V1에서는 `session.created`에서 프로비저닝하며, DSH는 선택된 skill 본문이 base 인터프리터를 참조할 때까지 기다리며, Pi는 `session_start`에서 첫 세션을 차단하지 않고 시작합니다. Codex는 생성된 SessionStart 프로비저닝 훅을 사용합니다. 프로젝트 overlay는 프로젝트가 요청할 때만 생성됩니다.
+- **라우팅 계약:** OpenCode, DSH, Pi는 각 provider 요청마다 간결한 Superpowers 및 OmAgents 계약을 주입합니다. 전체 skill 본문을 포함하거나 필수 워크플로를 강제하지 않으면서 올바른 도구와 skill로 안내하며 네이티브 도구 직접 사용이 기본입니다. Pi에서 업스트림 Superpowers와 공존할 때 OmAgents는 안정적인 업스트림 마커를 포함해 업스트림 확장이 양보하게 하고, 업스트림 확장이 먼저 실행된 경우 레거시 전체 bootstrap을 제거한 뒤 간결한 계약을 삽입합니다. 마커가 있다고 단순히 OmAgents를 건너뛰는 것이 아니라 중복 안내를 대체하고 통합합니다.
+- **Pi Job Board:** `subagent`는 실제 `pi` 자식 프로세스를 시작하고 즉시 Job Board ID를 반환합니다. 종료 결과는 한 번만 `injected`로 주입됩니다. Pi에는 acknowledgement 경계가 없으므로 OmAgents는 `acknowledged`를 주장하지 않습니다.
+
+## 주요 기능
+
+| 기능                        | 제공 내용                                                                                                                    |
+| :-------------------------- | :--------------------------------------------------------------------------------------------------------------------------- |
+| **Loop Engineering**        | 반복 skills를 위한 영구 작업 큐, 재시도, 검증 및 재개 가능한 상태                                                            |
+| **Superpowers**             | Brainstorming, TDD, 체계적 debugging, plan, code review, worktree 및 검증                                                    |
+| **Deep Research**           | 엄격한 예산의 `auto`/`quick`/`standard`/`deep` 모드, lease 기반 안전한 재개, 소스 기반 증거, 결정론적 audit 및 Jinja2 보고서 |
+| **Parallel Execution**      | OpenCode, DSH, Pi에서 공유 Core 실행 모델을 사용하는 호스트 네이티브 백그라운드 에이전트                                     |
+| **DSH Web Job Board**       | 네이티브 React 필터, 세부 정보, 알림 상태, 확인 기반 취소, 재연결 및 health 표시                                             |
+| **Pi 백그라운드 Subagents** | 실제 `pi` 자식 프로세스, 즉시 Job Board ID, 취소 escalation, 재시작 조정                                                     |
+| **내장 MCPs**               | agentmemory, codegraph, context7, websearch/keenable/youdotcom, github/grep_app                                              |
+| **Python Tooling**          | 영구 agent base와 온디맨드 project overlay를 제공하며 기존 project `.venv`를 수정하지 않음                                   |
+| **문서 및 Web 도구**        | MarkItDown 변환, OfficeCLI 문서, Playwright scraping                                                                         |
+| **Code Intelligence**       | 호스트가 제공하는 경우 네이티브 LSP, MCP를 통한 codegraph, grep fallback이 있는 AST 인식 검색/재작성                         |
+| **Hyperplan 및 Refactor**   | 0-3명의 유용한 독립 reviewer를 선택하는 위험 적응형 plan review와 증거 기반 동작 보존 refactoring                            |
+
+## Python 환경
+
+영구 agent base에서는 `jinja2`만 자동으로 provision됩니다. MarkItDown과 Playwright 같은 선택적 Python 도구는 해당 skill이 필요로 할 때 **온디맨드로 설치**되며 자동 설정에 포함되지 않습니다. 프로젝트 의존성은 온디맨드 overlay를 사용하며 기존 프로젝트 `.venv`를 수정할 필요가 없습니다.
+
+환경 선택, 크로스 플랫폼 경로 및 CLI 지침은 `agents-python-tools` skill을 참조하세요. 이 저장소의 프로젝트 명령은 `packages/core/hooks/project-venv.js`에 구현되어 있습니다. base와 프로젝트 환경 모두 자동 삭제되지 않습니다.
+
+## Loop Engineering 및 Deep Research
+
+작고 범위가 명확한 작업은 직접 수행합니다. Deep Research는 run별 queue를 사용하며, 코드 유지보수 변경 모드는 검증된 plan이 실제로 대규모 campaign에 대해 `plan.campaign.required`를 설정할 때만 영구 batch를 생성합니다. queue 상태는 `.omagents/loops/<skill>/tasks.json`에 저장되어 컨텍스트가 지워진 후에도 재개할 수 있으며, 실패한 작업은 최대 세 번 재시도한 후 blocked가 됩니다. 공유 코드 유지보수 도구는 타입이 지정된 findings를 검증하고 정확한 argv로 선언된 검사를 실행하며 로그와 해시를 보존하고 실패를 fail-closed로 처리합니다. lint만으로는 동작 보존을 증명할 수 없습니다.
+
+Deep Research에서 `--workspace <dir>`는 공개 결과물에만 사용합니다. plan, raw findings, checkpoint, 파생 artifact, provenance 및 run별 queue는 `.omagents/deep-research/<run-id>/`에 저장됩니다. 이러한 상태를 포함하는 workspace에서는 새 run이 거부됩니다. legacy workspace는 자동 마이그레이션 없이 계속 읽고 재개할 수 있습니다. Jinja2 템플릿은 `packages/core/skills/deep-research/templates/`에 있으며 루트 수준 `templates/` 디렉터리는 없습니다.
+
+### 적응형 Research 모드와 증거
+
+`--mode auto`는 명시적인 `quick`/`brief`/`simple`/`fact[-\s]?check` 요청에 `quick`을, 명시적인 `deep dive`/`exhaustive`/`comprehensive`/`multi[-\s]round`/`full research` 요청에 `deep`을 선택하고 그 외에는 `standard`를 사용합니다. 명시적으로 지정한 모드가 항상 우선합니다. 모든 모드에는 검증되는 엄격한 예산이 있습니다.
+
+| 예산                       | `quick` | `standard` |  `deep` |
+| :------------------------- | ------: | ---------: | ------: |
+| Items / 초기 tasks         |   1 / 1 |      6 / 6 | 24 / 24 |
+| task당 sources             |       2 |          4 |       8 |
+| 동시 children              |       1 |          3 |       6 |
+| task당 search / fetch 호출 |   3 / 2 |      8 / 6 | 16 / 12 |
+| 증거 assignment당 초       |     300 |      1,800 |   7,200 |
+| 기본 gap rounds            |       0 |          1 |       3 |
+
+Landscape discovery와 현재 연도 검색 지침은 쿼리에 discovery나 최신성이 필요할 때만 실행됩니다. quick은 자동으로 discovery를 시작하지 않습니다. `--discover`는 discovery를 강제하고 `--skip-pre-research`는 억제합니다. 안정적인 역사 또는 아키텍처 질문에는 자동 연도 필터를 추가하지 않습니다.
+
+Dispatch lease는 task, attempt, dispatch, 네이티브 job의 식별자를 보존하므로 재개 시 기존 lease를 반환하며 중복 작업을 다시 dispatch하지 않습니다. 권위 있는 `failed`, `interrupted`, `cancelled` 결과를 실제로 관찰한 경우에만 새 dispatch ID와 증가한 attempt로 명시적 requeue가 가능합니다. `completed`와 `no_evidence`는 실패한 작업으로 requeue할 수 없습니다.
+
+Task는 소스가 뒷받침하는 사용 가능한 증거가 있거나, attempted queries, 이유, 예산 내에서 검증된 search/fetch/elapsed `usage`를 포함한 명시적 `no_evidence` 결과가 있을 때만 완료됩니다. 결정론적 audit는 synthesis 전에 증거를 검사하고, 최종 검증은 synthesis 후 citations, 필수 sections, chart blocks, checkpoint/run 식별자를 확인합니다. 의미 충돌, 소스 독립성, 추가 gap은 문자열 비교가 아니라 부모 모델이 판단합니다.
+
+## Skills 및 MCP Servers
+
+16개 OmAgents skills는 다음과 같습니다.
+
+`deep-research`, `privilege-escalation`, `agents-python-tools`, `markitdown-converter`, `officecli`, `playwright-web-scraping`, `init-deep`, `remove-ai-slops`, `remove-deadcode`, `github-triage`, `tech-debt-audit`, `ast-grep`, `work-with-pr`, `pre-publish-review`, `hyperplan`, `refactor`.
+
+진단에는 결정론적 독립 실행형 doctor/health CLI를 사용합니다. OpenCode는 `omagents-doctor`, Codex는 `omagents-codex-doctor`, DSH는 `omagents-dsh-doctor`, Pi는 `omagents-pi-doctor`입니다. 기본적으로 읽기 전용 오프라인으로 동작하며 `--json`은 구조화된 health 출력을 제공하고, DSH는 `--runtime-health <path>`로 내보낸 네이티브 health도 읽습니다. 모델이 호출하는 진단 skill은 필요하지 않습니다. 네이티브 백그라운드 실행, `/ps`, `parallel_status`, `cancel_task`, 호스트가 제공하는 경우의 LSP, MCP를 통한 codegraph는 전용 라우팅 skill 없이도 직접 사용할 수 있습니다.
+
+Superpowers는 15개 프로세스 skills를 추가로 제공합니다. Core는 `opencode-v1`, `opencode-v2`, `codex`, `dsh`, `pi`용으로 공유 skills를 렌더링하며, 제어 흐름이 다른 경우 완전한 호스트별 override를 사용합니다. Superpowers skills에서는 `docs/superpowers`를 루트로 하는 모든 문서 경로를 `docs`를 루트로 하는 경로로 렌더링하며, 이후 디렉터리(예: `docs/specs/`, `docs/plans/`)를 유지합니다. 렌더링된 모든 Superpowers skill에는 문서 경로에 관한 안내도 함께 전달됩니다. 평탄화 이전의 레거시 디렉터리 트리는 읽기 전용 기록으로 취급되며, 새 문서는 항상 평탄화된 `docs/` 경로에 작성됩니다. 기존 문서는 자동으로 마이그레이션, 이동 또는 삭제되지 않습니다. OpenCode V2, DSH, Pi는 모두 `background` 인자 없이 네이티브 `subagent` 의미를 사용합니다.
+
+<!-- prettier-ignore -->
+| MCP                   | 유형                                       | 동작                                                                                                                  |
+| :-------------------- | :----------------------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
+| `agentmemory`         | 로컬                                       | Session memory 및 audit                                                                                               |
+| `codegraph`           | 로컬                                       | 코드베이스 symbol graph 및 탐색                                                                                       |
+| `context7`            | 로컬                                       | `@upstash/context7-mcp`를 통한 문서 검색                                                                              |
+| `websearch`           | `auto`에서는 로컬, 명시적 `exa`에서는 원격 | 자동 `Exa → Keenable → You.com` Proxy 또는 익명/`EXA_API_KEY` 인증의 호스팅된 Exa MCP 직접 연결                       |
+| `keenable` | 원격                                       | `keenable` provider 선택 시 키가 있는 비공개 MCP 또는 키가 필요 없는 공개 엔드포인트 사용                             |
+| `youdotcom`           | 원격                                       | `youcom` provider 선택 시 키가 있는 `https://api.you.com/mcp` 또는 키가 필요 없는 `https://api.you.com/mcp/free` 사용 |
+| `github` / `grep_app` | 원격                                       | token이 있으면 GitHub Copilot MCP, 없으면 `mcp.grep.app` 공개 코드 검색                                               |
+
+사용자 정의 MCP 설정은 내장 등록보다 우선합니다.
+
+## 검색 Provider 및 선택적 API Keys
 
 ```bash
 export OMAGENTS_SEARCH_PROVIDER="auto"  # 기본값. 단일 provider 직접 연결은 "exa", "keenable" 또는 "youcom"
@@ -66,113 +199,9 @@ You.com 시도에서 범용 search는 `you-search`로 매핑되어 `query`를 �
 
 Codex에서 Bearer 환경 변수 간접 참조는 MCP server 소유자별로 결정되며 `github`는 `bearer_token_env_var = "GITHUB_TOKEN"`, 직접 `youdotcom`은 `bearer_token_env_var = "YDC_API_KEY"`를 사용하므로 Bearer 비밀 값은 직렬화되지 않습니다. 자동 로컬 Proxy에서 설정된 `YDC_API_KEY`는 `.mcp.json`의 stdio `env` 값으로 유지됩니다. Codex plugin `.mcp.json` 계약은 Exa의 `x-api-key`, Keenable의 `X-API-Key` 또는 Context7의 stdio `env`에 해당하는 간접 참조를 제공하지 않으므로, 설정된 Exa, Keenable 및 Context7 값은 이 파일에 기록됩니다. POSIX 모드를 지원하는 플랫폼에서 설치 프로그램은 비공개 디렉터리를 `0700`으로 만들고 `.mcp.json`을 `0600`으로 쓰거나 다시 씁니다.
 
-## 업데이트
-
-OmAgents의 OpenCode 플러그인은 OpenCode의 플러그인 업데이트 규칙을 따릅니다.
-
-- 설치 프로그램은 플러그인을 bare 패키지 이름(`@omagents/omagents`)으로 기록합니다. bare 이름은 OpenCode가 설치한 버전에 머무르며 자동 업데이트되지 않습니다. `npx @omagents/omagents`를 다시 실행해도 구성(`websearch` 기본값 포함)만 새로고침될 뿐 설치된 플러그인 본체는 업데이트되지 않습니다.
-- 언제든지 수동으로 업데이트를 확인하고 설치할 수 있습니다:
-
-  ```bash
-  opencode plugin check                      # 사용 가능한 업데이트 보고
-  opencode plugin update @omagents/omagents  # 최신 게시 버전 설치
-  ```
-
-- 자동 업데이트(시작 시와 24시간마다 확인, 그 자리에서 다시 로드, 새 버전 로드 실패 시 이전 버전 계속 실행)를 활성화하려면 `opencode.json`에서 버전을 따르세요:
-
-  ```json
-  { "plugins": ["@omagents/omagents@latest"] }
-  ```
-
-  `@omagents/omagents@^0.17`과 같은 버전 범위는 범위 내에서만 이동합니다. 항목을 편집한 후 OpenCode를 다시 시작하세요.
-- Codex, DSH, Pi는 각 설치 프로그램을 재실행하여 업데이트합니다: `npx @omagents/omagents-codex`는 복사된 Search Proxy와 provider/자격 증명 스냅샷을 새로 고치고, `dsh plugin --profile web add @omagents/omagents-dsh`는 DSH 번들 행을 새로 고치며, `npx @omagents/omagents-pi`는 `~/.pi/agent/settings.json`의 Pi 패키지 항목을 새로 고칩니다.
-
-## 지원 매트릭스
-
-| 호스트 또는 역할 | 패키지 | 설치 | Skills | 백그라운드 실행 및 복구 | 관리 화면 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **OpenCode 1.x 및 OpenCode 2.x** | `@omagents/omagents` | `npx @omagents/omagents` | **34**: OmAgents 19 + Superpowers 15 | V1은 `task(background: true)`, V2는 항상 백그라운드에서 실행되는 네이티브 `subagent(...)` 사용. 영구 Core Job Board, 완료 전달 및 복구. | `/ps`, `parallel_status`, `cancel_task`, 부모 컨텍스트 결과 및 OpenCode TUI 상태 |
-| **Codex** | `@omagents/omagents-codex` | `npx @omagents/omagents-codex` | **34**: OmAgents 19 + Superpowers 15 | Codex 네이티브 subagents. OpenCode 병렬 엔진과 DSH Web Job Board는 설치되지 않습니다. | Codex 네이티브 인터페이스와 skills |
-| **DeepSeek Harness (DSH)** | `@omagents/omagents-dsh` | `dsh plugin --profile web add @omagents/omagents-dsh` | **34**: OmAgents 19 + Superpowers 15 | 네이티브 비동기 `subagent` 생명주기, 영구 `job-board.json`, 취소, 복구, `/ps`, `parallel_status`, `cancel_task` | 권한이 부여된 Remote `watchJobs` 스트림과 네이티브 React Web Job Board |
-| **Pi** | `@omagents/omagents-pi` | `npx @omagents/omagents-pi` | **34**: OmAgents 19 + Superpowers 15 | 공유 Core Job Board를 통한 실제 백그라운드 `pi` 자식 세션, `job-board.json`에 영구 저장, 취소 및 재시작 복구 지원 | `/ps`, `parallel_status`, `cancel_task`, 부모 컨텍스트 결과 |
-| **공유 라이브러리(호스트 plugin 아님)** | `@omagents/core` | 자동 의존성이며 사용자가 별도 설치하지 않음 | 공유 skill 정의와 Superpowers 자산 | 호스트 독립 실행 상태, 영속성, MCP 해석, research 자산 및 Python 환경 | 독립 UI 없음 |
-
-모든 호스트 패키지는 동일 버전의 Core에만 의존하며 다른 호스트 패키지에는 의존하지 않습니다.
-
-## 프롬프트 캐시 호환성
-
-캐시는 호스트의 AI 계층과 모델 경로가 담당하며, OmAgents는 자체 턴별 콘텐츠의 위치만 제어합니다. 이 표는 그 배치를 기록한 것이며 측정된 절감량을 뜻하지 않습니다.
-
-| 호스트 | 토큰 캐시 최적화 | 턴별 OmAgents 콘텐츠 | 배치 |
-| :--- | :--- | :--- | :--- |
-| **OpenCode** | ✅ | Job Board 텍스트 part | 마지막 user 메시지 맨 앞. 이전 기록은 바이트 단위로 동일하게 유지 |
-| **DSH** | ✅ | runtime-context 스냅샷(고정 노트 + Board) | 별도의 마지막 user 메시지. 내용이 바뀔 때만 커밋 |
-| **Pi** | ✅ | Job Board 노트 | 마지막 user 턴 안, 또는 tool 결과 뒤에 추가 |
-| **Codex** | — | 없음 | 설치 시 생성되는 정적 skills 및 MCP 구성 |
-
-✅는 OmAgents의 턴별 콘텐츠가 캐시된 기록 프리픽스를 무효화하지 않는다는 뜻입니다. 캐시 적중률, 토큰 절감, 비용 절감을 보장하지 않습니다.
-
-## 온디맨드 로딩
-
-OmAgents는 대규모 카탈로그를 상주 프롬프트에 포함하지 않습니다. 항상 존재하는 것은 간결한 라우팅 계약과 현재 Job Board 상태뿐입니다.
-
-- **Skills:** 모든 호스트가 동일한 34개 skills를 받습니다. DSH는 네이티브 skill provider를, Pi는 `resources_discover`를 통해 네이티브 지연 카탈로그를 등록합니다. 둘 다 먼저 각 skill의 이름, 설명, 절대 경로를 제공하고 모델이 선택할 때만 렌더링된 `SKILL.md` 본문을 로드합니다. 전체 `using-superpowers` 워크플로는 상주하지 않습니다. 우선순위가 더 높은 사용자 수준 skill 디렉터리 또는 신뢰된 프로젝트의 프로젝트 수준 디렉터리에 같은 이름의 skill이 이미 있으면 Pi는 OmAgents 사본을 materialize하지 않으므로, 해당 skill을 충돌 경고 없이 유지합니다.
-- **MCP 도구:** 내장 server는 각 호스트의 네이티브 MCP 지원을 통해 등록됩니다. DSH는 대규모 카탈로그(`agentmemory`, `github`)를 `on-demand`로 표시하므로 `mcp__<server>__load_tools`가 호출되기 전까지 해당 schema는 어떤 agent의 도구 목록에도 포함되지 않습니다. 작고 연구에 중요한 server는 eager로 유지됩니다. Pi는 동일한 카탈로그를 `mcp__<server>__<tool>`로 노출하고 server 수준 `exposure`(두 대형 카탈로그는 `deferred`, 나머지는 `direct`)를 선언합니다.
-- **Python:** 영구 base는 시작 시가 아니라 최초 사용 시 프로비저닝되며 자동으로 설치되는 것은 `jinja2`뿐입니다. DSH는 skill 본문이 base 인터프리터를 참조할 때까지 프로비저닝을 지연하고, Pi는 첫 세션에서 차단하지 않고 시작합니다. 프로젝트 overlay는 프로젝트가 요청할 때만 생성됩니다.
-- **라우팅 계약:** 각 provider 요청마다 간결한 Superpowers 및 OmAgents 계약이 주입됩니다. 전체 skill 본문을 포함하지 않고 모델을 올바른 도구와 skill로 안내합니다. 다른 Superpowers Pi 또는 DSH bootstrap 마커가 이미 있으면 OmAgents는 자체 사본을 건너뜁니다.
-- **Pi Job Board:** `subagent`는 실제 `pi` 자식 프로세스를 시작하고 즉시 Job Board ID를 반환합니다. 종료 결과는 한 번만 `injected`로 주입됩니다. Pi에는 acknowledgement 경계가 없으므로 OmAgents는 `acknowledged`를 주장하지 않습니다.
-
-## 주요 기능
-
-| 기능 | 제공 내용 |
-| :--- | :--- |
-| **Loop Engineering** | 반복 skills를 위한 영구 작업 큐, 재시도, 검증 및 재개 가능한 상태 |
-| **Superpowers** | Brainstorming, TDD, 체계적 debugging, plan, code review, worktree 및 검증 |
-| **Deep Research** | 다중 소스 items × fields research, gap detection, 영구 evidence 및 Jinja2 보고서 |
-| **Parallel Execution** | OpenCode, DSH, Pi에서 공유 Core 실행 모델을 사용하는 호스트 네이티브 백그라운드 에이전트 |
-| **DSH Web Job Board** | 네이티브 React 필터, 세부 정보, 알림 상태, 확인 기반 취소, 재연결 및 health 표시 |
-| **Pi 백그라운드 Subagents** | 실제 `pi` 자식 프로세스, 즉시 Job Board ID, 취소 escalation, 재시작 조정 |
-| **내장 MCPs** | agentmemory, codegraph, context7, websearch/keenable/youdotcom, github/grep_app |
-| **Python Tooling** | 영구 agent base와 온디맨드 project overlay를 제공하며 기존 project `.venv`를 수정하지 않음 |
-| **문서 및 Web 도구** | MarkItDown 변환, OfficeCLI 문서, Playwright scraping |
-| **Code Intelligence** | LSP 안내와 grep fallback이 있는 AST 인식 검색/재작성 |
-| **Hyperplan 및 Refactor** | 세 critic의 adversarial plan review와 검증된 반복 refactoring |
-
-## Python 환경
-
-영구 agent base에서는 `jinja2`만 자동으로 provision됩니다. MarkItDown과 Playwright 같은 선택적 Python 도구는 해당 skill이 필요로 할 때 **온디맨드로 설치**되며 자동 설정에 포함되지 않습니다. 프로젝트 의존성은 온디맨드 overlay를 사용하며 기존 프로젝트 `.venv`를 수정할 필요가 없습니다.
-
-환경 선택, 크로스 플랫폼 경로 및 CLI 지침은 `agents-python-tools` skill을 참조하세요. 이 저장소의 프로젝트 명령은 `packages/core/hooks/project-venv.js`에 구현되어 있습니다. base와 프로젝트 환경 모두 자동 삭제되지 않습니다.
-
-## Loop Engineering 및 Deep Research
-
-Loop 기반 skills는 한 번에 한 항목을 처리하고 상태를 `.omagents/loops/<skill>/tasks.json`에 저장합니다. 실패한 작업은 blocked가 되기 전에 최대 세 번 재시도합니다. 컨텍스트가 지워진 후에도 상태가 유지되므로 워크플로를 처음부터 다시 시작하지 않고 재개할 수 있습니다.
-
-Deep Research에서 `--workspace <dir>`는 공개 결과물에만 사용합니다. plan, raw findings, checkpoint, 파생 artifact, provenance 및 run별 queue는 `.omagents/deep-research/<run-id>/`에 저장됩니다. 이러한 상태를 포함하는 workspace에서는 새 run이 거부됩니다. legacy workspace는 자동 마이그레이션 없이 계속 읽고 재개할 수 있습니다. Jinja2 템플릿은 `packages/core/skills/deep-research/templates/`에 있으며 루트 수준 `templates/` 디렉터리는 없습니다.
-
-## Skills 및 MCP Servers
-
-19개 OmAgents skills는 다음과 같습니다.
-
-`deep-research`, `parallel-execution`, `privilege-escalation`, `agents-python-tools`, `markitdown-converter`, `officecli`, `playwright-web-scraping`, `init-deep`, `doctor`, `remove-ai-slops`, `remove-deadcode`, `github-triage`, `tech-debt-audit`, `lsp-guide`, `ast-grep`, `work-with-pr`, `pre-publish-review`, `hyperplan`, `refactor`.
-
-Superpowers는 15개 프로세스 skills를 추가로 제공합니다. Core는 `opencode-v1`, `opencode-v2`, `codex`, `dsh`, `pi`용으로 공유 skills를 렌더링하며, 제어 흐름이 다른 경우 완전한 호스트별 override를 사용합니다. Superpowers skills에서는 `docs/superpowers`를 루트로 하는 모든 문서 경로를 `docs`를 루트로 하는 경로로 렌더링하며, 이후 디렉터리(예: `docs/specs/`, `docs/plans/`)를 유지합니다. 렌더링된 모든 Superpowers skill에는 문서 경로에 관한 안내도 함께 전달됩니다. 평탄화 이전의 레거시 디렉터리 트리는 읽기 전용 기록으로 취급되며, 새 문서는 항상 평탄화된 `docs/` 경로에 작성됩니다. 기존 문서는 자동으로 마이그레이션, 이동 또는 삭제되지 않습니다. OpenCode V2, DSH, Pi는 모두 `background` 인자 없이 네이티브 `subagent` 의미를 사용합니다.
-
-| MCP | 유형 | 동작 |
-| :--- | :--- | :--- |
-| `agentmemory` | 로컬 | Session memory 및 audit |
-| `codegraph` | 로컬 | 코드베이스 symbol graph 및 탐색 |
-| `context7` | 로컬 | `@upstash/context7-mcp`를 통한 문서 검색 |
-| `websearch` | `auto`에서는 로컬, 명시적 `exa`에서는 원격 | 자동 `Exa → Keenable → You.com` Proxy 또는 익명/`EXA_API_KEY` 인증의 호스팅된 Exa MCP 직접 연결 |
-| `keenable` | 원격 | `keenable` provider 선택 시 키가 있는 비공개 MCP 또는 키가 필요 없는 공개 엔드포인트 사용 |
-| `youdotcom` | 원격 | `youcom` provider 선택 시 키가 있는 `https://api.you.com/mcp` 또는 키가 필요 없는 `https://api.you.com/mcp/free` 사용 |
-| `github` / `grep_app` | 원격 | token이 있으면 GitHub Copilot MCP, 없으면 `mcp.grep.app` 공개 코드 검색 |
-
-사용자 정의 MCP 설정은 내장 등록보다 우선합니다.
-
 ## OpenCode V2 Job Board 전달
 
-OpenCode V2는 휴리스틱 유휴 확인 전까지 `pending` 및 이전에 `injected`였던 결과를 기본 컨텍스트에서 계속 전달 대상으로 유지하므로 확인되지 않은 결과는 여러 기본 컨텍스트에서 반복될 수 있습니다. 실제로 누락된 결과/오류가 나중에 보완되면 이미 확인된 후에도 알림이 다시 열립니다. 전달은 최선형(best-effort)이며 충돌 등 전달 결과가 불확실한 경우 중복이 발생할 수 있습니다. 확인은 모델이 내용을 이해했음이나 exactly-once(정확히 한 번) 전달을 증명하지 않습니다. `parallel_status`는 보존된 모든 레코드에 대한 권위 있는 완전한 읽기이며 프롬프트 미리보기는 이를 대체하지 않습니다.
+OpenCode V2는 휴리스틱 유휴 확인 전까지 `pending` 및 이전에 `injected`였던 결과를 기본 컨텍스트에서 계속 전달 대상으로 유지하므로 확인되지 않은 결과는 여러 기본 컨텍스트에서 반복될 수 있습니다. 실제로 누락된 결과/오류가 나중에 보완되면 이미 확인된 후에도 알림이 다시 열립니다. 전달은 최선형(best-effort)이며 비정상 종료 등 전달 결과가 불확실한 경우 중복이 발생할 수 있습니다. 확인은 모델이 내용을 이해했음이나 exactly-once(정확히 한 번) 전달을 증명하지 않습니다. `parallel_status`는 보존된 모든 레코드에 대한 권위 있는 완전한 읽기이며 프롬프트 미리보기는 이를 대체하지 않습니다.
 
 ## DSH Job Board 동작
 
@@ -186,7 +215,7 @@ DSH 패키지는 skills만 제공하는 plugin이 아니라 완전한 Host와 We
 
 Pi 패키지는 `subagent`, `parallel_status`, `cancel_task`, `/ps`를 등록합니다. 각 `subagent` 호출은 `OMAGENTS_PI_ROLE=subagent`로 독립적인 `pi` 자식 프로세스를 시작하고 즉시 반환하므로 하나의 assistant 메시지에서 여러 lane을 시작할 수 있습니다. 레코드는 `<config-dir>/omagents/job-board.json`에 영구 저장되며, config 디렉터리는 `PI_CODING_AGENT_DIR` 또는 `~/.pi/agent`입니다.
 
-완료와 실패는 자식 프로세스 결과로 결정되며 비활성 상태로 추론하지 않습니다. 자식이 `OMAGENTS_PI_TASK_TIMEOUT_MS`(기본 1시간, 0 이하는 비활성) 안에 결과를 내지 않으면 `CHILD_TIMEOUT`으로 실패합니다. 기한에 `SIGTERM`을 보내 실패를 기록하고 5초 후 `SIGKILL`을 보냅니다. 취소는 `SIGTERM`을 보내고 5초 후 `SIGKILL`로 escalate하며 자식이 종료될 때까지 `cancelling` 상태를 유지합니다. profile마다 영구 기록자는 하나뿐입니다. Job Board를 열면 `omagents/job-board.lock`을 획득하며, 두 번째로 실행 중인 Pi 프로세스는 자신의 job만 메모리 Board로 다루고 profile 파일을 조정하거나 덮어쓰지 않습니다. lock 소유자가 사라진 경우에는 인계됩니다. lock은 원자적으로 게시되며, config 디렉터리에 쓸 수 없으면 동일한 메모리 Board로 폴백합니다. 부모 재시작은 미완료 job을 `interrupted`로 조정합니다. OmAgents는 이전 프로세스에 다시 연결하거나 성공을 추론하지 않습니다. Pi에는 acknowledgement 경계가 없으므로 종료 결과는 한 번만 주입되고 `injected`로 유지됩니다. `parallel_status`가 권위 있는 전체 읽기입니다.
+실제 자식 프로세스 결과가 완료를 결정하며 비활성 상태만으로 작업이 완료되지 않습니다. 자식이 명시적인 `OMAGENTS_PI_TASK_TIMEOUT_MS` 기한(기본 1시간, 0 이하는 비활성) 안에 결과를 내지 않으면 `CHILD_TIMEOUT` 실패로 기록합니다. 기한에는 `SIGTERM`이, 5초 후에는 `SIGKILL`이 실행됩니다. 취소 역시 `SIGTERM` 후 5초 뒤 `SIGKILL`로 escalate하며 자식이 종료될 때까지 `cancelling` 상태를 유지합니다. 취소 접수만으로 `cancelled`가 되지는 않습니다. profile마다 영구 기록자는 하나뿐입니다. Job Board를 열면 `omagents/job-board.lock`을 획득하며, 두 번째로 실행 중인 Pi 프로세스는 자신의 job만 메모리 Board로 다루고 profile 파일을 조정하거나 덮어쓰지 않습니다. lock 소유자가 사라진 경우에는 인계됩니다. lock은 원자적으로 게시되며, config 디렉터리에 쓸 수 없으면 동일한 메모리 Board로 폴백합니다. 부모 재시작은 미완료 job을 `interrupted`로 조정합니다. OmAgents는 이전 프로세스에 다시 연결하거나 성공을 추론하지 않습니다. Pi에는 acknowledgement 경계가 없으므로 종료 결과는 한 번만 주입되고 `injected`로 유지됩니다. `parallel_status`가 권위 있는 전체 읽기입니다.
 
 ## 아키텍처
 
@@ -204,7 +233,7 @@ Pi 패키지는 `subagent`, `parallel_status`, `cancel_task`, `/ps`를 등록합
 └─────────────────────────────────────────────────┘
 ```
 
-OmAgents는 인프라를 제공하며 개발 방법론을 강제하지 않습니다. Superpowers는 재사용 가능한 프로세스 skills를 제공합니다. OpenSpec과 gstack 같은 방법론은 계속해서 사용자가 별도로 선택할 수 있습니다.
+OmAgents는 인프라와 가이드 라우팅을 제공하며 개발 방법론을 강제하지 않습니다. 네이티브 도구를 직접 사용하는 것이 기본입니다. Superpowers는 재사용 가능한 프로세스 skills를 제공합니다. OpenSpec과 gstack 같은 방법론은 계속해서 사용자가 별도로 선택할 수 있습니다.
 
 ## 개발
 

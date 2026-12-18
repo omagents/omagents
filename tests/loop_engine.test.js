@@ -73,6 +73,14 @@ function loadState(cwd, skill = SKILL) {
   return JSON.parse(fs.readFileSync(loopPath(cwd, skill), "utf-8"))
 }
 
+test("--help prints the command reference and exits successfully", (t) => {
+  const cwd = useTempDir(t)
+  const output = run(cwd, ["--help"])
+  assert.match(output, /Usage:/)
+  assert.match(output, /init <skill>/)
+  assert.match(output, /State machine per task:/)
+})
+
 test("init creates task queue with correct stats", (t) => {
   const cwd = useTempDir(t)
   run(cwd, ["init", SKILL, JSON.stringify([{ description: "task A" }, { description: "task B" }])])

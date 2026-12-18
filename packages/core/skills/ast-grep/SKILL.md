@@ -1,136 +1,58 @@
 ---
 name: ast-grep
-description: "AST-aware code search and rewrite across 25+ languages using the ast-grep (sg) CLI. Trigger when the agent needs structural code matching, pattern-based search, or pattern-based rewriting. Falls back to grep if ast-grep is not installed."
+description: "Use when syntax-tree code search or reviewed structural rewriting requires an installed ast-grep (sg) CLI; fall back to grep for search only."
 ---
 
-# AST-Grep: Structural Code Search and Rewrite
+# ast-grep: Structural Search and Rewrite
 
-Pattern-aware code search using the `ast-grep` (`sg`) binary. Matches code by its syntactic structure, not just text.
+Use ast-grep only when syntax structure matters: matching calls with particular arguments, finding syntactic blocks, or rewriting an AST pattern. Use ordinary text search for literals and LSP/codegraph for definitions, references, and symbol semantics.
 
-## When to Use
+## Installed-tool probe
 
-- Find all calls to a specific function pattern (not just the name)
-- Find all instances of a code structure (e.g., all try/catch blocks)
-- Rewrite code patterns across the codebase
-- When grep is too imprecise (matches in strings, comments, etc.)
-
-## Prerequisites
-
-Check if ast-grep is installed:
+Probe the actual installed binary and inspect its identity:
 
 ```bash
-sg --version 2>/dev/null || npx ast-grep --version 2>/dev/null
+command -v sg
+sg --version
 ```
 
-If not installed, fall back to `grep` with careful regex patterns.
+Proceed only when `sg --version` succeeds **and identifies ast-grep**. A successful command alone is insufficient: some systems provide an unrelated `sg` executable. Do not substitute `npx`, download a package, or infer installation from a lockfile. If ast-grep is absent or `sg` names another tool, use grep for search only or ask the user to install ast-grep; do not perform a would-be structural rewrite with regex.
 
-## Basic Usage
-
-### Search
+## Structural search
 
 ```bash
-# Find all console.log calls
-sg -p 'console.log($$$)' --lang javascript
-
-# Find all function definitions with a specific name pattern
-sg -p 'def $NAME($$$):' --lang python
-
-# Find all if statements with a single return
-sg -p 'if ($COND) { return $VAL }' --lang typescript
+sg run --pattern 'console.log($$$)' --lang javascript <paths...>
+sg run --pattern 'def $NAME($$$):' --lang python <paths...>
+sg run --pattern 'if ($COND) { return $VAL }' --lang typescript <paths...>
 ```
 
-### Replace
+Use `--lang` when extension detection is ambiguous. `$NAME` binds one AST node and `$$$` matches a variable sequence; confirm pattern syntax against `sg run --help` on the installed version. Inspect matches before treating them as semantic references—structural matching does not resolve symbols.
+
+## Previewed rewrite
+
+Always run the rewrite without an apply flag first and review the complete diff:
 
 ```bash
-# Preview first (ALWAYS dry-run before applying)
-sg -p 'console.log($$$)' -r 'logger.info($$$)' --lang javascript
+# Preview only
+sg run --pattern 'console.log($$$)' --rewrite 'logger.info($$$)' --lang javascript <paths...>
 
-# Apply (only after verifying preview)
-sg -p 'console.log($$$)' -r 'logger.info($$$)' --lang javascript --update-all
+# Apply only after reviewing the preview and confirming the change is authorized
+sg run --pattern 'console.log($$$)' --rewrite 'logger.info($$$)' --lang javascript --update-all <paths...>
 ```
 
-### Validate Pattern
+After applying, inspect the source diff and run focused tests plus the relevant project test/lint checks. Do not rewrite generated files, dependencies, or unrelated matches merely because they share the pattern.
+
+## Search-only grep fallback
 
 ```bash
-# Check if pattern is valid before searching
-sg -p 'pattern' --lang python --json=compact 2>&1 | head -5
+grep -RIn --include='*.js' --include='*.ts' 'console\.log(' <paths...>
+grep -RIn --include='*.py' 'def .*(' <paths...>
 ```
 
-## Pattern Syntax
+Grep can match comments and strings and cannot establish AST equivalence. It is a discovery fallback, never a structural rewrite fallback.
 
-| Token | Meaning |
-|-------|---------|
-| `$NAME` | Match a single AST node, bind to NAME |
-| `$$$` | Match zero or more AST nodes (wildcard) |
-| Literal text | Must match exactly in AST structure |
+## Scope guard
 
-Examples:
-```
-# Python: find all decorators
-@$DECORATOR
-def $FUNC($$$):
-    $$$
-
-# TypeScript: find all arrow functions assigned to const
-const $NAME = ($$$) => $BODY
-
-# Rust: find all match arms with panic
-$PAT => panic!($$$)
-```
-
-## Language Detection
-
-ast-grep auto-detects language from file extension. Override with `--lang`:
-
-```bash
-sg -p 'pattern' --lang python
-sg -p 'pattern' --lang typescript
-sg -p 'pattern' --lang rust
-sg -p 'pattern' --lang go
-```
-
-Supported: python, javascript, typescript, rust, go, java, c, cpp, csharp, ruby, php, swift, kotlin, scala, html, css, json, yaml, and more.
-
-## Refactor Mode (Loop Engine)
-
-For project-wide refactoring, use the loop engine to process files one by one:
-
-```bash
-# Phase 1: Find all matching files
-sg -p 'console.log($$$)' --lang javascript --json=compact | jq '.[].path' | sort -u
-
-# Phase 2: Build task queue
-loop_engine.py init ast-grep-refactor '[
-  {"file": "src/index.js", "description": "Replace console.log with logger.info"},
-  {"file": "src/utils.js", "description": "Replace console.log with logger.info"}
-]'
-
-# Phase 3: Loop - for each file:
-#   1. Get next task: loop_engine.py next ast-grep-refactor
-#   2. Preview: sg -p 'console.log($$$)' -r 'logger.info($$$)' --lang javascript <file>
-#   3. Apply: sg -p 'console.log($$$)' -r 'logger.info($$$)' --lang javascript --update-all <file>
-#   4. Verify: run tests/linter
-#   5. Complete: loop_engine.py complete ast-grep-refactor <id> "Replaced 3 calls"
-```
-
-## Fallback to grep
-
-If ast-grep is not installed, use grep with careful patterns:
-
-```bash
-# Instead of sg -p 'console.log($$$)' --lang javascript
-grep -rn "console\.log(" --include="*.js" --include="*.ts"
-
-# Instead of sg -p 'def $NAME($$$):' --lang python
-grep -rn "def .*(" --include="*.py"
-```
-
-Note: grep matches text, not structure. It will match in strings, comments, and produce false positives.
-
-## Rules
-
-- **ALWAYS preview before applying** -- dry-run first
-- **Validate patterns** before searching to catch syntax errors
-- **One file per task** in refactor mode
-- **Run tests after applying** -- structural changes can break code
-- **Use --lang explicitly** when auto-detection might fail
+- Need a definition, references, rename, or type-aware answer → use native LSP or codegraph first.
+- Need a syntax-shaped match or rewrite → use the probed ast-grep binary.
+- Need only literal text, or ast-grep is unavailable → use grep for search and stop before rewriting.

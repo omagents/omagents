@@ -157,24 +157,28 @@ test("deep research renders auto provider guidance on every host", () => {
       (entry) => entry.source === "omagents" && entry.id === "deep-research"
     )
     const content = renderSkillForHost(definition, host).content
+    const routeReference = fs.readFileSync(
+      path.join(definition.directory, "references", "routes.md"),
+      "utf8"
+    )
     for (const stale of staleGuidance) {
       assert.ok(!content.includes(stale), `${host} deep research must not retain ${stale}`)
     }
     for (const required of requiredGuidance) {
-      assert.ok(content.includes(required), `${host} deep research must explain ${required}`)
+      assert.ok(routeReference.includes(required), `${host} deep research must explain ${required}`)
     }
     assert.ok(
-      !content.includes(loosePrivacyGuidance),
+      !routeReference.includes(loosePrivacyGuidance),
       `${host} deep research must not describe Exa as a fallback destination`
     )
     for (const tool of tools) {
       assert.ok(content.includes(`\`${tool}\``), `${host} deep research must expose ${tool}`)
     }
-    assert.match(content, /authentication/i, host)
-    assert.match(content, /invalid-parameter/i, host)
-    assert.match(content, /caller cancellation/i, host)
-    assert.match(content, /never print API key values or authorization headers/i, host)
-    assert.match(content, /bounded, redacted/i, host)
+    assert.match(routeReference, /authentication/i, host)
+    assert.match(routeReference, /invalid-parameter/i, host)
+    assert.match(routeReference, /caller cancellation/i, host)
+    assert.match(routeReference, /never print API key values or authorization headers/i, host)
+    assert.match(routeReference, /bounded, redacted/i, host)
     assert.doesNotMatch(content, /selects `exa` \(the default\)/i, host)
   }
 })
@@ -206,98 +210,6 @@ test("direct You.com tool names render as Code Mode names for OpenCode 2.x and M
 
   for (const host of ["opencode-v1", "opencode-v2", "codex", "dsh"]) {
     assert.equal(renderSkillForHost(definition, host).body, expected[host], host)
-  }
-})
-
-test("doctor renders auto provider guidance on every host", () => {
-  const genericTools = {
-    "opencode-v1": ["websearch_search", "websearch_fetch"],
-    "opencode-v2": ["tools.websearch.search", "tools.websearch.fetch"],
-    codex: ["mcp__websearch__search", "mcp__websearch__fetch"],
-    dsh: ["mcp__websearch__search", "mcp__websearch__fetch"],
-  }
-  const requiredGuidance = [
-    "`auto` (the default when `OMAGENTS_SEARCH_PROVIDER` is unset or empty)",
-    "local stdio `websearch` Search MCP Proxy",
-    "`exa`, `keenable`, or `youcom`",
-    "fallback-eligible",
-    "zero search hits",
-    "Exa → Keenable → You.com",
-    "Keenable → You.com → Exa",
-    "same Proxy process",
-    "at most one attempt per eligible position",
-    "Provider:",
-    "Provider: exa|keenable|youcom",
-    "Fallback:",
-    "_meta.omagents.provider",
-    "_meta.omagents.fallback",
-    "_meta.omagents.fallbacks",
-    "When all three providers fail",
-    "Host-native web tools",
-    "user-overridden `websearch`",
-    "credential presence only",
-  ]
-  const staleGuidance = [
-    "`OMAGENTS_SEARCH_PROVIDER` selects `auto` (the default when `OMAGENTS_SEARCH_PROVIDER` is unset or empty), `exa`, or `keenable`.",
-    "The Proxy calls Exa first and programmatically makes at most one Keenable attempt only after a fallback-eligible Exa failure:",
-    "When both providers fail, the error identifies both with bounded, redacted categories.",
-  ]
-
-  for (const [host, tools] of Object.entries(genericTools)) {
-    const definition = listSkillDefinitions({ host }).find(
-      (entry) => entry.source === "omagents" && entry.id === "doctor"
-    )
-    const content = renderSkillForHost(definition, host).content
-    for (const stale of staleGuidance) {
-      assert.ok(!content.includes(stale), `${host} doctor must not retain ${stale}`)
-    }
-    for (const required of requiredGuidance) {
-      assert.ok(content.includes(required), `${host} doctor must explain ${required}`)
-    }
-    for (const tool of tools) {
-      assert.ok(content.includes(`\`${tool}\``), `${host} doctor must expose ${tool}`)
-    }
-    assert.match(content, /authentication/i, host)
-    assert.match(content, /invalid-parameter/i, host)
-    assert.match(content, /caller cancellation/i, host)
-    assert.match(content, /never print API key values or authorization headers/i, host)
-    assert.match(content, /bounded, redacted/i, host)
-    assert.doesNotMatch(content, /selects `exa` \(the default\)/i, host)
-  }
-})
-
-test("doctor checks configured routes, runtime providers, and keyed/keyless endpoints on every host", () => {
-  const staleGuidance = [
-    "`OMAGENTS_SEARCH_PROVIDER` selects `auto` (the default when `OMAGENTS_SEARCH_PROVIDER` is unset or empty), `exa`, or `keenable`.",
-    "Use the actual response's prepended `Provider: exa|keenable` and optional `Fallback: exa failed (<code>)` lines, or `_meta.omagents.provider` and `_meta.omagents.fallback`, as runtime provider/fallback evidence rather than configuration inference.",
-  ]
-
-  for (const host of ["opencode-v1", "opencode-v2", "codex", "dsh"]) {
-    const definition = listSkillDefinitions({ host }).find(
-      (entry) => entry.source === "omagents" && entry.id === "doctor"
-    )
-    const content = renderSkillForHost(definition, host).content
-    for (const stale of staleGuidance) {
-      assert.ok(!content.includes(stale), `${host} doctor must not retain ${stale}`)
-    }
-    for (const required of [
-      "OMAGENTS_SEARCH_PROVIDER",
-      "`exa`, `keenable`, or `youcom`",
-      "KEENABLE_API_KEY",
-      "https://api.keenable.ai/mcp",
-      "https://api.keenable.ai/mcp-public",
-      "X-API-Key",
-      "`youdotcom` with explicit You.com",
-      "YDC_API_KEY",
-      "https://api.you.com/mcp",
-      "https://api.you.com/mcp/free",
-      "Authorization: Bearer",
-      "configured route",
-      "runtime provider evidence",
-      "ordered two-fallback history",
-    ]) {
-      assert.ok(content.includes(required), `${host} doctor must check ${required}`)
-    }
   }
 })
 
@@ -457,7 +369,7 @@ test("pi rendering resolves packaged scripts and the Python base to absolute pat
 })
 
 test("pi material workflows use native background subagents instead of OpenCode Task", () => {
-  const ids = ["parallel-execution", "deep-research", "hyperplan", "doctor", "lsp-guide"]
+  const ids = ["deep-research", "hyperplan"]
   for (const id of ids) {
     const definition = listSkillDefinitions({ host: "pi" }).find((skill) => skill.id === id)
     assert.ok(definition, `pi discovery must include ${id}`)
@@ -470,14 +382,6 @@ test("pi material workflows use native background subagents instead of OpenCode 
       "pi"
     ).content
 
-  const parallel = render("parallel-execution")
-  assert.match(parallel, /parallel_status/)
-  assert.match(parallel, /cancel_task/)
-  assert.match(parallel, /\/ps/)
-  assert.match(parallel, /background/i)
-  assert.doesNotMatch(parallel, /\bTask\b/)
-  assert.doesNotMatch(parallel, /background:\s*true/)
-
   const research = render("deep-research")
   assert.match(research, /Pi Deep Research/)
   assert.match(research, /mcp__websearch__search/)
@@ -487,25 +391,14 @@ test("pi material workflows use native background subagents instead of OpenCode 
   const hyperplan = render("hyperplan")
   assert.match(hyperplan, /cancel_task/)
   assert.doesNotMatch(hyperplan, /DSH/)
-
-  const doctor = render("doctor")
-  assert.match(doctor, /pi --version/)
-  assert.match(doctor, /pi mcp list/)
-  assert.doesNotMatch(doctor, /DSH/)
-
-  const lsp = render("lsp-guide")
-  assert.match(lsp, /no native LSP/i)
-  assert.match(lsp, /grep/)
-  assert.match(lsp, /find/)
-  assert.doesNotMatch(lsp, /glob/)
 })
 
 test("listSkillDefinitions isolates one unreadable skill when onError is supplied", (t) => {
-  const doctor = listSkillDefinitions({ host: "dsh" }).find((skill) => skill.name === "doctor")
-  assert.ok(doctor)
+  const refactor = listSkillDefinitions({ host: "dsh" }).find((skill) => skill.name === "refactor")
+  assert.ok(refactor)
   const original = fs.readFileSync
   t.mock.method(fs, "readFileSync", function (file, ...args) {
-    if (file === doctor.path) throw new Error("unreadable doctor skill")
+    if (file === refactor.path) throw new Error("unreadable refactor skill")
     return original.call(this, file, ...args)
   })
   const failures = []
@@ -515,12 +408,12 @@ test("listSkillDefinitions isolates one unreadable skill when onError is supplie
       failures.push({ error, name })
     },
   })
-  assert.equal(definitions.length, 33)
+  assert.equal(definitions.length, 30)
   assert.equal(
-    definitions.some((skill) => skill.name === "doctor"),
+    definitions.some((skill) => skill.name === "refactor"),
     false
   )
   assert.equal(failures.length, 1)
-  assert.equal(failures[0].name, "doctor")
-  assert.match(failures[0].error.message, /unreadable doctor skill/)
+  assert.equal(failures[0].name, "refactor")
+  assert.match(failures[0].error.message, /unreadable refactor skill/)
 })

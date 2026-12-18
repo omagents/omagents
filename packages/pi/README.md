@@ -9,7 +9,7 @@
 OmAgents for [Pi](https://pi.dev) adds a durable background-job layer to Pi without replacing
 Pi's native tools or launching a second harness. Each `subagent` call starts a real `pi` child
 session, returns a Job Board ID immediately, and keeps its state on disk. One install also adds
-34 skills, the shared MCP catalog, and a persistent Python base.
+31 skills, the shared MCP catalog, and a persistent Python base.
 
 ![OmAgents for Pi — background subagents that survive the session](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/pi/pi-package-cover.png)
 
@@ -23,6 +23,7 @@ The installer delegates to `pi install npm:@omagents/omagents-pi@<exact-version>
 writes the package entry into `~/.pi/agent/settings.json`; this package never edits
 that file itself. Start a new Pi session afterwards.
 
+Pi `>=1.10.0 <2` is required, with Python 3.11+ on PATH for Python-backed skills.
 Only `--help` and `--version` are accepted. There is no positional host argument.
 
 ## 30-second demo
@@ -56,20 +57,21 @@ Pi is deliberately minimal: skills, MCP, and a TUI, with no built-in durable job
 layer. OmAgents adds one while keeping Pi's native tools and session semantics.
 
 - **Real `pi` children, not fake tasks.** Every subagent is a separate `pi` child
-  session with its own context. Completion, failure, and cancellation are decided by
-  the child process outcome, never by inactivity.
+  session with its own context. The actual child outcome determines completion;
+  inactivity alone never marks a task complete. The explicit no-outcome deadline
+  described below is the only inactivity-based failure.
 - **A Job Board that tells the truth.** Jobs persist to
   `<config-dir>/omagents/job-board.json`. Cancellation stays `cancelling` until the
   child exits. Restart Pi and unfinished jobs become `interrupted`, never
   `completed`. Terminal outcomes are injected once and stay `injected` because Pi
   has no acknowledgement boundary.
-- **The batteries, loaded lazily.** 34 skills (19 OmAgents + 15 pinned Superpowers),
-  the shared MCP catalog, PATH setup, and a first-use Python base — with skill bodies
-  and large MCP schemas kept out of the resident prompt.
+- **The batteries, loaded lazily.** 31 skills (16 OmAgents + 15 pinned Superpowers),
+  the shared MCP catalog, PATH setup, and a nonblocking first-session Python base —
+  with skill bodies and large MCP schemas kept out of the resident prompt.
 
 ## What it adds
 
-- **Skills:** 19 OmAgents and 15 pinned Superpowers skills through Pi's native lazy
+- **Skills:** 16 OmAgents and 15 pinned Superpowers skills through Pi's native lazy
   catalog. Pi advertises `name`, `description`, and path first; the rendered
   `SKILL.md` loads on demand. If a user-level skill directory (`<agent-dir>/skills`,
   `~/.agents/skills`) or, in a trusted project, a project directory (`.pi/skills`,
@@ -88,9 +90,13 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
   background on the first session; it never blocks startup, and only `jinja2` is
   automatic.
 - **Routing contract:** a compact Superpowers + OmAgents contract on each provider
-  request. The full `using-superpowers` body stays loadable through the catalog.
-  When another installed Superpowers Pi extension already injects its bootstrap
-  marker, OmAgents skips its own contract.
+  request offers guided routing without imposing a mandatory workflow; direct native
+  tool use remains the default. The full `using-superpowers` body stays loadable through
+  the catalog. For coexistence with upstream Superpowers, OmAgents carries its stable
+  bootstrap marker so upstream yields; if upstream runs first, OmAgents removes the
+  legacy full bootstrap before inserting the compact contract. This replaces and
+  unifies duplicate guidance rather than merely skipping OmAgents whenever a marker
+  is present.
 - **Background subagents:** `subagent`, `parallel_status`, `cancel_task`, and `/ps`.
   Each `subagent` call starts a real background `pi` child session and returns a Job
   Board ID immediately.
@@ -104,13 +110,13 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
 Records persist at `<config-dir>/omagents/job-board.json`, where the config directory
 is `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
 
-- Completion, failure, and cancellation are decided by the child process outcome,
-  never by inactivity. A child that produces no outcome within
-  `OMAGENTS_PI_TASK_TIMEOUT_MS` (default one hour; non-positive disables) is
-  `failed` with `CHILD_TIMEOUT`: the deadline sends `SIGTERM` and records the
-  failure, then `SIGKILL` follows five seconds later.
+- The actual child outcome determines completion; inactivity alone never marks a
+  task complete. A child that produces no outcome within the
+  explicit `OMAGENTS_PI_TASK_TIMEOUT_MS` deadline (default one hour; non-positive
+  disables) is recorded as `failed` with `CHILD_TIMEOUT`: the deadline sends
+  `SIGTERM`, then `SIGKILL` follows five seconds later.
 - Cancellation sends `SIGTERM`, escalates to `SIGKILL` after five seconds, and stays
-  `cancelling` until the child exits.
+  `cancelling` until the child exits; cancellation admission alone is not `cancelled`.
 - The profile has one durable writer: opening the Board claims
   `omagents/job-board.lock`. The lock is published atomically, and an unwritable
   config directory falls back to the same in-memory Board. Every save re-reads the
@@ -140,10 +146,18 @@ is `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
 Automatic search routing can disclose the same query or URL to Exa, Keenable, and
 You.com as eligible attempts occur. Choose an explicit provider to opt out.
 
+## Diagnostics
+
+Run `omagents-pi-doctor` for installation and MCP diagnostics, adding `--json` for
+structured health output. The standalone doctor/health CLI is read-only and offline by default;
+no model-invocable diagnostic skill is required. Native background execution, `/ps`,
+`parallel_status`, `cancel_task`, and codegraph through MCP remain directly available without a
+dedicated routing skill.
+
 ## Verification
 
 ```bash
-npm run build --workspace @omagents/omagents-dsh
+node --check packages/pi/src/extension.js
 npm test --workspace @omagents/omagents-pi
 ```
 

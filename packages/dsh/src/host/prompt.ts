@@ -8,6 +8,7 @@ import {
   JOB_BOARD_ACK,
   JOB_BOARD_PENDING_HEADING,
   JOB_BOARD_SENTINEL,
+  SKILL_ROUTING_POLICY,
 } from "@omagents/core"
 
 import type { DshJobBoard } from "./runtime.js"
@@ -48,26 +49,8 @@ When Superpowers skills request actions, use these native DSH equivalents:
 
 Keep dependent delegations sequential. Start only independent delegations together, and use each child's authoritative result before synthesis.`
 
-/**
- * Small always-on contract for the DSH controller. The full `using-superpowers`
- * body stays in the native catalog so it is paid for only when a model asks for it.
- */
-export const DSH_SUPERPOWERS_ROUTING_CONTRACT = `<EXTREMELY_IMPORTANT>
-You have superpowers.
-
-The using-superpowers controller contract is resident here. Do NOT load "using-superpowers" through the skill tool; load the specific skill that applies instead.
-
-## The Rule
-Invoke relevant or requested skills BEFORE any response or action, including clarifying questions, exploring the codebase, or checking files. If a skill turns out not to apply, continue normally. If a skill might apply, invoke it; do not rationalize skipping it.
-
-- "Let's build X" → invoke brainstorming first.
-- "Fix this bug" → invoke systematic-debugging first.
-- Process skills choose the approach; implementation skills carry it out.
-- Announce "Using [skill] to [purpose]" and follow the selected skill exactly. If it has a checklist, create a todo per item.
-- Skills evolve; invoke the current version instead of relying on memory.
-
-User instructions (CLAUDE.md, AGENTS.md, direct requests) take precedence over skills, which override default behavior.
-</EXTREMELY_IMPORTANT>`
+/** Small always-on guided routing contract for the DSH controller. */
+export const DSH_SUPERPOWERS_ROUTING_CONTRACT = SKILL_ROUTING_POLICY
 
 /** Build the DSH-native resident contract and tool mapping. */
 export function buildDshSuperpowersBootstrap(): string {

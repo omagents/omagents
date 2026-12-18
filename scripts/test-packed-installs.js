@@ -10,6 +10,7 @@ import { prepareCleanRoom } from "./packed-harness.js"
 const HOST_PROBE = String.raw`
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -59,7 +60,7 @@ assertCompleteSearchProxy(corePaths.searchProxyDir)
 assertSearchProxyHandshake(corePaths.searchProxyEntry)
 
 const definitions = core.listSkillDefinitions({ host: "dsh" })
-assert.equal(definitions.filter((skill) => skill.source === "omagents").length, 19)
+assert.equal(definitions.filter((skill) => skill.source === "omagents").length, 16)
 assert.equal(definitions.filter((skill) => skill.source === "superpowers").length, 15)
 for (const definition of definitions) {
   const rendered = core.renderSkillForHost(definition, "dsh")
@@ -85,7 +86,65 @@ const v1 = await opencode.default.server({
 })
 const v1Config = { skills: { paths: [] }, mcp: {} }
 await v1.config(v1Config)
-assert.ok(v1Config.skills.paths.some((entry) => fs.realpathSync(entry).startsWith(fs.realpathSync(corePackage) + path.sep)))
+assert.equal(v1Config.skills.paths.length, 1, "V1 must register only its materialized catalog")
+const v1Directory = v1Config.skills.paths[0]
+const coreVersion = JSON.parse(fs.readFileSync(path.join(corePackage, "package.json"), "utf8")).version
+const v1VersionRoot = path.join(storage, "rendered-skills", coreVersion)
+assert.equal(path.dirname(v1Directory), v1VersionRoot)
+assert.match(path.basename(v1Directory), /^[a-f0-9]{64}$/)
+const versionEntries = fs.readdirSync(v1VersionRoot, { withFileTypes: true })
+const digestGenerations = versionEntries.filter((entry) => entry.isDirectory() && /^[a-f0-9]{64}$/.test(entry.name))
+assert.equal(digestGenerations.length, 1, "exactly one versioned content-digest generation is published")
+assert.equal(digestGenerations[0].name, path.basename(v1Directory))
+assert.equal(versionEntries.some((entry) => entry.name.startsWith(".staging-") || entry.name.startsWith(".invalid-") || entry.name.endsWith(".lock")), false, "no temporary generation remains registered or on disk")
+for (const entry of v1Config.skills.paths) {
+  assert.equal(fs.realpathSync(entry).startsWith(fs.realpathSync(corePackage) + path.sep), false, "V1 must not register raw bundled skill paths")
+}
+
+const v1Definitions = core.listSkillDefinitions({ host: "opencode-v1" })
+assert.equal(v1Definitions.length, 31)
+const v1Ids = v1Definitions.map((definition) => definition.id).sort()
+const manifest = JSON.parse(fs.readFileSync(path.join(v1Directory, ".manifest.json"), "utf8"))
+assert.equal(manifest.schemaVersion, 2)
+assert.equal(manifest.coreVersion, coreVersion)
+assert.equal(manifest.host, "opencode-v1")
+assert.equal(manifest.contentDigest, path.basename(v1Directory))
+assert.deepEqual(Object.keys(manifest.skills).sort(), v1Ids)
+const expectedV1Files = [".manifest.json", ...v1Ids.map((id) => id + "/SKILL.md"), ...Object.keys(manifest.resources)].sort()
+const expectedV1Directories = new Set()
+for (const relative of expectedV1Files) {
+  const parts = relative.split("/")
+  for (let index = 1; index < parts.length; index += 1) expectedV1Directories.add(parts.slice(0, index).join("/"))
+}
+const actualV1Files = []
+const actualV1Directories = []
+const walkV1 = (directory, relativeDirectory = "") => {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const absolute = path.join(directory, entry.name)
+    const relative = relativeDirectory ? relativeDirectory + "/" + entry.name : entry.name
+    assert.equal(entry.isSymbolicLink(), false, relative + " must not be a symlink")
+    if (entry.isDirectory()) {
+      actualV1Directories.push(relative)
+      walkV1(absolute, relative)
+    } else {
+      assert.equal(entry.isFile(), true, relative + " must be a regular file")
+      actualV1Files.push(relative)
+    }
+  }
+}
+walkV1(v1Directory)
+assert.deepEqual(actualV1Files.sort(), expectedV1Files)
+assert.deepEqual(actualV1Directories.sort(), [...expectedV1Directories].sort())
+for (const definition of v1Definitions) {
+  const skill = manifest.skills[definition.id]
+  assert.equal(skill.source, definition.source, definition.id + " source")
+  const content = fs.readFileSync(path.join(v1Directory, definition.id, "SKILL.md"), "utf8")
+  assert.equal(skill.digest, crypto.createHash("sha256").update(content, "utf8").digest("hex"), definition.id + " digest")
+}
+for (const [relative, digest] of Object.entries(manifest.resources)) {
+  const content = fs.readFileSync(path.join(v1Directory, ...relative.split("/")))
+  assert.equal(digest, crypto.createHash("sha256").update(content).digest("hex"), relative + " digest")
+}
 assert.ok(v1Config.mcp.context7)
 assert.ok(v1Config.mcp.websearch)
 
@@ -229,7 +288,7 @@ assert.equal(fs.existsSync(path.join(pluginRoot, "skills", "_shared", "scripts",
 assert.match(fs.readFileSync(path.join(home, ".codex", "config.toml"), "utf8"), /\[plugins\."omagents@omagents"\]/)
 assert.match(
   fs.readFileSync(path.join(home, ".codex", "config.toml"), "utf8"),
-  /\[skills\]\n# omagents: 34 bundled skills exceed the 2% default catalog budget\nmax_context_tokens = 10000/,
+  /\[skills\]\n# omagents: 31 bundled skills exceed the 2% default catalog budget\nmax_context_tokens = 10000/,
   "packed Codex installer must raise the skills catalog budget when unset"
 )
 const codexProxyDir = path.join(pluginRoot, "mcp-servers", "search-proxy")
@@ -247,7 +306,7 @@ for (const name of ["@omagents/core", "@omagents/omagents", "@omagents/omagents-
 console.log(JSON.stringify({
   coreAssets: true,
   bundledSuperpowers: 15,
-  omagentsSkills: 19,
+  omagentsSkills: 16,
   openCodeV1: true,
   openCodeV2: true,
   coreDurableModules: Object.keys(coreDurableModules).length,
@@ -322,12 +381,12 @@ for (const provider of skillProviders) {
   const observation = await provider.list({})
   listedSkills.push(...(Array.isArray(observation) ? observation : observation.candidates))
 }
-assert.equal(listedSkills.length, 34)
-const parallel = listedSkills.find((skill) => skill.name === "parallel-execution")
-assert.ok(parallel)
-const loadedParallel = await skillProviders.find((provider) => provider.name === parallel.provider).get(parallel, {})
-assert.ok(loadedParallel)
-assert.match(loadedParallel.content, /native DSH subagents/)
+assert.equal(listedSkills.length, 31)
+const nativeWorkflow = listedSkills.find((skill) => skill.name === "deep-research")
+assert.ok(nativeWorkflow)
+const loadedNativeWorkflow = await skillProviders.find((provider) => provider.name === nativeWorkflow.provider).get(nativeWorkflow, {})
+assert.ok(loadedNativeWorkflow)
+assert.match(loadedNativeWorkflow.content, /native DSH/)
 assert.ok(tools.has("parallel_status"))
 assert.ok(commands.has("ps"))
 const job = runtime.board.registerLaunch({ host: "dsh", hostTaskId: "packed-loader", parentSessionId: "packed-parent", childName: "packed-loader", agent: "spawn", description: "Packed Loader smoke" })
@@ -410,7 +469,7 @@ const discovered = await handlers.get("resources_discover")({ reason: "startup" 
 const skillDirectories = fs
   .readdirSync(discovered.skillPaths[0], { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
-assert.equal(skillDirectories.length, 34)
+assert.equal(skillDirectories.length, 31)
 assert.match(
   fs.readFileSync(path.join(discovered.skillPaths[0], "deep-research", "SKILL.md"), "utf8"),
   /Pi Deep Research/
@@ -505,7 +564,7 @@ test(
       assert.deepEqual(result, {
         coreAssets: true,
         bundledSuperpowers: 15,
-        omagentsSkills: 19,
+        omagentsSkills: 16,
         openCodeV1: true,
         openCodeV2: true,
         coreDurableModules: 2,
@@ -524,7 +583,7 @@ test(
     await t.test("packed Pi registers its extension, lazy skills, tools, and Board", async () => {
       const result = await runProbe("pi-clean-room-probe", PI_PROBE, summary.hostProject)
       assert.equal(result.piExtension, true)
-      assert.equal(result.skills, 34)
+      assert.equal(result.skills, 31)
       assert.ok(result.mcpServers >= 4)
       assert.equal(result.board, true)
       assert.equal(result.contract, true)
@@ -533,7 +592,7 @@ test(
     await t.test("packed DSH uses the real Loader and serves its built Client", async () => {
       const result = await runProbe("dsh-clean-room-probe", DSH_PROBE, summary.profileDirectory)
       assert.equal(result.realLoader, true)
-      assert.equal(result.skills, 34)
+      assert.equal(result.skills, 31)
       assert.equal(result.clientServed, true)
       assert.equal(result.prepareScriptsRun, 0)
       assert.equal(result.clientArtifact, summary.clientArtifact)

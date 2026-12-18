@@ -28,6 +28,9 @@ from pathlib import Path
 from typing import Any
 
 from layout import LayoutError, ResearchLayout, checkpoint_workspace_matches
+from plan import MODE_BUDGETS
+import triggers
+from validate import _validate_usage
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 LOOP_ENGINE = SKILL_DIR.parent / "_shared" / "scripts" / "loop_engine.py"
@@ -57,6 +60,10 @@ def _current_date_string() -> str:
 def _current_year() -> str:
     """Return the current year as a string."""
     return str(datetime.now(timezone.utc).year)
+
+
+def _currency_required(query: str) -> bool:
+    return triggers.requires_currency(query)
 
 
 def _search_context() -> str:
@@ -146,8 +153,10 @@ def _pre_findings_path(layout: ResearchLayout, task_id: str) -> Path:
     return candidate
 
 
-def _load_validated_pre_findings(layout: ResearchLayout, task_id: str) -> dict[str, Any]:
-    """Require a schema-valid, explicitly matching pre-findings object."""
+def _load_validated_pre_findings(
+    layout: ResearchLayout, task_id: str, mode: str | None = "standard"
+) -> dict[str, Any]:
+    """Require matching pre-findings, explicit empty outcomes, and mode budgets."""
     path = _pre_findings_path(layout, task_id)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -171,6 +180,71 @@ def _load_validated_pre_findings(layout: ResearchLayout, task_id: str) -> dict[s
         raise LayoutError("Pre-research sources must be an array of strings")
     if not isinstance(data.get("summary"), str):
         raise LayoutError("Pre-research summary must be a string")
+
+    candidate_names: set[str] = set()
+    for index, candidate in enumerate(data["candidates"]):
+        name = candidate.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise LayoutError(f"Pre-research candidate {index} requires a non-blank name")
+        identity = name.strip().casefold()
+        if identity in candidate_names:
+            raise LayoutError(f"Duplicate pre-research candidate name: {name.strip()!r}")
+        candidate_names.add(identity)
+        if "source" in candidate and (
+            not isinstance(candidate["source"], str) or not candidate["source"].strip()
+        ):
+            raise LayoutError(f"Pre-research candidate {index} has a blank source")
+    source_identities = [source.strip() for source in data["sources"]]
+    if any(not source for source in source_identities):
+        raise LayoutError("Pre-research sources must be non-blank strings")
+    if len(set(source_identities)) != len(source_identities):
+        raise LayoutError("Duplicate pre-research sources are not valid coverage")
+
+    source_references = set(data["sources"])
+    source_references.update(
+        candidate["source"].strip()
+        for candidate in data["candidates"]
+        if isinstance(candidate.get("source"), str) and candidate["source"].strip()
+    )
+    if (data["candidates"] or data["sources"]) and not source_references:
+        raise LayoutError("Completed pre-research evidence requires at least one source reference")
+
+    empty = not data["candidates"] and not data["sources"]
+    outcome = data.get("outcome")
+    if "outcome" in data and (
+        not isinstance(outcome, dict)
+        or outcome.get("status") not in {"completed", "no_evidence"}
+    ):
+        raise LayoutError("Pre-research outcome must be an object with status completed or no_evidence")
+    if empty:
+        if not isinstance(outcome, dict) or outcome.get("status") != "no_evidence":
+            raise LayoutError(
+                "Empty pre-research evidence requires an explicit no_evidence outcome"
+            )
+        if not isinstance(outcome.get("reason"), str) or not outcome["reason"].strip():
+            raise LayoutError("Pre-research no_evidence requires a reason")
+        queries = outcome.get("attempted_queries")
+        if (
+            not isinstance(queries, list)
+            or not queries
+            or any(not isinstance(query, str) or not query.strip() for query in queries)
+        ):
+            raise LayoutError("Pre-research no_evidence requires attempted_queries")
+    elif isinstance(outcome, dict) and outcome.get("status") == "no_evidence":
+        raise LayoutError("Pre-research no_evidence cannot include candidates or sources")
+
+    if mode is not None:
+        if mode not in MODE_BUDGETS:
+            raise LayoutError(f"Invalid pre-research mode: {mode}")
+        result = {"valid": True, "errors": [], "warnings": []}
+        _validate_usage(data, {"config": {"budgets": MODE_BUDGETS[mode]}}, result)
+        if len(source_references) > MODE_BUDGETS[mode]["max_sources"]:
+            result["errors"].append(
+                f"Pre-research source count {len(source_references)} exceeds "
+                f"{MODE_BUDGETS[mode]['max_sources']}"
+            )
+        if result["errors"]:
+            raise LayoutError("; ".join(result["errors"]))
     return data
 
 
@@ -250,6 +324,7 @@ def initialization_required(layout: ResearchLayout, query: str) -> bool:
         recovered.setdefault("phase", "pre_research")
         recovered.setdefault("query", query)
         recovered.setdefault("max_pre_loops", DEFAULT_MAX_PRE_LOOPS)
+        recovered.setdefault("mode", "standard")
         recovered.setdefault("workspace", str(layout.workspace))
         recovered.setdefault("started_at", datetime.now(timezone.utc).isoformat())
         recovered["initialized"] = True
@@ -292,17 +367,17 @@ def _workspace_pre_findings_dir(workspace: Path) -> Path:
     return d
 
 
-def _load_pre_findings(workspace: Path) -> list[dict[str, Any]]:
-    """Load all pre-research finding files."""
-    d = _workspace_pre_findings_dir(workspace)
+def _load_pre_findings(
+    workspace: Path, mode: str | None = "standard"
+) -> list[dict[str, Any]]:
+    """Validate every durable discovery object before counting its coverage."""
+    layout = ResearchLayout.resolve(workspace)
+    directory = layout.pre_findings_dir
+    if not directory.exists():
+        return []
     findings: list[dict[str, Any]] = []
-    for path in sorted(d.glob("*.json")):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                findings.append(data)
-        except (json.JSONDecodeError, OSError):
-            continue
+    for path in sorted(directory.glob("*.json")):
+        findings.append(_load_validated_pre_findings(layout, path.stem, mode=mode))
     return findings
 
 
@@ -316,19 +391,21 @@ def cmd_init(args: argparse.Namespace) -> int:
     query = args.query
     max_loops = args.max_loops
     date_str = _current_date_string()
+    description = (
+        f"Current date: {date_str}. Search for current information about '{query}'. "
+        "Identify relevant entities, versions, vendors/creators, and differentiators "
+        "from recent primary sources; do not rely on training data."
+        if _currency_required(query)
+        else f"Map the landscape relevant to '{query}' without adding a current-year filter "
+        "unless the query or a source requires it. Identify entities, vendors/creators, "
+        "and differentiators from appropriate primary sources; do not rely on training data."
+    )
 
     initial_tasks = [
         {
             "task_id": "pre-1",
             "focus": f"Broad landscape scan: {query}",
-            "description": (
-                f"Current date: {date_str}. "
-                f"Search the web for the current state of '{query}' as of {date_str}. "
-                "Identify ALL major entities (models, frameworks, projects, tools, etc.), "
-                "their latest versions, vendors/creators, and key differentiators. "
-                "Focus on information from the last 6 months. "
-                "Do NOT rely on training data - search for the most recent sources."
-            ),
+            "description": description,
             "iteration": 0,
         }
     ]
@@ -346,6 +423,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "phase": "pre_research",
         "query": query,
         "max_pre_loops": max_loops,
+        "mode": getattr(args, "mode", "standard"),
         "workspace": str(layout.workspace),
         "started_at": datetime.now(timezone.utc).isoformat(),
         "initialized": True,
@@ -406,17 +484,26 @@ def cmd_complete(args: argparse.Namespace) -> int:
     """Mark a pre-research task complete."""
     result = args.result if args.result else "Pre-research search completed"
     layout = ResearchLayout.resolve(args.workspace)
-    _load_pre_research_state(layout)
-    _load_validated_pre_findings(layout, args.task_id)
-    _run_loop([
-        sys.executable,
-        str(LOOP_ENGINE),
-        "complete",
-        layout.loop_skill(pre=True),
+    state = _load_pre_research_state(layout) or {}
+    mode = state.get("mode") if state else None
+    evidence = _load_validated_pre_findings(layout, args.task_id, mode=mode)
+    from leases import complete_task
+
+    outcome = "completed" if evidence.get("candidates") or evidence.get("sources") else "no_evidence"
+    complete_task(
+        layout,
         args.task_id,
-        result,
-    ], layout)
-    print(f"Pre-research task {args.task_id} completed.")
+        outcome=outcome,
+        result=result,
+        evidence_path=_pre_findings_path(layout, args.task_id),
+        dispatch_id=getattr(args, "dispatch_id", None),
+        require_lease=False,
+        pre=True,
+        max_seconds=MODE_BUDGETS[mode]["max_seconds"] if mode is not None else None,
+        evidence=evidence,
+        evidence_bytes=_pre_findings_path(layout, args.task_id).read_bytes(),
+    )
+    print(f"Pre-research task {args.task_id} completed with outcome {outcome}.")
     return 0
 
 
@@ -493,15 +580,21 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     max_loops = state.get("max_pre_loops", DEFAULT_MAX_PRE_LOOPS)
 
     durable_loop_count = _durable_pre_loop_count(layout)
-    findings = _load_pre_findings(workspace)
+    findings = _load_pre_findings(workspace, mode=state.get("mode"))
 
     all_candidates: list[dict[str, Any]] = []
     all_sources: list[str] = []
+    seen_names: set[str] = set()
     for f in findings:
-        all_candidates.extend(f.get("candidates", []))
-        for s in f.get("sources", []):
-            if s not in all_sources:
-                all_sources.append(s)
+        for candidate in f.get("candidates", []):
+            identity = candidate.get("name", "").strip().casefold()
+            if identity and identity not in seen_names:
+                seen_names.add(identity)
+                all_candidates.append(candidate)
+        for source in f.get("sources", []):
+            identity = source.strip()
+            if identity and identity not in all_sources:
+                all_sources.append(identity)
 
     persisted_loop_count = state.get("loops_completed", 0)
     if type(persisted_loop_count) is not int or persisted_loop_count < 0:
@@ -545,12 +638,14 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             "task_id": f"pre-{next_loop + 1}",
             "focus": f"Targeted supplemental scan (loop {next_loop}): {state['query']}",
             "description": (
-                f"Current date: {date_str}. "
-                f"Search for additional entities or updates not yet found for '{state['query']}' as of {date_str}. "
+                f"Current date: {date_str}. Search for additional entities or updates for "
+                f"'{state['query']}' using appropriately current sources. "
+                if _currency_required(state["query"])
+                else f"Search for additional relevant entities for '{state['query']}' "
+                "without adding a current-year filter unless a source requires it. "
+            ) + (
                 f"Current candidates: {', '.join(c.get('name', '') for c in all_candidates[:10])}. "
-                "Look for emerging or niche players, recent version updates, or regional variants "
-                "that may have been missed in previous searches. "
-                "Do NOT rely on training data - search for the most recent sources."
+                "Do not rely on training data."
             ),
             "iteration": next_loop,
         }
@@ -596,7 +691,7 @@ def cmd_finalize(args: argparse.Namespace) -> int:
             pre_research = None
 
     if pre_research is None:
-        findings = _load_pre_findings(workspace)
+        findings = _load_pre_findings(workspace, mode=state.get("mode"))
         all_candidates: list[dict[str, Any]] = []
         all_sources: list[str] = []
         summaries: list[str] = []
@@ -623,6 +718,10 @@ def cmd_finalize(args: argparse.Namespace) -> int:
             "sources": all_sources,
             "loops_completed": state.get("loops_completed", 0),
             "finding_count": len(findings),
+            "outcomes": {
+                str(f.get("task_id", "unknown")): f["outcome"]
+                for f in findings if isinstance(f.get("outcome"), dict)
+            },
         }
         _atomic_write_json(output_path, pre_research)
 
@@ -679,6 +778,7 @@ def main() -> int:
     init_parser.add_argument("--query", "-q", required=True, help="Research query")
     init_parser.add_argument("--workspace", "-w", required=True, help="Workspace directory")
     init_parser.add_argument("--max-loops", type=int, default=DEFAULT_MAX_PRE_LOOPS, help="Max pre-research loops")
+    init_parser.add_argument("--mode", choices=["quick", "standard", "deep"], default="standard")
     init_parser.set_defaults(func=cmd_init)
 
     next_parser = subparsers.add_parser("next", help="Get next pending task")
@@ -688,6 +788,7 @@ def main() -> int:
     complete_parser = subparsers.add_parser("complete", help="Mark task complete")
     complete_parser.add_argument("task_id", help="Task ID to complete")
     complete_parser.add_argument("--result", "-r", default="", help="Completion result")
+    complete_parser.add_argument("--dispatch-id", help="Expected active dispatch lease identity")
     complete_parser.add_argument("--workspace", "-w", required=True, help="Workspace directory")
     complete_parser.set_defaults(func=cmd_complete)
 

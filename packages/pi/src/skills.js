@@ -127,12 +127,12 @@ function resolveCoreVersion(core) {
 }
 
 function hashContent(content) {
-  return crypto.createHash("sha256").update(content, "utf8").digest("hex")
+  return crypto.createHash("sha256").update(content).digest("hex")
 }
 
 function fileMatches(target, digest) {
   try {
-    return hashContent(fs.readFileSync(target, "utf8")) === digest
+    return hashContent(fs.readFileSync(target)) === digest
   } catch {
     return false
   }
@@ -151,7 +151,7 @@ function readManifest(directory) {
 function writeAtomic(target, content) {
   fs.mkdirSync(path.dirname(target), { recursive: true })
   const temporary = `${target}.${process.pid}.${crypto.randomUUID()}.tmp`
-  fs.writeFileSync(temporary, content, { encoding: "utf8", mode: 0o600 })
+  fs.writeFileSync(temporary, content, { mode: 0o600 })
   fs.rmSync(target, { force: true })
   fs.renameSync(temporary, target)
 }
@@ -161,6 +161,53 @@ function removeDirectory(directory) {
     fs.rmSync(directory, { recursive: true, force: true })
   } catch {
     // A cache directory that cannot be removed stays and is retried next session.
+  }
+}
+
+const ASSET_DIRECTORIES = ["scripts", "templates", "agents", "references", "prompts"]
+
+function collectAssetFiles(root) {
+  const files = []
+  for (const directoryName of ASSET_DIRECTORIES) {
+    const assetRoot = path.join(root, directoryName)
+    if (!fs.existsSync(assetRoot)) continue
+    const pending = [assetRoot]
+    while (pending.length > 0) {
+      const directory = pending.pop()
+      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        if (entry.name === "__pycache__") continue
+        const source = path.join(directory, entry.name)
+        if (entry.isDirectory()) {
+          pending.push(source)
+        } else if (entry.isFile() && !entry.name.endsWith(".pyc")) {
+          const contents = fs.readFileSync(source)
+          files.push({
+            relative: path.relative(root, source).split(path.sep).join("/"),
+            source,
+            contents,
+            digest: hashContent(contents),
+          })
+        }
+      }
+    }
+  }
+  return files.sort((left, right) => left.relative.localeCompare(right.relative))
+}
+
+function assetsMatch(skillDirectory, expected) {
+  const actual = collectAssetFiles(skillDirectory)
+  return (
+    actual.length === expected.length &&
+    actual.every(
+      (file, index) =>
+        file.relative === expected[index].relative && file.digest === expected[index].digest
+    )
+  )
+}
+
+function writeAssets(skillDirectory, assets) {
+  for (const file of assets) {
+    writeAtomic(path.join(skillDirectory, ...file.relative.split("/")), file.contents)
   }
 }
 
@@ -204,11 +251,24 @@ export function materializePiSkills({
     }
     try {
       const rendered = core.renderSkillForHost(definition, "pi")
-      const digest = hashContent(rendered.content)
-      const target = path.join(directory, definition.id, "SKILL.md")
-      const unchanged = previous?.skills?.[definition.id] === digest && fileMatches(target, digest)
+      const assets = collectAssetFiles(definition.directory)
+      const contentDigest = hashContent(rendered.content)
+      const digest = hashContent(
+        JSON.stringify({
+          content: contentDigest,
+          assets: assets.map(({ relative, digest }) => ({ relative, digest })),
+        })
+      )
+      const skillDirectory = path.join(directory, definition.id)
+      const target = path.join(skillDirectory, "SKILL.md")
+      const unchanged =
+        previous?.skills?.[definition.id] === digest &&
+        fileMatches(target, contentDigest) &&
+        assetsMatch(skillDirectory, assets)
 
       if (!unchanged) {
+        removeDirectory(skillDirectory)
+        writeAssets(skillDirectory, assets)
         writeAtomic(target, rendered.content)
         written.push(definition.id)
       }

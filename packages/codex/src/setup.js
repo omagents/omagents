@@ -147,7 +147,7 @@ const MARKER_END = "# <<< omagents <<<"
 // descriptions are omitted, causing entire skills to be omitted on models with
 // unknown context windows. `skills.max_context_tokens` raises the budget
 // (documented cap: 10000 tokens).
-const SKILLS_BUDGET_COMMENT = "# omagents: 34 bundled skills exceed the 2% default catalog budget"
+const SKILLS_BUDGET_COMMENT = "# omagents: 31 bundled skills exceed the 2% default catalog budget"
 const SKILLS_BUDGET_ASSIGNMENT = "max_context_tokens = 10000"
 
 // Section prefixes to strip (matches header and all sub-tables)
@@ -174,7 +174,7 @@ function stripManagedSections(config) {
 }
 
 /**
- * Ensure the skills catalog budget covers all 34 bundled skills.
+ * Ensure the skills catalog budget covers all 31 bundled skills.
  *
  * A user-set budget is never touched. When the user already has a `[skills]`
  * table or top-level dotted `skills.*` keys, the assignment is inserted into
@@ -341,7 +341,7 @@ export async function installCodex(options = {}) {
     if (definition.source === "superpowers") {
       copyDir(definition.directory, skillDestDir)
     } else {
-      for (const subdir of ["scripts", "templates", "agents"]) {
+      for (const subdir of ["scripts", "templates", "agents", "references", "prompts"]) {
         const subdirSrc = path.join(definition.directory, subdir)
         if (fs.existsSync(subdirSrc)) copyDir(subdirSrc, path.join(skillDestDir, subdir))
       }
@@ -375,7 +375,7 @@ export async function installCodex(options = {}) {
   console.log(`[omagents] Updated ${configPath}`)
   if (budgetWritten) {
     console.log(
-      "[omagents] Skills catalog budget set to 10000 tokens (34 bundled skills exceed the 2% default)"
+      "[omagents] Skills catalog budget set to 10000 tokens (31 bundled skills exceed the 2% default)"
     )
   }
 

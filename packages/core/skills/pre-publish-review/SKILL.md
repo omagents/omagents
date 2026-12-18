@@ -1,82 +1,61 @@
 ---
 name: pre-publish-review
-description: "Pre-publish release gate using a durable loop workflow. Checks version, changelog, tests, lint, Python scripts, git status, and docs before publishing. Trigger when the user says 'pre-publish', 'release check', 'ready to publish', or before running npm publish."
+description: "Use when the user asks for a pre-publish or release-readiness check; run the project's declared release gates and a side-effect-free publication plan, never a substitute LLM checklist or unauthorized publish."
 ---
 
-# Pre-Publish Review (Loop Engine)
+# Pre-Publish Review: Invoke the Project's Real Gates
 
-A durable checklist that verifies everything is ready before publishing. Each check is processed, verified, and marked complete before moving to the next.
+This skill is a thin wrapper around project-declared release automation. It does not define a second, weaker release policy. "Ready to publish", a successful merge, and a publication plan are not authorization to publish.
 
-## When to Use
+## 1. Identify the Project and Its Declared Workflow
 
-- User says "pre-publish", "release check", "ready to publish"
-- Before running `npm publish`
-- Before pushing a version tag
-- Verifying release readiness
+Confirm the project root and read its package/build manifests, CI configuration, release scripts, and contributor/release documentation. Select the repository's own declared release gate and publication workflow; preserve its required order and environment. Do not substitute a generic version/changelog/test/docs checklist assembled by the model.
 
-## Loop Workflow
+Do not create a task queue or subagents for release checks. The release automation owns check selection, retries, timeouts, cleanliness requirements, artifact inspection, and registry policy.
 
-### Phase 1: Build Task Queue
+## 2. OmAgents Repository
 
-```bash
-loop_engine.py init pre-publish-review '[
-  {"check": "version", "description": "Verify package.json version is correct and not already published"},
-  {"check": "changelog", "description": "Verify CHANGELOG.md has entry for current version"},
-  {"check": "tests", "description": "Run node --test tests/*.test.js"},
-  {"check": "lint", "description": "Run npx prettier --check on JS files"},
-  {"check": "python", "description": "Run py_compile on all Python scripts"},
-  {"check": "git-status", "description": "Verify clean git working tree"},
-  {"check": "docs", "description": "Verify README and AGENTS.md are up to date"}
-]'
-```
-
-### Phase 2: Execute Loop
-
-Repeat until `next` returns `null`:
-
-**Step 1: Get next task**
-```bash
-loop_engine.py next pre-publish-review
-```
-
-**Step 2: Execute the check**
-
-| Check | How to verify |
-|-------|--------------|
-| `version` | `node -e "console.log(require('./package.json').version)"` then check `npm view @omagents/omagents versions` to ensure not already published |
-| `changelog` | Read CHANGELOG.md, verify there's an entry for the current version |
-| `tests` | `node --test tests/*.test.js` -- all must pass |
-| `lint` | `npx prettier --check ".opencode/plugins/*.js" "tests/*.js"` |
-| `python` | `python3 -m py_compile packages/core/skills/deep-research/scripts/*.py packages/core/skills/_shared/scripts/loop_engine.py` |
-| `git-status` | `git status --porcelain` must be empty |
-| `docs` | Verify README.md and AGENTS.md reference correct version, skill count, etc. |
-
-**Step 3: Record result**
-
-If check passes:
-```bash
-loop_engine.py complete pre-publish-review <id> "PASS: all 26 tests passed"
-```
-
-If check fails:
-```bash
-loop_engine.py fail pre-publish-review <id> "FAIL: 2 tests failed"
-```
-
-### Phase 3: Report
+When the root is this OmAgents monorepo (the private workspace with `scripts/check-release.js` and `scripts/publish-all.js`), run the complete declared gate from the root:
 
 ```bash
-loop_engine.py summary pre-publish-review
+npm run release:check
 ```
 
-Present the summary. If any checks failed or are blocked, list what needs to be fixed before publishing.
+This is the authoritative build/test/pack/packed-install/browser release gate configured by the project. Do not replace it with isolated tests, claim success from a subset, or bypass its clean-tree requirement for a publication decision.
 
-**Only proceed with `npm publish` when all checks are completed.**
+After that gate passes, inspect the side-effect-free publication plan:
 
-## Rules
+```bash
+node scripts/publish-all.js
+```
 
-- **Never skip a failed check** -- fix the issue or mark as blocked
-- **Run checks in order** -- version first, docs last
-- **If git-status fails**, commit or stash before continuing
-- **If tests fail**, do not publish -- fix the tests first
-- **If version is already published**, bump the version before continuing
+Without `--execute`, this command prints a plan only; it does not publish. Report the gate result, planned package order/versions, any remaining release authorization, and the fact that nothing was published.
+
+Actual publication is a separate operation. Only a separate, explicit user instruction to publish the inspected artifacts can authorize:
+
+```bash
+node scripts/publish-all.js --execute
+```
+
+Never add `--execute` because the user asked for a review, said the project was ready, approved a merge, or supplied a version. The executable publication workflow rechecks its own gates and artifact/registry preconditions; do not invoke direct per-package `npm publish` commands around it.
+
+## 3. Other Projects
+
+Run the exact checks and release-plan command declared by that project's CI/release workflow. Examples of sources of truth include a package manifest's `release:check`/release scripts, a just/task runner target, a CI workflow, or documented release tooling. Use the project's chosen package manager and working directory rather than translating to npm by habit.
+
+- If the project declares only a verification gate, run it and stop before release.
+- If it declares a dry-run/plan mode, use that mode and identify it as non-publishing.
+- If no release gate is declared, report that release readiness is undefined and ask the user to designate the authoritative workflow. Do not invent a weaker checklist and then label the project publishable.
+- Any actual release, tag, version mutation, registry publish, or deployment requires its own explicit authorization and the project's declared command.
+
+## 4. Failure and Reporting
+
+A deterministic failure is a failed gate, not a task to retry with altered wording. Stop the publication path, report the exact command, exit status, and relevant failure output, and fix the underlying cause only when requested. After a fix, rerun the complete declared gate as required by the project. Follow only retry behavior already implemented by the release automation; never convert failures into an LLM retry queue.
+
+Distinguish these outcomes in the final report:
+
+- `gate passed` / `gate failed`;
+- `publication plan inspected` / `no plan available`;
+- `not published` / `published only under explicit authorization`, with readback evidence from the declared workflow.
+
+Never infer registry publication, a tag, or a GitHub release from a plan or merge.

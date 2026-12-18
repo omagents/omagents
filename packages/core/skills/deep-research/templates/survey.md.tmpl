@@ -90,12 +90,6 @@ This report synthesizes findings from multiple sources to answer the research qu
 {% endfor %}
 {% endif %}
 
-{% if insights.consensus %}
-### Consensus
-
-A majority ({{ insights.high_relevance_pct|percent }}) of findings are marked high-relevance, suggesting broad agreement on the core patterns described.
-{% endif %}
-
 {% if svg.confidence_bars %}
 
 ### Confidence Distribution Chart
@@ -130,6 +124,23 @@ A majority ({{ insights.high_relevance_pct|percent }}) of findings are marked hi
 
 {% endif %}
 
+{% if semantic_review %}
+## Parent Semantic Review
+
+{{ semantic_review.summary }}
+
+{% for dimension in ["conflicts", "source_independence", "additional_gaps"] %}
+{% if semantic_review[dimension] %}
+### {{ dimension.replace("_", " ")|title }}
+
+{% for judgment in semantic_review[dimension] %}
+- {{ judgment }}
+{% endfor %}
+{% endif %}
+{% endfor %}
+
+{% endif %}
+
 ## Open Questions / Gaps
 
 {% if gaps %}
@@ -146,7 +157,7 @@ _No major gaps identified._
 ### Web
 
 {% for url in sources.web %}
-- {{ url }}
+- [{{ url.id }}] {{ url.source }}
 {% endfor %}
 {% endif %}
 
@@ -154,7 +165,7 @@ _No major gaps identified._
 ### GitHub Repositories
 
 {% for repo in sources.github %}
-- {{ repo }}
+- [{{ repo.id }}] {{ repo.source }}
 {% endfor %}
 {% endif %}
 
@@ -162,6 +173,6 @@ _No major gaps identified._
 ### Local Code Files
 
 {% for file in sources.codebase %}
-- `{{ file }}`
+- [{{ file.id }}] `{{ file.source }}`
 {% endfor %}
 {% endif %}

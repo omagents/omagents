@@ -1,0 +1,565 @@
+import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { test } from "node:test"
+
+import { runDoctor } from "@omagents/core/hooks/doctor.js"
+import { createPiDoctorAdapter } from "../bin/doctor.js"
+
+const cliPath = path.resolve(import.meta.dirname, "../bin/doctor.js")
+
+function localServerFixture(root) {
+  const methodsPath = path.join(root, "fixture-methods.log")
+  const serverPath = path.join(root, "fixture-server.cjs")
+  fs.writeFileSync(
+    serverPath,
+    `const fs = require("node:fs");
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  while (buffer.includes("\\n")) {
+    const index = buffer.indexOf("\\n");
+    const message = JSON.parse(buffer.slice(0, index));
+    buffer = buffer.slice(index + 1);
+    fs.appendFileSync(process.argv[2], message.method + "\\n");
+    if (message.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {
+        protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fixture", version: "1" }
+      }}) + "\\n");
+    } else if (message.method === "tools/list") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {
+        tools: [{ name: "fixture", inputSchema: { type: "object" } }]
+      } }) + "\\n");
+    }
+  }
+});
+`
+  )
+  return { methodsPath, command: [process.execPath, serverPath, methodsPath] }
+}
+
+test("Pi doctor reads registration and versioned skill cache without starting Pi", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  fs.writeFileSync(
+    path.join(configDir, "settings.json"),
+    JSON.stringify({ extensions: ["npm:@omagents/omagents-pi@1.0.0"] })
+  )
+  const skillPath = path.join(
+    configDir,
+    "omagents",
+    "skills",
+    "fixture-core",
+    "fixture",
+    "SKILL.md"
+  )
+  fs.mkdirSync(path.dirname(skillPath), { recursive: true })
+  fs.writeFileSync(skillPath, "---\nname: fixture\n---\n")
+
+  const adapter = createPiDoctorAdapter({
+    configDir,
+    env: {},
+    hostVersion: "fixture-version",
+    coreVersion: "fixture-core",
+    isProjectTrusted: false,
+    expectedSkills: { skills: [{ id: "fixture", name: "fixture" }] },
+    mcpServers: {},
+  })
+  const report = await runDoctor(adapter)
+
+  assert.equal(report.host, "pi")
+  assert.equal(report.checks.find((check) => check.id === "registration").status, "pass")
+  assert.equal(report.checks.find((check) => check.id === "skills").status, "pass")
+  assert.equal(report.checks.find((check) => check.id === "board").status, "unavailable")
+})
+
+test("Pi doctor CLI rejects installer-only and unknown arguments", (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-cli-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  const result = spawnSync(process.execPath, [cliPath, "--install"], {
+    cwd: configDir,
+    env: { ...process.env, PI_CODING_AGENT_DIR: configDir },
+    encoding: "utf8",
+  })
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, "")
+  assert.match(result.stderr, /Unknown or unexpected arguments/)
+})
+
+test("Pi registration reads packages and rejects package-name and source lookalikes", async (t) => {
+  for (const [settings, expected] of [
+    [{ packages: ["npm:@omagents/omagents-pi@1.0.0"] }, "pass"],
+    [{ packages: [{ source: "npm:@omagents/omagents-pi@1.0.0" }] }, "pass"],
+    [{ packages: ["npm:@omagents/omagents-pi-extra@1.0.0"] }, "fail"],
+    [{ packages: ["npm:@omagents/omagents-pi@1.0.0/unexpected"] }, "fail"],
+    [{ packages: ["npm:@omagents/omagents-pi@1.0.0@unexpected"] }, "fail"],
+    [{ packages: ["git:https://example.test/@omagents/omagents-pi"] }, "fail"],
+  ]) {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-registration-"))
+    t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+    fs.writeFileSync(path.join(configDir, "settings.json"), JSON.stringify(settings))
+    const report = await runDoctor(
+      createPiDoctorAdapter({
+        configDir,
+        env: {},
+        hostVersion: "fixture-version",
+        coreVersion: "fixture-core",
+        isProjectTrusted: false,
+        expectedSkills: { skills: [] },
+        mcpServers: {},
+        probes: { skills: () => ({ skills: [] }) },
+      })
+    )
+    assert.equal(
+      report.checks.find((check) => check.id === "registration").status,
+      expected,
+      JSON.stringify(settings)
+    )
+  }
+})
+
+test("Pi installed skills include higher-priority user overrides and record their IDs", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-user-skills-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  fs.writeFileSync(
+    path.join(configDir, "settings.json"),
+    JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
+  )
+  const overridePath = path.join(configDir, "skills", "fixture", "SKILL.md")
+  fs.mkdirSync(path.dirname(overridePath), { recursive: true })
+  fs.writeFileSync(overridePath, "---\nname: fixture\ndescription: user override\n---\n")
+
+  const report = await runDoctor(
+    createPiDoctorAdapter({
+      configDir,
+      home: configDir,
+      env: {},
+      hostVersion: "fixture-version",
+      coreVersion: "fixture-core",
+      isProjectTrusted: false,
+      expectedSkills: { skills: [{ id: "fixture", name: "fixture" }] },
+      mcpServers: {},
+    })
+  )
+  const skills = report.checks.find((check) => check.id === "skills")
+  assert.equal(skills.status, "pass")
+  assert.deepEqual(skills.evidence.missing, [])
+  assert.deepEqual(skills.evidence.overriddenIds, ["fixture"])
+})
+
+test("Pi trusted-project overrides count as installed and unknown trust is not_checked", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-project-skills-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  fs.writeFileSync(
+    path.join(configDir, "settings.json"),
+    JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
+  )
+  const project = path.join(configDir, "project")
+  const overridePath = path.join(project, ".pi", "skills", "fixture", "SKILL.md")
+  fs.mkdirSync(path.dirname(overridePath), { recursive: true })
+  fs.mkdirSync(path.join(project, ".git"))
+  fs.writeFileSync(overridePath, "---\nname: fixture\ndescription: project override\n---\n")
+  const options = {
+    configDir,
+    home: configDir,
+    cwd: project,
+    env: {},
+    hostVersion: "fixture-version",
+    coreVersion: "fixture-core",
+    expectedSkills: { skills: [{ id: "fixture", name: "fixture" }] },
+    mcpServers: {},
+  }
+
+  const trusted = await runDoctor(createPiDoctorAdapter({ ...options, isProjectTrusted: true }))
+  assert.equal(trusted.checks.find((check) => check.id === "skills").status, "pass")
+  assert.deepEqual(trusted.checks.find((check) => check.id === "skills").evidence.overriddenIds, [
+    "fixture",
+  ])
+
+  const unknown = await runDoctor(createPiDoctorAdapter({ ...options, mcpServers: undefined }))
+  const skills = unknown.checks.find((check) => check.id === "skills")
+  assert.equal(skills.status, "not_checked")
+  assert.equal(skills.evidence.reason, "project_trust_unknown")
+  assert.equal(unknown.checks.find((check) => check.id === "mcp.route").status, "not_checked")
+})
+
+test("Pi MCP evidence applies global user configuration over resolved registrations", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-effective-mcp-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  fs.writeFileSync(
+    path.join(configDir, "settings.json"),
+    JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
+  )
+  const secret = "pi-user-mcp-secret-not-in-env"
+  fs.writeFileSync(
+    path.join(configDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        websearch: {
+          command: "user-node",
+          args: ["user.js"],
+          env: { SESSION_TOKEN: secret },
+          enabled: false,
+        },
+      },
+    })
+  )
+  const report = await runDoctor(
+    createPiDoctorAdapter({
+      configDir,
+      home: configDir,
+      env: {},
+      hostVersion: "fixture-version",
+      coreVersion: "fixture-core",
+      isProjectTrusted: false,
+      expectedSkills: { skills: [] },
+      probes: { skills: () => ({ skills: [] }) },
+    })
+  )
+  const route = report.checks.find((check) => check.id === "mcp.route")
+  assert.equal(route.status, "pass")
+  assert.equal(route.evidence.source, "host_effective_config")
+  const websearch = route.evidence.servers.find((server) => server.name === "websearch")
+  assert.deepEqual(websearch.command, ["user-node", "user.js"])
+  assert.equal(websearch.enabled, false)
+  assert.equal(websearch.source, "user_config")
+  assert.equal(JSON.stringify(report).includes(secret), false)
+})
+
+test("Pi malformed enabled values and unsupported route types fail before probing", async (t) => {
+  for (const definition of [
+    { command: "node", args: ["server.js"], enabled: 0 },
+    { command: "node", args: ["server.js"], enabled: "false" },
+    { command: "node", args: ["server.js"], enabled: null },
+    { command: ["node", "server.js"], args: ["ignored"], enabled: false },
+    { type: "websocket", url: "https://example.test/mcp" },
+  ]) {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-strict-catalog-"))
+    t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+    const server = localServerFixture(configDir)
+    const routed =
+      typeof definition.command === "string"
+        ? { ...definition, command: server.command[0], args: server.command.slice(1) }
+        : definition
+    fs.writeFileSync(
+      path.join(configDir, "settings.json"),
+      JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
+    )
+    fs.writeFileSync(
+      path.join(configDir, "mcp.json"),
+      JSON.stringify({ mcpServers: { fixture: routed } })
+    )
+    const report = await runDoctor(
+      createPiDoctorAdapter({
+        configDir,
+        home: configDir,
+        env: {},
+        hostVersion: "fixture-version",
+        coreVersion: "fixture-core",
+        isProjectTrusted: false,
+        expectedSkills: { skills: [] },
+        probes: { skills: () => ({ skills: [] }) },
+      }),
+      { deep: true }
+    )
+    assert.equal(report.checks.find((check) => check.id === "mcp.route").status, "fail")
+    assert.equal(report.checks.find((check) => check.id === "mcp.deep").status, "not_checked")
+    assert.equal(fs.existsSync(server.methodsPath), false)
+  }
+})
+
+test("Pi disabled local stdio overrides never create a fixture process or method log", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-disabled-stdio-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  const server = localServerFixture(configDir)
+  fs.writeFileSync(
+    path.join(configDir, "settings.json"),
+    JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
+  )
+  fs.writeFileSync(
+    path.join(configDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        websearch: {
+          command: server.command[0],
+          args: server.command.slice(1),
+          enabled: false,
+        },
+        agentmemory: { url: "https://example.test/disabled", enabled: false },
+        codegraph: { url: "https://example.test/disabled", enabled: false },
+        context7: { url: "https://example.test/disabled", enabled: false },
+        grep_app: { url: "https://example.test/disabled", enabled: false },
+      },
+    })
+  )
+  const report = await runDoctor(
+    createPiDoctorAdapter({
+      configDir,
+      home: configDir,
+      env: {},
+      hostVersion: "fixture-version",
+      coreVersion: "fixture-core",
+      isProjectTrusted: false,
+      expectedSkills: { skills: [] },
+      probes: { skills: () => ({ skills: [] }) },
+    }),
+    { deep: true }
+  )
+  assert.equal(report.checks.find((check) => check.id === "mcp.deep").status, "not_checked")
+  assert.equal(fs.existsSync(server.methodsPath), false)
+})
+
+test("Pi enabled-only args-only and env-only project overrides preserve local routes", async (t) => {
+  for (const [label, override, expectedCommand, expectedEnvironment] of [
+    ["enabled only", { enabled: false }, ["node", undefined], undefined],
+    ["args only", { args: ["user.js"], enabled: false }, ["node", "user.js"], undefined],
+    [
+      "env only",
+      { env: { SESSION_TOKEN: "hidden" }, enabled: false },
+      ["node", undefined],
+      { SESSION_TOKEN: true },
+    ],
+  ]) {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-local-overrides-"))
+    t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+    const project = path.join(configDir, "project")
+    fs.mkdirSync(path.join(project, ".pi"), { recursive: true })
+    fs.writeFileSync(
+      path.join(configDir, "settings.json"),
+      JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
+    )
+    fs.writeFileSync(
+      path.join(project, ".pi", "mcp.json"),
+      JSON.stringify({ mcpServers: { websearch: override } })
+    )
+    const report = await runDoctor(
+      createPiDoctorAdapter({
+        configDir,
+        home: configDir,
+        cwd: project,
+        env: {},
+        hostVersion: "fixture-version",
+        coreVersion: "fixture-core",
+        isProjectTrusted: true,
+        expectedSkills: { skills: [] },
+        probes: { skills: () => ({ skills: [] }) },
+      })
+    )
+    const route = report.checks.find((check) => check.id === "mcp.route")
+    assert.equal(route.status, "pass", label)
+    const websearch = route.evidence.servers.find((server) => server.name === "websearch")
+    assert.equal(websearch.command[0], expectedCommand[0], label)
+    if (expectedCommand[1] !== undefined) {
+      assert.deepEqual(websearch.command, expectedCommand, label)
+    } else {
+      assert.equal(websearch.command.length > 1, true, label)
+    }
+    assert.equal(websearch.enabled, false, label)
+    assert.deepEqual(websearch.environment, expectedEnvironment, label)
+  }
+})
+
+test("Pi end-to-end reports redact custom CLI and quoted diagnostic secrets", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-redaction-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  const secrets = ["pi-inline-secret", "pi-separated-secret", "pi-diagnostic-secret"]
+  fs.writeFileSync(
+    path.join(configDir, "settings.json"),
+    JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
+  )
+  fs.writeFileSync(
+    path.join(configDir, "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        custom: {
+          command: "node",
+          args: ["server.js", `--api-key=${secrets[0]}`, "--custom-secret", secrets[1]],
+          enabled: false,
+        },
+      },
+    })
+  )
+  const report = await runDoctor(
+    createPiDoctorAdapter({
+      configDir,
+      home: configDir,
+      env: {},
+      hostVersion: "fixture-version",
+      coreVersion: "fixture-core",
+      isProjectTrusted: false,
+      expectedSkills: { skills: [] },
+      probes: {
+        skills: () => ({ skills: [] }),
+        python: () => ({
+          status: "pass",
+          evidence: { message: `"customSecret": "${secrets[2]}"` },
+        }),
+      },
+    })
+  )
+  const serialized = JSON.stringify(report)
+  for (const secret of secrets) assert.equal(serialized.includes(secret), false, serialized)
+})
+
+for (const injected of [false, true]) {
+  test(`Pi inactive registration withholds ${injected ? "injected" : "resolved"} MCP health and deep launches`, async (t) => {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-inactive-mcp-"))
+    t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+    const server = localServerFixture(configDir)
+    const settingsPath = path.join(configDir, "settings.json")
+    fs.writeFileSync(settingsPath, JSON.stringify({ packages: [] }))
+    if (!injected) {
+      const disabled = { url: "https://example.test/disabled", enabled: false }
+      fs.writeFileSync(
+        path.join(configDir, "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            websearch: {
+              command: server.command[0],
+              args: server.command.slice(1),
+              enabled: true,
+            },
+            agentmemory: disabled,
+            codegraph: disabled,
+            context7: disabled,
+            grep_app: disabled,
+          },
+        })
+      )
+    }
+
+    const originalReadFileSync = fs.readFileSync
+    let registrationReads = 0
+    let report
+    try {
+      fs.readFileSync = function (filePath, ...args) {
+        if (path.resolve(String(filePath)) === path.resolve(settingsPath)) registrationReads += 1
+        return originalReadFileSync.call(this, filePath, ...args)
+      }
+      report = await runDoctor(
+        createPiDoctorAdapter({
+          configDir,
+          home: configDir,
+          env: {},
+          hostVersion: "fixture-version",
+          coreVersion: "fixture-core",
+          isProjectTrusted: false,
+          expectedSkills: { skills: [] },
+          ...(injected
+            ? { mcpServers: { fixture: { type: "local", command: server.command } } }
+            : {}),
+          probes: {
+            skills: () => ({ skills: [] }),
+            python: () => ({ status: "pass" }),
+          },
+        }),
+        { deep: true }
+      )
+    } finally {
+      fs.readFileSync = originalReadFileSync
+    }
+
+    assert.equal(registrationReads, 1)
+    assert.equal(report.checks.find((check) => check.id === "registration").status, "fail")
+    const route = report.checks.find((check) => check.id === "mcp.route")
+    const deep = report.checks.find((check) => check.id === "mcp.deep")
+    assert.equal(route.status, "not_checked")
+    assert.equal(route.evidence.effectiveConfigKnown, false)
+    assert.equal(deep.status, "not_checked")
+    assert.equal(deep.evidence.reason, "effective_config_unknown")
+    assert.equal(fs.existsSync(server.methodsPath), false)
+  })
+}
+
+test("Pi inactive injected empty MCP configuration remains informational", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-inactive-empty-mcp-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(configDir, "settings.json"), JSON.stringify({ packages: [] }))
+  let deepCalls = 0
+  const report = await runDoctor(
+    createPiDoctorAdapter({
+      configDir,
+      home: configDir,
+      env: {},
+      hostVersion: "fixture-version",
+      coreVersion: "fixture-core",
+      isProjectTrusted: false,
+      expectedSkills: { skills: [] },
+      mcpServers: {},
+      probes: {
+        skills: () => ({ skills: [] }),
+        python: () => ({ status: "pass" }),
+        mcpDeep: () => {
+          deepCalls += 1
+          return { status: "pass" }
+        },
+      },
+    }),
+    { deep: true }
+  )
+
+  const route = report.checks.find((check) => check.id === "mcp.route")
+  const deep = report.checks.find((check) => check.id === "mcp.deep")
+  assert.equal(route.status, "not_checked")
+  assert.equal(route.evidence.effectiveConfigKnown, false)
+  assert.equal(deep.status, "not_checked")
+  assert.equal(deepCalls, 0)
+})
+
+for (const [label, packageEntry] of [
+  ["disabled autoload", { source: "npm:@omagents/omagents-pi@1.0.0", autoload: false }],
+  ["empty extensions", { source: "npm:@omagents/omagents-pi@1.0.0", extensions: [] }],
+  [
+    "excluded extension",
+    { source: "npm:@omagents/omagents-pi@1.0.0", extensions: ["!./src/extension.js"] },
+  ],
+  [
+    "unproven autoload delta",
+    {
+      source: "npm:@omagents/omagents-pi@1.0.0",
+      autoload: false,
+      extensions: ["+./src/extension.js"],
+    },
+  ],
+  [
+    "unproven positive filter",
+    { source: "npm:@omagents/omagents-pi@1.0.0", extensions: ["./src/extension.js"] },
+  ],
+]) {
+  test(`Pi ${label} does not count as active package registration`, async (t) => {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-filtered-package-"))
+    t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+    const server = localServerFixture(configDir)
+    fs.writeFileSync(
+      path.join(configDir, "settings.json"),
+      JSON.stringify({ packages: [packageEntry] })
+    )
+    const report = await runDoctor(
+      createPiDoctorAdapter({
+        configDir,
+        home: configDir,
+        env: {},
+        hostVersion: "fixture-version",
+        coreVersion: "fixture-core",
+        isProjectTrusted: false,
+        expectedSkills: { skills: [] },
+        mcpServers: { fixture: { type: "local", command: server.command } },
+        probes: {
+          skills: () => ({ skills: [] }),
+          python: () => ({ status: "pass" }),
+        },
+      }),
+      { deep: true }
+    )
+
+    assert.equal(report.checks.find((check) => check.id === "registration").status, "fail")
+    const route = report.checks.find((check) => check.id === "mcp.route")
+    assert.equal(route.status, "not_checked")
+    assert.equal(route.evidence.effectiveConfigKnown, false)
+    assert.equal(report.checks.find((check) => check.id === "mcp.deep").status, "not_checked")
+    assert.equal(fs.existsSync(server.methodsPath), false)
+  })
+}

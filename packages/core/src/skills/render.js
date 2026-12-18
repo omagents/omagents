@@ -25,6 +25,14 @@ const SUPERPOWERS_DOCS_PATH_NOTE =
 
 const SUPERPOWERS_DOCS_ROOT = /(?<![\w-])docs\/superpowers(?![\w-])/g
 
+const CORE_ROOT = path.resolve(import.meta.dirname, "..", "..")
+const USING_SUPERPOWERS_OVERRIDE = path.join(
+  CORE_ROOT,
+  "skill-overrides",
+  "using-superpowers",
+  "SKILL.md"
+)
+
 const CODEX_TOOL_MAPPING = {
   "# OpenCode Deep Research": "# Codex Deep Research",
   "native to OpenCode's subagent and MCP infrastructure": "native to Codex subagents and MCP infrastructure",
@@ -187,8 +195,12 @@ function assertSkillHost(host) {
 
 export function selectSkillPath(directory, host) {
   assertSkillHost(host)
-  const overridePath = path.join(directory, `SKILL.${host}.md`)
-  return fs.existsSync(overridePath) ? overridePath : path.join(directory, "SKILL.md")
+  const hostOverridePath = path.join(directory, `SKILL.${host}.md`)
+  if (fs.existsSync(hostOverridePath)) return hostOverridePath
+  if (path.basename(directory) === "using-superpowers" && fs.existsSync(USING_SUPERPOWERS_OVERRIDE)) {
+    return USING_SUPERPOWERS_OVERRIDE
+  }
+  return path.join(directory, "SKILL.md")
 }
 
 /** Parse the small YAML frontmatter surface used by bundled skills. */
@@ -229,77 +241,191 @@ function applyToolMapping(content, host) {
 
 /**
  * Resolve packaged skill resources without assuming a cwd, PATH injection, or a
- * source checkout. Shared by DSH and Pi: both materialize rendered skill bodies
- * away from the packaged scripts and neither exposes a cwd-relative `scripts/`
- * guarantee. Model-tool mappings stay separate from CLI subcommands.
+ * source checkout. Every rendered host consumes the same absolute Core, Python,
+ * and packaged-file paths. Model-tool mappings stay separate from CLI commands.
  */
-const BARE_PACKAGED_SCRIPT =
-  /(?<![\w/.-])(?:\.\.\/[a-z0-9-]+\/scripts\/|scripts\/)[a-z0-9_.-]+/g
+const PACKAGED_SCRIPT_PATH =
+  String.raw`(?:\.\.\/[a-z0-9-]+\/scripts\/|(?:\.\/)?scripts\/)[a-z0-9_.-]+`
+const PACKAGED_SCRIPT_TOKEN = `(["']?)(${PACKAGED_SCRIPT_PATH})\\1`
+const BARE_PACKAGED_SCRIPT = new RegExp(
+  `(?<![\\w/.-])(?<!\\\\)${PACKAGED_SCRIPT_TOKEN}`,
+  "g"
+)
+const INTERPRETER_PACKAGED_SCRIPT = new RegExp(
+  `\\b(bash|node|python3?) +(["']?)(${PACKAGED_SCRIPT_PATH})\\2`,
+  "g"
+)
+const COMMAND_PREFIX = String.raw`^\s*(?:&\s+)?`
+const INTERPRETER_COMMAND_START = new RegExp(
+  `${COMMAND_PREFIX}(?:<python>|bash|node|python3?)\\s+`,
+  "i"
+)
+const STANDALONE_COMMAND_START = new RegExp(
+  `${COMMAND_PREFIX}${PACKAGED_SCRIPT_TOKEN}(?=\\s|$)`,
+  "i"
+)
+const SHELL_FENCE_LANGUAGES = new Set([
+  "bash",
+  "console",
+  "ksh",
+  "powershell",
+  "ps1",
+  "pwsh",
+  "sh",
+  "shell",
+  "shell-session",
+  "zsh",
+])
+const POSIX_SAFE_PATH = /^[A-Za-z0-9_@%+=:,./-]+$/
+const WINDOWS_SAFE_PATH = /^[A-Za-z0-9_@+=:./\\-]+$/
 
-function isPackagedScriptCommand(lines, index) {
-  const line = lines[index]
-  const previous = index > 0 ? lines[index - 1] : ""
-  return (
-    /\b(?:run|invoke|execute)\b/i.test(line) ||
-    (/\b(?:run|invoke|execute)\b/i.test(previous) && /^\s*[`"']/.test(line)) ||
-    /^\s*[`"']?\s*(?:scripts\/|\.\.\/[a-z0-9-]+\/scripts\/)/i.test(line)
+/** Quote a literal path for POSIX shells or, on Windows, Windows PowerShell. */
+export function quoteShellPath(value, platform = process.platform) {
+  const text = String(value)
+  const safe = platform === "win32" ? WINDOWS_SAFE_PATH : POSIX_SAFE_PATH
+  if (safe.test(text)) return text
+  if (platform === "win32") return `'${text.replaceAll("'", "''")}'`
+  return `'${text.replaceAll("'", "'\\''")}'`
+}
+
+function resolveScriptToken(token, relative, skillDirectory) {
+  const absolute = path.resolve(skillDirectory, relative)
+  return fs.existsSync(absolute) ? quoteShellPath(absolute) : token
+}
+
+function rewritePackagedCommandText(text, skillDirectory) {
+  const python = getVenvPython(AGENT_VENV)
+  const invoked = text.replace(
+    INTERPRETER_PACKAGED_SCRIPT,
+    (command, interpreter, oldQuote, relative) => {
+      const absolute = path.resolve(skillDirectory, relative)
+      if (!fs.existsSync(absolute)) return command
+      const commandPython = interpreter.startsWith("python") ? python : interpreter
+      return `${quoteShellPath(commandPython)} ${quoteShellPath(absolute)}`
+    }
+  )
+  return invoked.replace(BARE_PACKAGED_SCRIPT, (token, oldQuote, relative) =>
+    resolveScriptToken(token, relative, skillDirectory)
   )
 }
 
-/** Resolve only actual command tokens that name existing packaged files. */
-function resolveBarePackagedScripts(content, skillDirectory) {
-  const lines = content.split("\n")
-  return lines
-    .map((line, index) => {
-      if (!isPackagedScriptCommand(lines, index)) return line
-      return line.replace(BARE_PACKAGED_SCRIPT, (script) => {
-        const absolute = path.resolve(skillDirectory, script)
-        return fs.existsSync(absolute) ? absolute : script
+function isNegatedInlineCommand(prefix) {
+  const clause = prefix.match(/[^.!?;\r\n]*$/)[0]
+  return /\b(?:do\s+not|don't|never|avoid)\b[^`]*\b(?:run|invoke|execute)\b[^`]*$/i.test(
+    clause
+  )
+}
+
+function isInlinePackagedCommand(command, prefix) {
+  if (isNegatedInlineCommand(prefix)) return false
+  if (INTERPRETER_COMMAND_START.test(command)) return true
+  const standalone = command.match(STANDALONE_COMMAND_START)
+  // A bare inline path without arguments is ordinarily a file reference. A
+  // complete command line is handled separately and needs no arguments.
+  return standalone !== null && standalone[0].length < command.length
+}
+
+/** Resolve only parsed command tokens that name existing packaged files. */
+function resolvePackagedScriptCommands(content, skillDirectory) {
+  let fence = null
+  return content
+    .split("\n")
+    .map((line) => {
+      const delimiter = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/)
+      if (fence !== null) {
+        if (
+          delimiter &&
+          delimiter[1][0] === fence.character &&
+          delimiter[1].length >= fence.length &&
+          delimiter[2].trim() === ""
+        ) {
+          fence = null
+          return line
+        }
+        return fence.executable ? rewritePackagedCommandText(line, skillDirectory) : line
+      }
+      if (delimiter) {
+        const language = delimiter[2].trim().split(/\s+/, 1)[0].toLowerCase()
+        fence = {
+          character: delimiter[1][0],
+          length: delimiter[1].length,
+          executable: SHELL_FENCE_LANGUAGES.has(language),
+        }
+        return line
+      }
+      if (
+        INTERPRETER_COMMAND_START.test(line) ||
+        STANDALONE_COMMAND_START.test(line)
+      ) {
+        return rewritePackagedCommandText(line, skillDirectory)
+      }
+      return line.replace(/`([^`\r\n]+)`/g, (span, command, offset, completeLine) => {
+        if (!isInlinePackagedCommand(command, completeLine.slice(0, offset))) return span
+        return `\`${rewritePackagedCommandText(command, skillDirectory)}\``
       })
     })
     .join("\n")
 }
 
-function applyPackagedResourceMapping(content, definition, sharedSkill) {
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+/** Replace a complete placeholder path, including any suffix and old quotes. */
+function replacePathPlaceholder(content, placeholder, absolute) {
+  const suffix = String.raw`((?:[\\/][A-Za-z0-9_.<>-]+)*[\\/]?)`
+  const pattern = new RegExp(`(["']?)${escapeRegex(placeholder)}${suffix}\\1`, "g")
+  return content.replace(pattern, (match, oldQuote, relativeSuffix) => {
+    const platformSuffix = relativeSuffix.replace(/[\\/]/g, path.sep)
+    const complete = platformSuffix
+      ? path.normalize(`${absolute}${platformSuffix}`)
+      : absolute
+    const quoted = quoteShellPath(complete)
+    if (oldQuote && quoted === complete) return `${oldQuote}${complete}${oldQuote}`
+    return quoted
+  })
+}
+
+function applyPackagedResourceMapping(content, definition, skillPath) {
   const python = getVenvPython(AGENT_VENV)
-  const skillDirectory = definition.directory
+  const skillDirectory = path.dirname(skillPath)
+  const coreRoot =
+    definition.source === "omagents"
+      ? path.resolve(definition.directory, "..", "..")
+      : CORE_ROOT
+  const coreSkills = path.join(coreRoot, "skills")
+  const loopEngine = path.join(coreSkills, "_shared", "scripts", "loop_engine.py")
+  const deepResearch = path.join(coreSkills, "deep-research", "scripts", "deep_research.py")
+  const preResearch = path.join(coreSkills, "deep-research", "scripts", "pre_research.py")
   let rendered = content
 
-  for (const interpreter of ["bash", "node", "python", "python3"]) {
-    const commandPython = interpreter.startsWith("python") ? python : interpreter
-    const invocation = new RegExp(`\\b${interpreter} ((?:\\./)?scripts/[a-z0-9_.-]+)`, "g")
-    rendered = rendered.replace(invocation, (command, relative) => {
-      const absolute = path.resolve(skillDirectory, relative)
-      return fs.existsSync(absolute) ? `${commandPython} ${absolute}` : command
-    })
-  }
   rendered = rendered.replaceAll(
     "node ./render-graphs.js",
-    `node ${path.join(skillDirectory, "render-graphs.js")}`
+    `node ${quoteShellPath(path.join(skillDirectory, "render-graphs.js"))}`
   )
-  rendered = resolveBarePackagedScripts(rendered, skillDirectory)
+  rendered = resolvePackagedScriptCommands(rendered, skillDirectory)
 
-  if (definition.source === "omagents") {
-    const coreRoot = path.resolve(skillDirectory, "..", "..")
-    const coreSkills = path.join(coreRoot, "skills")
-    const loopEngine = path.join(coreSkills, "_shared", "scripts", "loop_engine.py")
-    const deepResearch = path.join(coreSkills, "deep-research", "scripts", "deep_research.py")
-    const preResearch = path.join(coreSkills, "deep-research", "scripts", "pre_research.py")
+  rendered = rendered
+    .replace(
+      /(?<![\w/\\])packages\/core\/skills\/deep-research\/scripts\/[a-z0-9_.-]+/g,
+      (relative) =>
+        quoteShellPath(path.join(path.dirname(deepResearch), path.basename(relative)))
+    )
+    .replace(
+      /(?<![\w/\\])packages\/core\/skills\/_shared\/scripts\/loop_engine\.py/g,
+      quoteShellPath(loopEngine)
+    )
 
-    rendered = rendered
-      .replaceAll(
-        "packages/core/skills/deep-research/scripts/",
-        `${path.dirname(deepResearch)}${path.sep}`
-      )
-      .replaceAll("packages/core/skills/_shared/scripts/loop_engine.py", loopEngine)
-      .replaceAll("<omagents-core>", coreRoot)
-
-    if (sharedSkill) {
-      rendered = rendered
-        .replaceAll("loop_engine.py ", `${python} ${loopEngine} `)
-        .replaceAll("deep_research.py ", `${python} ${deepResearch} `)
-        .replaceAll("pre_research.py ", `${python} ${preResearch} `)
-    }
+  for (const [name, absolute] of [
+    ["loop_engine.py", loopEngine],
+    ["deep_research.py", deepResearch],
+    ["pre_research.py", preResearch],
+  ]) {
+    const bareInvocation = new RegExp(`(?<![\\w/\\\\.-])${name.replace(".", "\\.")}(?=\\s)`, "g")
+    rendered = rendered.replace(
+      bareInvocation,
+      `${quoteShellPath(python)} ${quoteShellPath(absolute)}`
+    )
   }
 
   if (definition.name === "markitdown-converter") {
@@ -308,15 +434,19 @@ function applyPackagedResourceMapping(content, definition, sharedSkill) {
       process.platform === "win32" ? "markitdown.exe" : "markitdown"
     )
     rendered = rendered
-      .replace(/^[ \t]*markitdown\s+/gm, `${executable} `)
-      .replaceAll("| markitdown ", `| ${executable} `)
+      .replace(/^[ \t]*markitdown\s+/gm, `${quoteShellPath(executable)} `)
+      .replaceAll("| markitdown ", `| ${quoteShellPath(executable)} `)
   }
 
+  for (const [placeholder, absolute] of [
+    ["<omagents-core>", coreRoot],
+    ["<skill-dir>", skillDirectory],
+    ["<python>", python],
+    ["<base-venv>", AGENT_VENV],
+  ]) {
+    rendered = replacePathPlaceholder(rendered, placeholder, absolute)
+  }
   return rendered
-    .replaceAll("<skill-dir>/..", path.dirname(skillDirectory))
-    .replaceAll("<skill-dir>", skillDirectory)
-    .replaceAll("<python>", python)
-    .replaceAll("<base-venv>", AGENT_VENV)
 }
 
 /**
@@ -331,13 +461,14 @@ export function renderSkillForHost(definition, host) {
   }
 
   const skillPath = selectSkillPath(definition.directory, host)
-  const sharedSkill = skillPath === path.join(definition.directory, "SKILL.md")
   let content = applyToolMapping(fs.readFileSync(skillPath, "utf8"), host)
   if (definition.source === "superpowers") {
     content = content.replace(SUPERPOWERS_DOCS_ROOT, "docs") + SUPERPOWERS_DOCS_PATH_NOTE
   }
-  if (host === "dsh" || host === "pi") {
-    content = applyPackagedResourceMapping(content, definition, sharedSkill)
+  // OpenCode V1 reads the selected override directory directly. Every host that
+  // consumes Core-rendered content receives the same absolute resource mapping.
+  if (host !== "opencode-v1") {
+    content = applyPackagedResourceMapping(content, definition, skillPath)
   }
   const { frontmatter, body } = parseSkillFrontmatter(content)
 

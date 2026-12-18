@@ -1,4 +1,4 @@
 interface:
   display_name: "Privilege Escalation"
-  short_description: "Run root commands without a TTY"
-  default_prompt: "Use $privilege-escalation to pick a non-interactive privilege escalation tool before running a command that needs root."
+  short_description: "Classify privileged-command failures without bypassing denial"
+  default_prompt: "Use $privilege-escalation to classify this privileged-command failure and preserve the exact approved operation; host or authorization denial is terminal."

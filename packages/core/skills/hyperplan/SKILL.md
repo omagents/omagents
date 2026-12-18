@@ -1,146 +1,119 @@
 ---
 name: hyperplan
-description: "Adversarial plan review with 3 parallel critics using loop engine tracking. Each critic attacks the plan from a different angle: security, architecture, and edge cases. Trigger when the user says 'hyperplan', 'review plan', 'critique plan', or wants adversarial analysis of a design."
+description: "Use when the user asks for hyperplan, plan critique, or adversarial design analysis; keep routine small reviews inline and select 0-3 risk-justified independent reviewers for explicit adversarial review."
 ---
 
-# Hyperplan: Adversarial Plan Review (Loop + Parallel)
+# Hyperplan: Risk-Adaptive Plan Review
 
-Dispatch 3 parallel critic subagents, each attacking a plan from a different perspective. The loop engine tracks completion; results are synthesized into a prioritized report.
+Match the review depth to the request. More reviewers are not inherently better.
 
-## When to Use
+## Choose the Review Depth
 
-- User says "hyperplan", "review plan", "critique plan"
-- Before starting a major implementation
-- When a plan needs stress-testing from multiple angles
-- After brainstorming/writing-plans, before execution
+- **Normal or small review:** review inline in the parent context. This is the default for a short plan, a localized change, or an ordinary "review this plan" request. Do not create artifacts or delegates merely to perform a routine review.
+- **Explicit adversarial review:** use the workflow below when the user asks for `hyperplan`, an adversarial critique, or independent stress-testing. Start with a risk map and select **0-3 reviewers**, not a fixed panel.
+- Use a native subagent only when a reviewer has both a concrete risk to investigate and independent fresh-context value. If no lens clears that bar, select zero reviewers, complete the risk-based review inline, and explain why no delegation was useful.
 
-## Loop Workflow
+Do not create a task queue, retry ledger, or second job board. Native child lifecycle and completion delivery are the only delegation tracking. Do not infer an outcome from inactivity.
 
-### Phase 1: Build Task Queue
+## 1. Freeze the Inputs and Build a Risk Map
 
-```bash
-loop_engine.py init hyperplan '[
-  {"critic": "security", "description": "Security critic: vulnerabilities, input validation, auth bypass, data exposure"},
-  {"critic": "architecture", "description": "Architecture critic: coupling, scalability, design patterns, maintainability"},
-  {"critic": "edge-cases", "description": "Edge cases critic: unhandled scenarios, error paths, race conditions, empty states"}
-]'
+Identify the approved plan and every relevant source needed to evaluate it. If the plan exists only in conversation, write one canonical copy in the review output location before delegating. Freeze the plan and every relevant source as `{ "path": "<absolute-path>", "sha256": "<64-hex>" }`, hashing the exact raw bytes before building the risk map.
+
+Use `.omagents/hyperplan/<review-id>/` for review artifacts:
+
+- `plan.md` only when a canonical plan file did not already exist;
+- `risk-map.json` containing the frozen plan record, a top-level `sources` array with every frozen source record, and risks that cite those records by path;
+- `findings/<lens>.json`, one per selected reviewer;
+- `adjudication.md` for the parent's final decision.
+
+Record the risk map before selecting reviewers. For each plausible risk, cite plan sections and frozen source paths rather than speculation:
+
+| Lens | Questions to investigate |
+|------|---------------------------|
+| Security | Trust boundaries, validation, authn/authz, injection, secrets, abuse |
+| Data | Privacy, retention, schema/migration, integrity, loss, recovery |
+| Architecture | Boundaries, coupling, ownership, evolution, testability, complexity |
+| Concurrency | Races, ordering, idempotency, locking, retries, resource sharing |
+| Operability | Deployment, observability, timeouts, rollback, capacity, failure response |
+| Compatibility | API/schema compatibility, upgrades, platforms, dependencies, migrations |
+| Edge cases | Empty/boundary input, partial failure, unusual but valid states |
+
+Select the smallest useful set of **0-3 reviewers**. Combine related risks into one lens where that preserves focus. Leave other risks for the parent. A reviewer is justified only when the risk map records:
+
+1. the risk and affected plan/source paths;
+2. why the parent's current context would bias or duplicate the review; and
+3. the distinct evidence the reviewer can produce.
+
+Do not delegate just to cover every category, and do not paste three copies of the plan into prompts.
+
+## 2. Delegate Only the Selected Lenses
+
+Every reviewer packet contains the lens and rationale, the frozen plan record, only the relevant frozen **source records** (`path` + `sha256`, with absolute paths), the review ID, and the reviewer's output path. The reviewer reads the plan and sources itself. Do not inline the plan or source documents in each prompt and do not degrade a source record to a path-only list.
+
+Use the current host's native delegation form:
+
+- OpenCode V1: `task(background=true, description="<lens> plan reviewer", prompt="<reviewer packet>")`.
+- OpenCode V2: `subagent(agent="general", description="<lens> plan reviewer", prompt="<reviewer packet>")`.
+
+Start independent selected reviewers together. Continue useful parent-side verification while they run; do not poll.
+
+Require each reviewer to verify the plan SHA-256 and each assigned source SHA-256 before reviewing. On any mismatch or unreadable input, stop before review and report `stale-input`; never review the changed bytes or emit findings against them. A completed reviewer writes this structured artifact (or returns equivalent JSON for the parent to write unchanged), preserving the exact frozen plan and assigned source records:
+
+```json
+{
+  "schema_version": 1,
+  "review_id": "<review-id>",
+  "lens": "security|data|architecture|concurrency|operability|compatibility|edge-cases",
+  "plan": { "path": "<absolute-plan-path>", "sha256": "<64-hex>" },
+  "sources": [ { "path": "<absolute-source-path>", "sha256": "<64-hex>" } ],
+  "status": "completed",
+  "findings": [
+    {
+      "id": "SEC-001",
+      "title": "Concise defect statement",
+      "severity": "BLOCKER|HIGH|MEDIUM|LOW",
+      "confidence": "high|medium|low",
+      "scenario": "Concrete failure or attack scenario",
+      "evidence": [
+        {
+          "plan_section": "<section>",
+          "path": "<source-path>",
+          "lines": "<start-end>",
+          "observation": "What the artifact actually shows"
+        }
+      ],
+      "recommendation": "Smallest effective plan change",
+      "verification": "How the parent can confirm or falsify this finding"
+    }
+  ],
+  "limitations": ["Unreadable files, assumptions, or untested scenarios"]
+}
 ```
 
-### Phase 2: Dispatch All Critics in Parallel
+A finding without a concrete scenario and checkable evidence is a question, not a blocker. "No findings" is valid when the examined risks and limitations are recorded.
 
-Launch all 3 critics as background subagents in a single response:
+## 3. Verify and Adjudicate in the Parent
 
-```
-task(background=true, description="Security critic", prompt="
-You are a security critic. Review the following plan and find security issues.
+The parent owns the conclusion; reviewer severity is advisory.
 
-Plan:
-<insert plan here>
+1. Confirm every artifact has the expected review ID, lens, frozen plan record, and exact assigned source records. A record mismatch is malformed coverage, not a successful review.
+2. The parent must recompute the plan and every frozen source hash at adjudication. Reject any artifact whose source is changed or mismatched, and reject findings or conclusions that rely on changed sources. A changed plan or source requires a new review ID and fresh review, never silent rehashing or reuse of findings.
+3. Read the cited plan/source evidence and perform the proposed verification where practical. Reproduce a failure or inspect the exact control rather than accepting a confident assertion.
+4. Deduplicate overlapping findings, resolve disagreements, and record why each proposed blocker is `confirmed`, `rejected`, `downgraded`, or `unresolved`. Include evidence and the parent verification performed.
+5. A **confirmed blocker** must be removed by a plan change or explicitly accepted by the user as a risk before implementation. An unresolved potential blocker remains open; do not silently waive it.
+6. Report reviewer coverage and limitations. Missing, malformed, stale-input, failed, or cancelled reviews never count as successful coverage.
 
-Analyze for:
-1. Input validation gaps
-2. Authentication/authorization bypass
-3. Data exposure (logs, errors, responses)
-4. Injection vulnerabilities
-5. Dependency risks
+Write `adjudication.md` with the risk map summary, selected lenses (including a zero-selection rationale when applicable), confirmed blockers, other findings, rejected/downgraded claims, unresolved questions, and residual coverage gaps.
 
-Output: List of findings with severity (CRITICAL/HIGH/MEDIUM/LOW) and specific file/line references.
-")
+## Failure and Cancellation
 
-task(background=true, description="Architecture critic", prompt="
-You are an architecture critic. Review the following plan and find design issues.
-
-Plan:
-<insert plan here>
-
-Analyze for:
-1. Tight coupling between modules
-2. Scalability bottlenecks
-3. Missing abstractions or over-engineering
-4. Error handling strategy
-5. Testability concerns
-
-Output: List of findings with severity (CRITICAL/HIGH/MEDIUM/LOW) and specific design recommendations.
-")
-
-task(background=true, description="Edge cases critic", prompt="
-You are an edge cases critic. Review the following plan and find unhandled scenarios.
-
-Plan:
-<insert plan here>
-
-Analyze for:
-1. Empty/null/undefined inputs
-2. Concurrent access / race conditions
-3. Network failures and timeouts
-4. Resource exhaustion (memory, disk, connections)
-5. Boundary conditions (0, max, negative, unicode)
-
-Output: List of findings with severity (CRITICAL/HIGH/MEDIUM/LOW) and specific scenarios.
-")
-```
-
-### Phase 3: Track Completion
-
-As each background task completes, record the result:
-
-```bash
-loop_engine.py complete hyperplan <id> "Found 3 issues: 1 CRITICAL, 2 MEDIUM"
-```
-
-If a critic fails to produce results:
-```bash
-loop_engine.py fail hyperplan <id> "Critic timed out"
-```
-
-### Phase 4: Synthesize Report
-
-When all critics are done:
-
-```bash
-loop_engine.py summary hyperplan
-```
-
-Generate a consolidated report:
-
-```
-## Hyperplan Review Report
-
-### Summary
-- Security: 1 CRITICAL, 2 MEDIUM
-- Architecture: 0 CRITICAL, 3 MEDIUM
-- Edge Cases: 0 CRITICAL, 1 HIGH, 2 LOW
-
-### Critical Issues (must fix before implementation)
-1. [SECURITY] SQL injection in search endpoint (src/api/search.ts:42)
-   Fix: Use parameterized queries
-
-### High Priority (should fix before implementation)
-2. [EDGE] No timeout on external API calls (src/services/external.ts:15)
-   Fix: Add 30s timeout with retry
-
-### Medium Priority (address during implementation)
-3. [ARCH] Search module directly imports from auth module
-   Fix: Introduce interface in shared/types.ts
-4. [SECURITY] Error messages leak internal paths
-   Fix: Sanitize error responses
-5. [ARCH] No retry strategy for failed jobs
-   Fix: Add exponential backoff in queue processor
-6. [EDGE] Empty search query returns all records
-   Fix: Return empty result or validation error
-
-### Low Priority (nice to have)
-7. [EDGE] Unicode characters in usernames not handled
-   Fix: Add unicode normalization
-8. [EDGE] Negative page numbers cause 500 error
-   Fix: Validate and return 400
-```
+A failed or cancelled reviewer is terminal for that review. Never turn cancellation into a retry, resume, queued replacement, or completed result. Use native cancellation only when the user asks, and preserve the native outcome. If the user later requests another attempt, create a new review ID with fresh inputs and explicit selection rationale.
 
 ## Rules
 
-- **All critics run in parallel** -- dispatch in a single response
-- **Wait for all critics** before synthesizing
-- **Be hostile, not polite** -- the value is in finding problems, not validating
-- **Each finding must have** severity, location, and fix recommendation
-- **Critical issues block implementation** -- they must be addressed first
-- **If a critic finds nothing**, that's valid -- mark complete with "no issues found"
+- Routine small reviews stay inline; explicit adversarial review still selects only 0-3 useful reviewers.
+- The risk map precedes delegation and justifies every selected lens.
+- Prompts carry frozen plan and source `path` + `sha256` records, not duplicated plan copies or path-only sources.
+- Findings live in structured artifacts; the parent verifies evidence and adjudicates blockers.
+- Never maintain a separate queue or job ledger for critics.
+- Never auto-retry failure or cancellation, and never claim incomplete coverage is complete.

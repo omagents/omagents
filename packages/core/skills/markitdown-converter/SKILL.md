@@ -1,82 +1,55 @@
 ---
 name: markitdown-converter
-description: >
-  Use Microsoft MarkItDown to convert documents and files to Markdown for text extraction and parsing.
-  Trigger this skill whenever the task involves: reading/extracting text from PDF, DOCX, PPTX, XLSX, XLS,
-  HTML, CSV, EPUB, IPYNB, images (with OCR/LLM), audio (with transcription), Outlook MSG, RSS/ATOM feeds,
-  ZIP archives, plain text files, Wikipedia pages, YouTube videos, or Bing search results. MarkItDown is
-  the preferred tool for document parsing — do NOT use pdfplumber, PyPDF, python-docx, openpyxl, or
-  beautifulsoup4 directly for reading these file types. Only fall back to specialized libraries when
-  MarkItDown fails or when the task requires features it does not support (e.g. writing/editing documents,
-  form filling, or programmatic spreadsheet manipulation).
+description: "Use when extracting a local document (PDF, DOCX, PPTX, EPUB, or Outlook MSG) into Markdown for reading; not for plain-text reads, live web pages, Office editing, or typed data/formula processing."
 ---
 
-# MarkItDown Converter
+# MarkItDown Document Extraction
 
-Use MarkItDown to convert documents to Markdown for reading and text extraction.
+Use Microsoft MarkItDown only to extract local document content as Markdown. It is not a general file reader, web fetcher, Office editor, or dataframe engine.
 
-## Supported Formats
+## Boundary
 
-| Category | Extensions |
-|----------|-----------|
-| Documents | `.pdf`, `.docx`, `.pptx` |
-| Spreadsheets | `.xlsx`, `.xls`, `.csv` |
-| Web | `.html`, `.htm`, Wikipedia pages, YouTube, Bing search |
-| E-books | `.epub` |
-| Notebooks | `.ipynb` |
-| Images | `.jpg`, `.jpeg`, `.png` (requires LLM client) |
-| Audio | `.wav`, `.mp3`, `.m4a`, `.mp4` (requires speech_recognition) |
-| Archives | `.zip` (recursively converts contents) |
-| Email | `.msg` (Outlook messages) |
-| Feeds | `.rss`, `.atom`, XML feeds |
-| Text | `.txt`, `.md`, `.json`, `.jsonl` |
+| Task | Tool |
+|---|---|
+| Extract readable Markdown from a local `.pdf`, `.docx`, `.pptx`, `.epub`, or `.msg` | MarkItDown |
+| Read `.txt`, `.md`, source code, logs, JSON/JSONL, or other text | Native file read tool |
+| Read a live URL, HTML page, feed, wiki, video page, or search result | Host web/search tools; browser only when interaction/rendering is required |
+| Inspect/edit Office layout, formatting, structure, or OpenXML | `officecli` |
+| Preserve spreadsheet cell types, inspect/write formulas, evaluate data, or manipulate CSV/XLSX/XLS programmatically | Direct Python with the appropriate typed-data library |
+| Fill forms, create documents, transcribe media, or perform tasks MarkItDown does not support | A purpose-built tool, not MarkItDown by default |
 
-## Quick Start — CLI
+A local HTML file may be converted only when document extraction is specifically needed; otherwise read it natively. Do not pass live URLs to MarkItDown or the bundled helper.
 
-The simplest way: run markitdown directly on a file.
+## Deterministic local helper
+
+The helper accepts local files only, preserves conversion errors, writes complete output to a file, and refuses to emit an oversized result to stdout instead of silently truncating it.
 
 ```bash
-markitdown input.pdf
-markitdown input.docx -o output.md
+# Small result: bounded stdout (default limit 20,000 characters)
+<python> <skill-dir>/scripts/convert_to_markdown.py input.pdf
+
+# Preferred for large or reusable output: write the complete artifact
+<python> <skill-dir>/scripts/convert_to_markdown.py input.docx --output artifacts/input.md
+
+# Supply an extension only when the local filename lacks a usable one
+<python> <skill-dir>/scripts/convert_to_markdown.py input.bin --extension .pdf --output artifacts/input.md
 ```
 
-Stdin is also supported: `cat input.xlsx | markitdown -x .xlsx`
+Choose the output artifact path deliberately and do not overwrite the source document. Read the resulting artifact in bounded chunks. If stdout exceeds the limit, rerun with `--output` (or set an explicit, still-bounded `--max-stdout-chars`) rather than piping an unbounded conversion into the conversation.
 
-## Python API
+For programmatic extraction, use `MarkItDown().convert_local(...)` through `<python>` and apply the same local-only and artifact-output boundaries. Keep the original exception and nonzero exit when conversion fails; do not replace a failed conversion with fabricated or empty Markdown.
 
-For programmatic use or when processing multiple files:
+## External processing approval
 
-```python
-from markitdown import MarkItDown
-
-md = MarkItDown()
-result = md.convert("document.pdf")
-print(result.text_content)
-```
-
-Convert from URL:
-
-```python
-result = md.convert("https://example.com/report.pdf")
-print(result.text_content)
-```
-
-## When NOT to Use MarkItDown
-
-- **Writing/creating** documents (use python-docx, openpyxl, or pandoc instead)
-- **Editing** existing documents in-place
-- **Form filling** in PDFs
-- **Programmatic spreadsheet manipulation** (writing cells, formulas)
-- **Scraping web pages** that need JavaScript rendering (use Playwright instead)
+Do not configure external processing by default. An external OCR, transcription, or LLM client can upload the document, embedded images, audio, or derived text to a third party. **Obtain explicit user approval before enabling any external OCR/LLM/transcription upload**, identifying the service and data involved. Do not infer consent from available API keys. Never send a document externally merely to improve extraction.
 
 ## Environment
 
-MarkItDown runs in the omagents Python venv (see agents-python-tools skill for setup and cross-platform paths):
+Probe first and install only on demand through the base CLI (see `agents-python-tools`):
 
 ```bash
-# Check installation through the base interpreter
-~/.venvs/omagents/bin/python -c "from markitdown import MarkItDown; print('OK')"
-
-# Install only if the import check fails
-~/.venvs/omagents/bin/python -m pip install markitdown
+node <omagents-core>/hooks/base-venv.js run -- -c "from markitdown import MarkItDown; print('OK')"
+node <omagents-core>/hooks/base-venv.js pip -- install markitdown
 ```
+
+Run the pip command only if the import probe fails. No document-conversion packages other than the core `jinja2` dependency are eagerly installed.

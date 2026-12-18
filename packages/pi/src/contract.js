@@ -1,29 +1,24 @@
+import { SKILL_ROUTING_POLICY } from "@omagents/core"
+
 export const CONTRACT_MARKER = "omagents:pi-routing-contract"
 
 // Upstream Superpowers ships a Pi extension that injects the full
-// `using-superpowers` body on every provider request. Its marker is stable, so
-// OmAgents can skip its own compact contract instead of double-injecting.
+// `using-superpowers` body on every provider request. Carrying its stable marker
+// makes upstream yield after OmAgents; the reverse order removes its legacy
+// bootstrap before inserting the compact contract.
 export const SUPERPOWERS_BOOTSTRAP_MARKER = "superpowers:using-superpowers bootstrap for pi"
 
 const CONTRACT = `${CONTRACT_MARKER}
+${SUPERPOWERS_BOOTSTRAP_MARKER}
 
-You have superpowers: reusable process skills are installed and available through the Pi skill catalog.
-
-Before acting on any task, including a question, check whether a skill applies. If there is even a small chance one does, load it:
-- Pi lists each skill's name, description, and path. Read its \`SKILL.md\` only when you use it; bodies are not resident.
-- Creative or new work (a feature, component, document, plan, or design) starts with \`brainstorming\`.
-- A bug, failing test, or unexpected behavior starts with \`systematic-debugging\`.
-- Multi-step planning uses \`writing-plans\`; before claiming completion, use \`verification-before-completion\`.
-
-Announce the skill you are using ("Using <skill> to <purpose>"), then follow it exactly. Explicit user instructions win over skills; skills win over default behavior. If a skill turns out to be wrong for the situation, say so and continue without it.
+${SKILL_ROUTING_POLICY}
 
 Tool mapping for this host:
+- Pi lists each skill's name, description, and path. Read its \`SKILL.md\` only when you select it; bodies are not resident.
 - Native tools are lowercase: \`read\`, \`write\`, \`edit\`, \`bash\`, \`grep\`, \`find\`, \`ls\`. There is no \`Task\` tool and no \`TodoWrite\`; track a plan in a file when one is needed.
 - MCP server tools are \`mcp__<server>__<tool>\`. A \`deferred\` server stays out of the tool list until \`tool_search\` loads a match; a \`codemode\` server is reached from \`codemode\` scripts.
 - Background work uses the OmAgents \`subagent\` tool, which returns a Job Board ID immediately. Use \`parallel_status\` for the complete read, \`cancel_task\` to cancel, and \`/ps\` for a human view.
-- Terminal outcomes are injected once and marked \`injected\`. Pi has no acknowledgement boundary, so an outcome is not acknowledged and may not have been read; check \`parallel_status\` before relying on a result.
-
-The full \`using-superpowers\` body stays loadable from the catalog; this contract is a compact summary, not a replacement.`
+- Terminal outcomes are injected once and marked \`injected\`. Pi has no acknowledgement boundary, so an outcome is not acknowledged and may not have been read; check \`parallel_status\` before relying on a result.`
 
 export function buildPiContract() {
   return CONTRACT
@@ -45,6 +40,66 @@ function messageText(message) {
 
 function containsMarker(messages, marker) {
   return messages.some((message) => messageText(message).includes(marker))
+}
+
+const LEGACY_SUPERPOWERS_BOOTSTRAP =
+  /<EXTREMELY_IMPORTANT>\s*superpowers:using-superpowers bootstrap for pi\s*You have superpowers\.\s*The using-superpowers skill content is included below and is already loaded for this Pi session\. Follow it now\. Do not try to load using-superpowers again\.(?:(?!<\/EXTREMELY_IMPORTANT>)[\s\S])*## Pi tool mapping(?:(?!<\/EXTREMELY_IMPORTANT>)[\s\S])*Treat older `TodoWrite` references as this task-tracking action\.\s*<\/EXTREMELY_IMPORTANT>/g
+const LEGACY_UNWRAPPED_WHOLE_PART =
+  /^\s*You have superpowers\.\s+superpowers:using-superpowers bootstrap for pi\s*\nThe using-superpowers skill content is included below and is already loaded for this Pi session\. Follow it now\. Do not try to load using-superpowers again\.(?:(?!<\/EXTREMELY_IMPORTANT>)[\s\S])*## Pi tool mapping(?:(?!<\/EXTREMELY_IMPORTANT>)[\s\S])*Treat older `TodoWrite` references as this task-tracking action\.\s*$/
+
+function stripLegacyText(text) {
+  const stripped = text.replace(LEGACY_SUPERPOWERS_BOOTSTRAP, "")
+  return LEGACY_UNWRAPPED_WHOLE_PART.test(stripped) ? "" : stripped
+}
+
+function stripLegacyContent(content) {
+  if (typeof content === "string") {
+    const stripped = stripLegacyText(content)
+    return { content: stripped, changed: stripped !== content }
+  }
+
+  if (Array.isArray(content)) {
+    let changed = false
+    const stripped = content.flatMap((part) => {
+      const isText = typeof part === "string" || part?.type === "text"
+      const text = typeof part === "string" ? part : part?.text
+      if (!isText || typeof text !== "string") return [part]
+
+      const next = stripLegacyText(text)
+      if (next === text) return [part]
+      changed = true
+      if (!next.trim()) return []
+      return [typeof part === "string" ? next : { ...part, text: next }]
+    })
+    return { content: changed ? stripped : content, changed }
+  }
+
+  if (content && typeof content === "object" && typeof content.text === "string") {
+    const stripped = stripLegacyText(content.text)
+    return {
+      content: stripped === content.text ? content : { ...content, text: stripped },
+      changed: stripped !== content.text,
+    }
+  }
+
+  return { content, changed: false }
+}
+
+function stripLegacyBootstrap(message) {
+  if (message?.role !== "user") return { message, changed: false }
+
+  const stripped = stripLegacyContent(message.content)
+  if (!stripped.changed) return { message, changed: false }
+
+  const empty = Array.isArray(stripped.content)
+    ? stripped.content.length === 0
+    : typeof stripped.content === "string"
+      ? !stripped.content.trim()
+      : !stripped.content.text.trim()
+  return {
+    message: empty ? undefined : { ...message, content: stripped.content },
+    changed: true,
+  }
 }
 
 function isCompactionSummary(message) {
@@ -95,20 +150,27 @@ function withNotePart(message, text) {
 
 /**
  * Return a message list with the compact contract inserted after any leading
- * compaction summaries, or `undefined` when it is already present or another
- * Superpowers Pi bootstrap owns the injection.
+ * compaction summaries. A legacy upstream bootstrap is stripped first, while
+ * unrelated content and marker-only history are retained. Idempotence belongs
+ * to CONTRACT_MARKER; the shared upstream marker only suppresses upstream.
  */
 export function injectContract(messages) {
   if (!Array.isArray(messages)) return undefined
-  if (
-    containsMarker(messages, CONTRACT_MARKER) ||
-    containsMarker(messages, SUPERPOWERS_BOOTSTRAP_MARKER)
-  ) {
-    return undefined
+
+  let changed = false
+  const retained = []
+  for (const message of messages) {
+    const stripped = stripLegacyBootstrap(message)
+    changed ||= stripped.changed
+    if (!stripped.changed || stripped.message !== undefined) retained.push(stripped.message)
+  }
+
+  if (containsMarker(retained, CONTRACT_MARKER)) {
+    return changed ? { messages: retained } : undefined
   }
 
   let insertAt = 0
-  while (insertAt < messages.length && isCompactionSummary(messages[insertAt])) insertAt += 1
+  while (insertAt < retained.length && isCompactionSummary(retained[insertAt])) insertAt += 1
 
   const contractMessage = {
     role: "user",
@@ -117,6 +179,6 @@ export function injectContract(messages) {
   }
 
   return {
-    messages: [...messages.slice(0, insertAt), contractMessage, ...messages.slice(insertAt)],
+    messages: [...retained.slice(0, insertAt), contractMessage, ...retained.slice(insertAt)],
   }
 }

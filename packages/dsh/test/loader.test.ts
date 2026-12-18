@@ -182,7 +182,7 @@ test(
     assert.ok(runtime)
     await within(
       root.skills.list().then((skills) => {
-        assert.equal(skills.length, 34)
+        assert.equal(skills.length, 31)
       }),
       "already-available skill registration"
     )
@@ -366,7 +366,7 @@ test("Loader teardown composes capability disposers and blocks late Python healt
   await entry.fiber.await()
   const runtime = (entry.fiber.ctx as Context & { omagents?: DshRuntime }).omagents
   assert.ok(runtime)
-  assert.equal((await root.skills.list()).length, 34)
+  assert.equal((await root.skills.list()).length, 31)
   assert.equal(pythonCalls, 0, "Host startup must keep Python idle")
   assert.ok(mcps.length > 0)
 

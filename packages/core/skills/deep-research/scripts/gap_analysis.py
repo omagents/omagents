@@ -14,6 +14,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from evidence import load_findings
+from plan import validate_plan_identities
+from validate import _source_reference, _usable_value, validate_findings
+
 
 RELEVANCE_ORDER = {"high": 3, "medium": 2, "low": 1, "none": 0}
 
@@ -66,29 +70,8 @@ def load_plan(path: Path) -> dict[str, Any]:
         raise ValueError("Plan must be a JSON object")
     if plan.get("version") != 2:
         raise ValueError(f"Expected plan version 2, got {plan.get('version')}")
+    validate_plan_identities(plan)
     return plan
-
-
-def load_findings(findings_dir: Path) -> list[dict[str, Any]]:
-    """Load all findings JSON files from a directory."""
-    if not findings_dir.exists():
-        return []
-
-    findings: list[dict[str, Any]] = []
-    for path in sorted(findings_dir.glob("*.json")):
-        if path.name.endswith("_merged.json") or path.name == "merged.json":
-            continue
-        try:
-            data = load_json(path)
-        except json.JSONDecodeError:
-            continue
-
-        if isinstance(data, dict):
-            findings.append(data)
-        elif isinstance(data, list):
-            findings.extend(data)
-
-    return findings
 
 
 def assess_confidence(sources: int, relevance_scores: list[int]) -> str:
@@ -125,28 +108,34 @@ def build_coverage_matrix(plan: dict[str, Any], findings: list[dict[str, Any]]) 
             continue
 
         for entry in finding.get("findings", []):
+            if not isinstance(entry, dict) or entry.get("uncertain") is True:
+                continue
+            source = _source_reference(entry, finding.get("type"))
+            if not source:
+                continue
             field_data = entry.get("field_data", {})
             if not isinstance(field_data, dict):
                 continue
 
             relevance = RELEVANCE_ORDER.get(entry.get("relevance", "medium"), 2)
             for fid, value in field_data.items():
-                if fid not in matrix[item_id]:
-                    continue
-                if not value or (isinstance(value, str) and "[uncertain]" in value):
+                if fid not in matrix[item_id] or not _usable_value(value):
                     continue
 
                 cell = matrix[item_id][fid]
-                cell["sources"] += 1
-                # Use the highest relevance as the representative score
+                cell.setdefault("_source_refs", set()).add(source)
                 cell.setdefault("_relevance_scores", []).append(relevance)
 
     # Compute confidence per cell
     for item_id, field_map in matrix.items():
         for fid, cell in field_map.items():
             scores = cell.pop("_relevance_scores", [])
+            cell["sources"] = len(cell.pop("_source_refs", set()))
             cell["confidence"] = assess_confidence(cell["sources"], scores)
             cell["covered"] = cell["sources"] > 0
+            cell["semantic_review_recommended"] = (
+                cell["covered"] and cell["confidence"] == "low"
+            )
 
     return matrix
 
@@ -185,13 +174,9 @@ def detect_gaps(plan: dict[str, Any], matrix: dict[str, Any]) -> tuple[list[dict
                     "reason": "no_findings",
                     "severity": "high",
                 })
-            elif cell["covered"] and cell["confidence"] == "low":
-                gaps.append({
-                    "item_id": item_id,
-                    "field_id": fid,
-                    "reason": "low_confidence",
-                    "severity": "medium",
-                })
+
+    # Low-confidence cells remain in the matrix for parent-model review. They
+    # are not automatically semantic conflicts or new research tasks.
 
     # Load gap history to avoid repeating already-tried gaps
     max_loops = config.get("max_research_loops", 2)
@@ -209,9 +194,16 @@ def detect_gaps(plan: dict[str, Any], matrix: dict[str, Any]) -> tuple[list[dict
 
     new_tasks: list[dict[str, Any]] = []
     task_index = len(plan.get("tasks", [])) + 1
+    max_tasks = config.get("budgets", {}).get("max_tasks")
+    remaining_slots = (
+        max(0, max_tasks - len(plan.get("tasks", [])))
+        if type(max_tasks) is int else len(gaps)
+    )
     seen: set[tuple[str, str]] = set()
 
     for gap in gaps:
+        if len(new_tasks) >= remaining_slots:
+            break
         key = (gap["item_id"], gap["field_id"])
         if key in seen:
             continue
@@ -243,6 +235,21 @@ def detect_gaps(plan: dict[str, Any], matrix: dict[str, Any]) -> tuple[list[dict
 def analyze(plan_path: Path, findings_dir: Path) -> dict[str, Any]:
     plan = load_plan(plan_path)
     findings = load_findings(findings_dir)
+    planned = {
+        task.get("id") for task in plan.get("tasks", [])
+        if isinstance(task, dict) and isinstance(task.get("id"), str)
+    }
+    for finding in findings:
+        task_id = finding.get("task_id")
+        if task_id not in planned and "tasks" in plan:
+            raise ValueError(f"Findings reference unknown plan task {task_id!r}")
+        validation = validate_findings(
+            finding, plan, task_id=task_id if task_id in planned else None
+        )
+        if not validation["valid"]:
+            raise ValueError(
+                f"Invalid findings for {task_id}: " + "; ".join(validation["errors"])
+            )
 
     matrix = build_coverage_matrix(plan, findings)
     overall = calculate_overall_coverage(matrix)

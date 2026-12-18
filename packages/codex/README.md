@@ -1,6 +1,6 @@
 # @omagents/omagents-codex
 
-**34 skills and the MCP catalog that fit inside Codex's context budget — installed in one command.**
+**31 skills and the MCP catalog, installed in one command—with a safer Codex catalog budget.**
 
 [![npm version](https://img.shields.io/npm/v/@omagents/omagents-codex.svg)](https://www.npmjs.com/package/@omagents/omagents-codex)
 [![Codex plugin](https://img.shields.io/badge/codex-0.172%2B-8B5CF6)](https://github.com/openai/codex)
@@ -8,10 +8,11 @@
 
 OmAgents for Codex installs skills, the shared MCP catalog, and the Search Proxy as a real Codex
 plugin. It does not replace Codex's own multi-agent tools: `spawn_agent`, `send_input`,
-`resume_agent`, `close_agent`, and `wait_agent` stay native. The installer also raises Codex's
-skills catalog budget so all 34 skill rows remain visible instead of silently disappearing.
+`resume_agent`, `close_agent`, and `wait_agent` stay native. When no budget is configured, the
+installer raises Codex's skills catalog budget to mitigate default-budget omissions; it does not
+guarantee visibility on every model or configuration.
 
-![OmAgents for Codex — native subagents plus 34 skills and MCP](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/codex/codex-package-cover.png)
+![OmAgents for Codex — native subagents plus 31 skills and MCP](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/codex/codex-package-cover.png)
 
 ## Install
 
@@ -31,9 +32,11 @@ before installing. After changing a provider or key — including `YDC_API_KEY` 
 Reinstallation refreshes the copied Search Proxy and replaces stale provider and credential
 entries.
 
-If `skills.max_context_tokens` is unset, the installer writes the documented cap (`10000`). The 34
+If `skills.max_context_tokens` is unset, the installer writes the documented cap (`10000`). The 31
 bundled skill name/locator rows can exceed Codex's default 2% catalog budget when descriptions are
-omitted, which otherwise makes whole skills invisible. A value you set yourself always wins.
+omitted, which otherwise makes whole skills invisible. Raising an unset budget mitigates that
+specific default-budget failure mode; it is not a visibility guarantee for every model or host
+configuration. A value you set yourself always wins.
 
 ## 30-second demo
 
@@ -63,19 +66,19 @@ Codex's multi-agent execution is already good. The gap is the toolbox around it:
 catalog, a consistent MCP set, and a search path that does not depend on one provider. OmAgents
 installs all three without touching Codex's agent loop.
 
-- **Skills stay visible.** 34 skills are rendered for Codex's schema, and the installer raises the
-  catalog budget only when you have not set one — so names and descriptions are not dropped from
-  the model's skill list.
+- **A safer default catalog budget.** 31 skills are rendered for Codex's schema, and the installer
+  raises the catalog budget only when you have not set one, mitigating omissions caused by the
+  default budget without promising universal catalog visibility.
 - **Native subagents, untouched.** Skills are rendered against both Codex multi-agent schema
   generations (`fork_context: false` with `send_input`/`resume_agent`/`close_agent`, and
   `fork_turns: "none"` with `followup_task`/`list_agents`). OmAgents adds no second dispatcher,
-  no environment variables, and no parallel engine, and it installs no Job Board.
+  no OpenCode background-subagent environment variables, and no parallel engine, and it installs no Job Board.
 - **MCP that works from a cold cache.** The local Search Proxy is copied into the plugin cache,
   so the generated `.mcp.json` never points at a source checkout or an npx cache path.
 
 ## What it adds
 
-- **34 skills**: 19 OmAgents and 15 pinned Superpowers skills, rendered for the `codex` host.
+- **31 skills**: 16 OmAgents and 15 pinned Superpowers skills, rendered for the `codex` host.
 - **MCP catalog**: Context7, codegraph, agentmemory, GitHub (or grep.app without `GITHUB_TOKEN`),
   and the automatic Search Proxy.
 - **Automatic Search Proxy**: a six-module local server using Node.js built-ins only, initially
@@ -95,13 +98,14 @@ to uninstall. The installer never deletes unrelated plugins or MCP servers.
 
 ## Troubleshooting
 
-| Symptom | Checks and action |
-| :--- | :--- |
-| Skills are missing from the catalog | Confirm `skills.max_context_tokens` is at least `10000` (the installer sets it only when unset), then restart Codex. |
-| Skill count or tools look stale | Rerun the installer and restart. Codex loads the plugin from its cache, not from the current directory. |
-| MCP server is unavailable at startup | A cold `npx` cache can exceed startup time; retry after the package is cached. `github` stays out of the first turn until it is ready, and OmAgents registers grep.app when no token is configured. |
+| Symptom                                         | Checks and action                                                                                                                                                                                      |
+| :---------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Skills are missing from the catalog             | Confirm `skills.max_context_tokens` is at least `10000` (the installer sets it only when unset), then restart Codex.                                                                                   |
+| Skill count or tools look stale                 | Rerun the installer and restart. Codex loads the plugin from its cache, not from the current directory.                                                                                                |
+| MCP server is unavailable at startup            | A cold `npx` cache can exceed startup time; retry after the package is cached. `github` stays out of the first turn until it is ready, and OmAgents registers grep.app when no token is configured.    |
 | Search results come from an unexpected provider | `OMAGENTS_SEARCH_PROVIDER` must be exactly `auto`, `exa`, `keenable`, or `youcom`; unset or empty means `auto`. Rerun the installer after changing it so the plugin's copied Proxy sees the new value. |
-| A provider key stopped working | Credentials are an install-time snapshot. Export the key, rerun the installer, restart Codex with the same environment. |
+| Installation or MCP diagnostics are needed      | Run `omagents-codex-doctor` (add `--json` for structured health output). The standalone doctor/health CLI is read-only and offline by default; no model-invocable diagnostic skill is required.        |
+| A provider key stopped working                  | Credentials are an install-time snapshot. Export the key, rerun the installer, restart Codex with the same environment.                                                                                |
 
 ## Development and Verification
 

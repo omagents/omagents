@@ -1,7 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert"
 import fs from "fs"
+import os from "os"
 import path from "path"
+import { SKILL_ROUTING_POLICY } from "@omagents/core"
 import { importModule } from "./import-module.js"
 import { spawnSync } from "node:child_process"
 
@@ -43,6 +45,79 @@ test("index.js exports dual V1/V2 entry point", async () => {
   assert.strictEqual(typeof mod.default.server, "function")
   assert.strictEqual(typeof mod.default.setup, "function")
   assert.strictEqual(mod.default.server, mod.OmagentsPlugin)
+})
+
+test("V1 materializes native skills and injects one compact guided bootstrap", async (t) => {
+  const storage = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-v1-routing-"))
+  t.after(() => fs.rmSync(storage, { recursive: true, force: true }))
+  const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
+  const plugin = await mod.default.server({
+    omagents: {
+      jobStorePath: path.join(storage, "job-board.json"),
+      tuiStatePath: path.join(storage, "tui-state.json"),
+    },
+    client: {
+      session: {
+        get: async ({ path: { id } }) => ({
+          data: { id, ...(id === "ses_v1_child" ? { parentID: "ses_v1_parent" } : {}) },
+        }),
+      },
+    },
+  })
+  const config = { skills: { paths: [] }, mcp: {} }
+  await plugin.config(config)
+
+  assert.equal(config.skills.paths.length, 1, "only the materialized bundled catalog is registered")
+  const renderedDirectory = config.skills.paths[0]
+  assert.equal(path.basename(path.dirname(path.dirname(renderedDirectory))), "rendered-skills")
+  assert.match(path.basename(renderedDirectory), /^[a-f0-9]{64}$/)
+  assert.equal(
+    fs
+      .readdirSync(renderedDirectory, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory()).length,
+    31
+  )
+
+  const output = {
+    messages: [
+      {
+        info: { id: "message-v1-parent", role: "user", sessionID: "ses_v1_parent" },
+        parts: [{ type: "text", text: "original request" }],
+      },
+    ],
+  }
+  await plugin["experimental.chat.messages.transform"]({}, output)
+  const bootstrap = output.messages[0].parts.find((part) =>
+    part.text?.startsWith("<OmAgents_Skill_Routing>")
+  )
+  assert.ok(bootstrap, "compact guided bootstrap present")
+  assert.ok(bootstrap.text.includes(SKILL_ROUTING_POLICY))
+  assert.match(bootstrap.text, /Tool Mapping for OpenCode/)
+  assert.match(bootstrap.text, /native `skill` tool/)
+  const promptText = output.messages[0].parts.map((part) => part.text || "").join("\n")
+  assert.doesNotMatch(promptText, /1%|might apply|BEFORE any response|EXTREMELY/i)
+  assert.equal(output.messages[0].parts.at(-1).text, "original request")
+
+  await plugin["experimental.chat.messages.transform"]({}, output)
+  assert.equal(
+    output.messages[0].parts.filter((part) => part.text?.startsWith("<OmAgents_Skill_Routing>"))
+      .length,
+    1,
+    "repeated dispatch does not duplicate the bootstrap"
+  )
+
+  const childOutput = {
+    messages: [
+      {
+        info: { id: "message-v1-child", role: "user", sessionID: "ses_v1_child" },
+        parts: [{ type: "text", text: "child task" }],
+      },
+    ],
+  }
+  await plugin["experimental.chat.messages.transform"]({}, childOutput)
+  assert.ok(
+    !childOutput.messages[0].parts.some((part) => part.text?.includes(SKILL_ROUTING_POLICY))
+  )
 })
 
 test("index.js consumes canonical MCP definitions from Core", async () => {

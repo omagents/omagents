@@ -29,7 +29,10 @@ test("OpenCode depends on Core and Core bundles pinned Superpowers assets", () =
 
   assert.equal(pkg.type, "module")
   assert.equal(pkg.main, "src/index.js")
-  assert.deepEqual(pkg.bin, { omagents: "bin/install.js" })
+  assert.deepEqual(pkg.bin, {
+    omagents: "bin/install.js",
+    "omagents-doctor": "bin/doctor.js",
+  })
   assert.equal(pkg.dependencies["@omagents/core"], "0.21.3")
   assert.equal(pkg.dependencies.superpowers, undefined)
   assert.ok(

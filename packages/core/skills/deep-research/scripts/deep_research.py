@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified CLI for the OpenCode Deep Research skill.
+"""Unified host-neutral CLI for the Deep Research skill.
 
 This script wraps the individual research helpers (plan, validate, gap,
 merge, synthesize) into a single command-line entry point.
@@ -29,6 +29,15 @@ from pathlib import Path
 from typing import Any
 
 from layout import LayoutError, ResearchLayout
+from leases import (
+    LoopEngineError,
+    bind_job,
+    complete_task,
+    reconcile_completion_state,
+    require_no_active_leases,
+    requeue,
+)
+from validate import validate_findings
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = SKILL_DIR / "scripts"
@@ -67,6 +76,7 @@ def run_plan(args: argparse.Namespace) -> int:
     cmd_args: list[str] = [
         "--query", args.query,
         "--template", args.template,
+        "--mode", getattr(args, "mode", "standard"),
         "--output", str(plan_path),
     ]
     if args.context:
@@ -80,6 +90,8 @@ def run_plan(args: argparse.Namespace) -> int:
         cmd_args.extend(["--max-loops", str(args.max_loops)])
     if args.batch_size is not None:
         cmd_args.extend(["--batch-size", str(args.batch_size)])
+    if getattr(args, "items_per_agent", None) is not None:
+        cmd_args.extend(["--items-per-agent", str(args.items_per_agent)])
     if args.search_tools:
         cmd_args.extend(["--search-tools", args.search_tools])
     if args.language:
@@ -198,58 +210,92 @@ def _relay_output(result: subprocess.CompletedProcess[str]) -> None:
         sys.stderr.write(result.stderr)
 
 
+def _print_validation(result: dict[str, Any]) -> None:
+    print(f"Validation: {'PASS' if result['valid'] else 'FAIL'}")
+    if result["warnings"]:
+        print(f"Warnings ({len(result['warnings'])}):")
+        for warning in result["warnings"]:
+            print(f"  - {warning}")
+    if result["errors"]:
+        print(f"Errors ({len(result['errors'])}):")
+        for error in result["errors"]:
+            print(f"  - {error}")
+
+
 def run_complete(args: argparse.Namespace) -> int:
-    """Validate canonical evidence, then confirm its durable queue completion."""
+    """Validate file/stdin evidence before atomically storing and completing it."""
     layout = resolve_layout(args)
     plan_path = layout.plan_path
     findings_path = _findings_path(layout, args.task_id)
     if not plan_path.exists():
         print(f"Error: no plan.json found in {layout.workspace}", file=sys.stderr)
         return 1
-    if not findings_path.exists():
-        print(f"Error: findings not found: {findings_path}", file=sys.stderr)
+    input_path = Path(args.input) if getattr(args, "input", None) else findings_path
+    if not getattr(args, "stdin", False) and not input_path.exists():
+        print(f"Error: findings not found: {input_path}", file=sys.stderr)
         return 1
 
-    validation = subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPTS_DIR / "validate.py"),
-            "--plan",
-            str(plan_path),
-            "--findings",
-            str(findings_path),
-            "--task-id",
-            args.task_id,
-        ],
-        capture_output=True,
-        encoding="utf-8",
-        check=False,
-        cwd=layout.project_root,
-    )
-    if validation.returncode != 0:
-        _relay_output(validation)
-        return validation.returncode
+    try:
+        raw_bytes = (
+            sys.stdin.buffer.read() if getattr(args, "stdin", False)
+            else input_path.read_bytes()
+        )
+        raw = raw_bytes.decode("utf-8")
+        evidence = json.loads(raw)
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        if not isinstance(plan, dict) or plan.get("version") != 2:
+            raise ValueError("plan.json must be a v2 object")
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
-    completion = subprocess.run(
-        [
-            sys.executable,
-            str(LOOP_ENGINE),
-            "complete",
-            layout.loop_skill(),
-            args.task_id,
-            "Validated findings completed",
-        ],
-        capture_output=True,
-        encoding="utf-8",
-        check=False,
-        cwd=layout.project_root,
-    )
-    if completion.returncode != 0:
-        _relay_output(completion)
-        return completion.returncode
+    result = validate_findings(evidence, plan, task_id=args.task_id)
+    _print_validation(result)
+    if not result["valid"]:
+        return 1
 
-    _relay_output(validation)
-    _relay_output(completion)
+    try:
+        outcome = complete_task(
+            layout,
+            args.task_id,
+            outcome=result["outcome"],
+            result=f"Validated {result['outcome']} findings",
+            evidence_path=findings_path,
+            dispatch_id=getattr(args, "dispatch_id", None),
+            require_lease="budgets" in plan.get("config", {}),
+            max_seconds=plan.get("config", {}).get("budgets", {}).get("max_seconds"),
+            evidence=evidence,
+            evidence_bytes=raw_bytes,
+        )
+    except (LayoutError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(f"Task {args.task_id} completed with outcome {outcome}.")
+    return 0
+
+
+def run_bind(args: argparse.Namespace) -> int:
+    layout = resolve_layout(args)
+    try:
+        lease = bind_job(layout, args.task_id, args.dispatch_id, args.job_id)
+    except LayoutError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps({"action": "job_bound", "lease": lease}, indent=2, ensure_ascii=False))
+    return 0
+
+
+def run_requeue(args: argparse.Namespace) -> int:
+    layout = resolve_layout(args)
+    try:
+        lease = requeue(
+            layout, args.task_id, args.dispatch_id, args.outcome, args.reason,
+            pre=getattr(args, "pre", False),
+        )
+    except (LayoutError, LoopEngineError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps({"action": "task_requeued", "lease": lease}, indent=2, ensure_ascii=False))
     return 0
 
 
@@ -267,6 +313,17 @@ def run_report(args: argparse.Namespace) -> int:
         return 1
 
     used_plan = Path(args.plan) if args.plan else plan_path
+    reconcile_completion_state(layout)
+    require_no_active_leases(layout)
+    audit_rc = run_script("audit.py", [
+        "--plan", str(used_plan),
+        "--findings-dir", str(findings_dir),
+        "--semantic-review", str(layout.semantic_review_path),
+        "--run-id", layout.run_id,
+        "--output", str(layout.audit_path),
+    ])
+    if audit_rc != 0:
+        return audit_rc
 
     return run_script("synthesize.py", [
         "--plan", str(used_plan),
@@ -335,21 +392,33 @@ def run_audit(args: argparse.Namespace) -> int:
     layout = resolve_layout(args)
     plan_path = layout.plan_path
     findings_dir = layout.findings_dir
-    output = layout.audit_path
+    output = layout.final_audit_path if getattr(args, "final", False) else layout.audit_path
 
     if not plan_path.exists():
         print(f"Error: no plan.json found in {layout.workspace}", file=sys.stderr)
         return 1
 
-    return run_script("audit.py", [
+    audit_args = [
         "--plan", str(plan_path),
         "--findings-dir", str(findings_dir),
+        "--run-id", layout.run_id,
         "--output", str(output),
-    ])
+    ]
+    if getattr(args, "final", False):
+        audit_args.extend([
+            "--report", str(layout.report_path),
+            "--manifest", str(layout.report_manifest_path),
+            "--checkpoint", str(layout.orchestration_state_path),
+        ])
+    else:
+        audit_args.extend(["--semantic-review", str(layout.semantic_review_path)])
+    return run_script("audit.py", audit_args)
 
 
 def run_package(args: argparse.Namespace) -> int:
     layout = resolve_layout(args)
+    reconcile_completion_state(layout)
+    require_no_active_leases(layout)
     return run_script("package.py", ["--workspace", str(layout.workspace)])
 
 
@@ -369,19 +438,55 @@ def run_status(args: argparse.Namespace) -> int:
 
 
 def run_pipeline(args: argparse.Namespace) -> int:
+    new_run_values = {
+        "--query": args.query,
+        "--template": args.template,
+        "--mode": args.mode,
+        "--search-tools": getattr(args, "search_tools", None),
+        "--items-per-agent": getattr(args, "items_per_agent", None),
+    }
+    if args.resume:
+        conflicts = [name for name, value in new_run_values.items() if value is not None]
+        conflicts.extend(
+            name for name, enabled in (
+                ("--discover", args.discover),
+                ("--skip-pre-research", args.skip_pre_research),
+                ("--polish", args.polish),
+            ) if enabled
+        )
+        if conflicts:
+            print(
+                "Error: new-run-only flags cannot be used with --resume: "
+                + ", ".join(conflicts),
+                file=sys.stderr,
+            )
+            return 1
+    elif args.discover and args.skip_pre_research:
+        print("Error: --discover and --skip-pre-research are mutually exclusive", file=sys.stderr)
+        return 1
+
     layout = resolve_layout(args)
     extra_args = ["run-all", "--workspace", str(layout.workspace)]
     if args.resume:
         extra_args.append("--resume")
     elif args.query:
         extra_args.extend(["--query", args.query])
-        if args.template:
-            extra_args.extend(["--template", args.template])
+        extra_args.extend(["--template", args.template or "survey"])
     else:
         print("Error: --query or --resume required", file=sys.stderr)
         return 1
     if getattr(args, "skip_pre_research", False):
         extra_args.append("--skip-pre-research")
+    if getattr(args, "discover", False):
+        extra_args.append("--discover")
+    if getattr(args, "polish", False):
+        extra_args.append("--polish")
+    if not args.resume:
+        extra_args.extend(["--mode", args.mode or "auto"])
+        if getattr(args, "search_tools", None):
+            extra_args.extend(["--search-tools", args.search_tools])
+        if getattr(args, "items_per_agent", None) is not None:
+            extra_args.extend(["--items-per-agent", str(args.items_per_agent)])
     return run_script("orchestrate.py", extra_args)
 
 
@@ -421,6 +526,8 @@ def run_scan_complete(args: argparse.Namespace) -> int:
     extra_args = ["complete", args.task_id, "-w", str(layout.workspace)]
     if args.result:
         extra_args.extend(["--result", args.result])
+    if getattr(args, "dispatch_id", None):
+        extra_args.extend(["--dispatch-id", args.dispatch_id])
     return run_script("pre_research.py", extra_args)
 
 
@@ -474,8 +581,10 @@ def main() -> int:
                             help="Report template (default: survey)")
     plan_parser.add_argument("--workspace", "-w", help="Public deliverable directory (new runs must not contain .omagents)")
     plan_parser.add_argument("--pre-research", help="Path to pre_research.json for generating items from landscape scan")
+    plan_parser.add_argument("--mode", choices=["quick", "standard", "deep"], default="standard", help="Bounded operation mode")
     plan_parser.add_argument("--max-loops", type=int, help="Override max_research_loops")
     plan_parser.add_argument("--batch-size", type=int, help="Override batch_size")
+    plan_parser.add_argument("--items-per-agent", type=int, help="Maximum independent item assignments per child")
     plan_parser.add_argument("--search-tools", help="Comma-separated search tools (websearch,github,codegraph)")
     plan_parser.add_argument("--language", help="Report language (auto, en, zh, ja, ko)")
     plan_parser.set_defaults(func=run_plan)
@@ -508,7 +617,27 @@ def main() -> int:
     )
     complete_parser.add_argument("task_id", help="Task ID to complete")
     complete_parser.add_argument("--workspace", "-w", help="Working directory")
+    complete_parser.add_argument("--dispatch-id", help="Expected active dispatch lease identity")
+    ingestion = complete_parser.add_mutually_exclusive_group()
+    ingestion.add_argument("--input", help="Read findings JSON from this file")
+    ingestion.add_argument("--stdin", action="store_true", help="Read exactly one findings JSON object from stdin")
     complete_parser.set_defaults(func=run_complete)
+
+    bind_parser = subparsers.add_parser("bind", help="Bind a native Job Board ID to a pending dispatch lease")
+    bind_parser.add_argument("task_id", help="Research task ID")
+    bind_parser.add_argument("--workspace", "-w", required=True, help="Working directory")
+    bind_parser.add_argument("--dispatch-id", required=True, help="Pending dispatch identity")
+    bind_parser.add_argument("--job-id", required=True, help="Native host Job Board ID")
+    bind_parser.set_defaults(func=run_bind)
+
+    requeue_parser = subparsers.add_parser("requeue", help="Requeue only after an explicit native terminal/interrupted outcome")
+    requeue_parser.add_argument("task_id", help="Research task ID")
+    requeue_parser.add_argument("--workspace", "-w", required=True, help="Working directory")
+    requeue_parser.add_argument("--dispatch-id", required=True, help="Reconciled dispatch identity")
+    requeue_parser.add_argument("--outcome", required=True, choices=["failed", "interrupted", "cancelled"])
+    requeue_parser.add_argument("--reason", required=True, help="Observed native outcome and reason")
+    requeue_parser.add_argument("--pre", action="store_true", help="Requeue a discovery task in the pre-research queue")
+    requeue_parser.set_defaults(func=run_requeue)
 
     # validate
     validate_parser = subparsers.add_parser("validate", help="Validate a findings file against the plan")
@@ -530,7 +659,8 @@ def main() -> int:
     polish_parser.set_defaults(func=run_polish)
 
     # audit
-    audit_parser = subparsers.add_parser("audit", help="Run integrity audit on findings")
+    audit_parser = subparsers.add_parser("audit", help="Audit evidence, or the final narrative with --final")
+    audit_parser.add_argument("--final", action="store_true", help="Validate final citations, sections, charts, and checkpoint")
     audit_parser.add_argument("--workspace", "-w", help="Working directory")
     audit_parser.set_defaults(func=run_audit)
 
@@ -554,12 +684,19 @@ def main() -> int:
     # run-all
     runall_parser = subparsers.add_parser("run-all", help="Run full research pipeline (with pause/resume)")
     runall_parser.add_argument("--query", "-q", help="Research query (required for first run)")
-    runall_parser.add_argument("--template", "-t", default="survey",
-                              choices=["comparison", "survey", "technical", "custom"])
+    runall_parser.add_argument("--template", "-t", default=None,
+                              choices=["comparison", "survey", "technical", "custom"],
+                              help="Report template (new run only)")
     runall_parser.add_argument("--workspace", "-w", help="Working directory")
     runall_parser.add_argument("--resume", action="store_true", help="Resume from last checkpoint")
     runall_parser.add_argument("--skip-pre-research", action="store_true",
-                              help="Skip pre-research landscape scan phase")
+                              help="Skip landscape discovery even when currency requires it")
+    runall_parser.add_argument("--discover", action="store_true", help="Force landscape discovery")
+    runall_parser.add_argument("--mode", choices=["auto", "quick", "standard", "deep"], default=None,
+                              help="Adaptive or explicit bounded operation mode (new run only)")
+    runall_parser.add_argument("--search-tools", help="Comma-separated source selections (new run only)")
+    runall_parser.add_argument("--items-per-agent", type=int, help="Assignments per child (new run only)")
+    runall_parser.add_argument("--polish", action="store_true", help="Pause for optional narrative polishing before final validation (new run only)")
     runall_parser.set_defaults(func=run_pipeline)
 
     # scan (pre-research)
@@ -578,6 +715,7 @@ def main() -> int:
     scan_complete_parser = subparsers.add_parser("scan-complete", help="Complete a pre-research task")
     scan_complete_parser.add_argument("task_id", help="Task ID to complete")
     scan_complete_parser.add_argument("--result", "-r", default="", help="Completion result")
+    scan_complete_parser.add_argument("--dispatch-id", help="Expected active dispatch lease identity")
     scan_complete_parser.add_argument("--workspace", "-w", help="Working directory")
     scan_complete_parser.set_defaults(func=run_scan_complete)
 

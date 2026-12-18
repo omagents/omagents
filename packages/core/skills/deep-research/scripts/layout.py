@@ -145,6 +145,26 @@ class ResearchLayout:
         return self.artifacts_dir / "audit_report.json"
 
     @property
+    def final_audit_path(self) -> Path:
+        return self.artifacts_dir / "final_audit_report.json"
+
+    @property
+    def report_manifest_path(self) -> Path:
+        if self.legacy:
+            return self.storage_dir / "report_manifest.json"
+        return self.storage_dir / "state" / "report_manifest.json"
+
+    @property
+    def semantic_review_path(self) -> Path:
+        return self.artifacts_dir / "semantic_review.json"
+
+    @property
+    def leases_path(self) -> Path:
+        if self.legacy:
+            return self.storage_dir / "dispatch_leases.json"
+        return self.storage_dir / "state" / "dispatch_leases.json"
+
+    @property
     def raw_report_path(self) -> Path:
         return self.artifacts_dir / "report_raw.md"
 

@@ -97,14 +97,15 @@ function writeJson(file, value) {
 function preFinding() {
   return {
     task_id: "pre-1",
-    candidates: ["A", "B", "C", "D", "E"].map((name) => ({
+    candidates: ["A", "B", "C", "D", "E"].map((name, index) => ({
       name,
       vendor: "Test",
       note: `${name} note`,
-      source: `https://example.com/${name}`,
+      source: `https://example.com/${["A", "B", "C"][index % 3]}`,
     })),
     sources: ["https://example.com/A", "https://example.com/B", "https://example.com/C"],
     summary: "Landscape summary",
+    usage: { search_calls: 1, fetch_calls: 1, elapsed_seconds: 1 },
   }
 }
 
@@ -235,6 +236,12 @@ test("pre-research loop commands reuse the recovered project root from a nested 
     candidates: [],
     sources: [],
     summary: "",
+    outcome: {
+      status: "no_evidence",
+      attempted_queries: ["landscape query"],
+      reason: "No relevant landscape evidence was available",
+    },
+    usage: { search_calls: 1, fetch_calls: 0, elapsed_seconds: 1 },
   })
   runPython(PRE_RESEARCH, ["complete", "pre-1", "-w", workspace], nested)
   let queue = JSON.parse(fs.readFileSync(queuePath, "utf-8"))
@@ -408,6 +415,42 @@ test("absolute workspaces resume and package the exact original run from a neste
   assert.strictEqual(resumed.tasks[0].output_path, dispatches[0].tasks[0].output_path)
   assert.ok(!fs.existsSync(path.join(nested, ".omagents")))
 
+  const task = resumed.tasks[0]
+  writeJson(task.output_path, {
+    type: task.type,
+    task_id: task.task_id,
+    item_id: task.item_id,
+    field_ids: task.field_ids,
+    focus: task.focus,
+    iteration: 0,
+    findings: [
+      {
+        source: "https://example.com/exact-run",
+        title: "Exact run evidence",
+        published_date: "2026-01-01",
+        field_data: Object.fromEntries(task.field_ids.map((field) => [field, "covered"])),
+        summary: "Covered",
+        key_quotes: [],
+        relevance: "high",
+        uncertain: false,
+      },
+    ],
+    gaps: [],
+    usage: { search_calls: 1, fetch_calls: 1, elapsed_seconds: 1 },
+  })
+  runPython(
+    DEEP_RESEARCH,
+    [
+      "complete",
+      task.task_id,
+      "--workspace",
+      workspaces[0],
+      "--dispatch-id",
+      dispatches[0].dispatch_id,
+    ],
+    nested
+  )
+  runPython(DEEP_RESEARCH, ["run-all", "--resume", "--workspace", workspaces[0]], nested)
   runPython(DEEP_RESEARCH, ["package", "--workspace", workspaces[0]], nested)
   const manifestPath = path.join(runDirs[0], "artifacts", "package.json")
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"))
@@ -536,13 +579,14 @@ test("test_completed_run_separates_deliverables_and_internal_artifacts", (t) => 
     workspace,
     run_id: runId,
     started_at: "2026-01-01T00:00:00+00:00",
+    polish: true,
   })
 
   runPython(DEEP_RESEARCH, ["run-all", "--resume", "--workspace", "complete"], project)
   const checkpoint = JSON.parse(
     fs.readFileSync(path.join(internal, "state", "orchestration_state.json"), "utf-8")
   )
-  assert.strictEqual(checkpoint.phase, "auditing")
+  assert.strictEqual(checkpoint.phase, "final_validation")
 
   const custom = new Map([
     ["summary.md", "# Custom summary\n"],
@@ -573,9 +617,11 @@ test("test_completed_run_separates_deliverables_and_internal_artifacts", (t) => 
     "artifacts/findings_merged.json",
     "artifacts/gap_report.json",
     "artifacts/audit_report.json",
+    "artifacts/final_audit_report.json",
     "artifacts/report_raw.md",
     "artifacts/package.json",
     "state/orchestration_state.json",
+    "state/report_manifest.json",
     "logs/provenance.jsonl",
   ]) {
     assert.ok(fs.existsSync(path.join(internal, relative)), `Missing ${relative}`)
@@ -1077,7 +1123,7 @@ test("valid plan cannot hide mismatched pre-research state before evaluate mutat
   const workspace = path.join(project, "topic")
   runPython(
     DEEP_RESEARCH,
-    ["run-all", "--query", "Protected pre-research", "--workspace", workspace],
+    ["run-all", "--query", "Protected pre-research", "--workspace", workspace, "--discover"],
     project
   )
   runPython(
@@ -1124,33 +1170,75 @@ const AUTO_PROVIDER_CASES = [
   ["empty environment", { OMAGENTS_SEARCH_PROVIDER: "" }],
 ]
 
-function assertAutoProxyPrompt(prompt) {
-  for (const tool of [
-    "websearch_search",
-    "websearch_fetch",
-    "tools.websearch.search",
-    "tools.websearch.fetch",
-    "mcp__websearch__search",
-    "mcp__websearch__fetch",
-  ]) {
-    assert.ok(prompt.includes(`\`${tool}\``), `auto prompt must name ${tool}`)
+const HOST_WEB_ROUTES = {
+  "opencode-v1": {
+    auto: ["websearch_search", "websearch_fetch"],
+    exa: ["websearch_web_search_exa", "webfetch"],
+    keenable: ["keenable_search_web_pages", "keenable_fetch_page_content"],
+    youcom: ["youdotcom_you-search", "youdotcom_you-extract"],
+  },
+  "opencode-v2": {
+    auto: ["tools.websearch.search", "tools.websearch.fetch"],
+    exa: ["tools.websearch.web_search_exa", "webfetch"],
+    keenable: ["tools.keenable.search_web_pages", "tools.keenable.fetch_page_content"],
+    youcom: ["tools.youdotcom.you-search", "tools.youdotcom.you-extract"],
+  },
+  codex: {
+    auto: ["mcp__websearch__search", "mcp__websearch__fetch"],
+    exa: ["web_search", "web_fetch"],
+    keenable: ["mcp__keenable__search_web_pages", "mcp__keenable__fetch_page_content"],
+    youcom: ["mcp__youdotcom__you-search", "mcp__youdotcom__you-extract"],
+  },
+  dsh: {
+    auto: ["mcp__websearch__search", "mcp__websearch__fetch"],
+    exa: ["web_search", "web_fetch"],
+    keenable: ["mcp__keenable__search_web_pages", "mcp__keenable__fetch_page_content"],
+    youcom: ["mcp__youdotcom__you-search", "mcp__youdotcom__you-extract"],
+  },
+  pi: {
+    auto: ["mcp__websearch__search", "mcp__websearch__fetch"],
+    exa: ["mcp__websearch__web_search_exa", "mcp__websearch__web_fetch_exa"],
+    keenable: ["mcp__keenable__search_web_pages", "mcp__keenable__fetch_page_content"],
+    youcom: ["mcp__youdotcom__you-search", "mcp__youdotcom__you-extract"],
+  },
+}
+
+function assertExclusiveRoute(prompt, provider, host) {
+  const [search, fetch] = HOST_WEB_ROUTES[host][provider]
+  assert.ok(prompt.includes(`\`${search}\``), `${host}/${provider} missing ${search}`)
+  assert.ok(prompt.includes(`\`${fetch}\``), `${host}/${provider} missing ${fetch}`)
+  if (provider === "auto") {
+    assert.match(prompt, /local Search MCP Proxy/i)
+    assert.match(prompt, /do not perform fallback yourself/i)
+  } else {
+    const name = provider === "youcom" ? "You.com" : provider[0].toUpperCase() + provider.slice(1)
+    assert.match(prompt, new RegExp(`use only ${name.replace(".", "\\.")}`, "i"))
   }
-  assert.match(prompt, /local Search MCP Proxy/i)
-  assert.match(prompt, /Exa → Keenable → You\.com/)
-  assert.match(prompt, /Keenable → You\.com → Exa/)
-  assert.match(prompt, /same Proxy process/i)
-  assert.match(prompt, /until the Proxy is recreated/i)
-  assert.match(prompt, /at most one attempt per eligible position/i)
-  assert.match(prompt, /after a fallback-eligible failure at that position/i)
-  assert.match(prompt, /do not perform provider fallback yourself/i)
-  assert.match(prompt, /do not use direct Exa, direct Keenable, or direct You\.com tools/i)
-  assert.doesNotMatch(
-    prompt,
-    /youdotcom_you-(?:search|extract)|mcp__youdotcom__you-(?:search|extract)/
-  )
-  assert.match(
-    prompt,
-    /do not use native web search\/fetch tools: `websearch_web_search_exa`, `webfetch`, `web_search`, or `web_fetch`/i
+  for (const [otherHost, routes] of Object.entries(HOST_WEB_ROUTES)) {
+    if (otherHost === host) continue
+    for (const tools of Object.values(routes)) {
+      for (const tool of tools) {
+        if (tool !== search && tool !== fetch) {
+          assert.ok(
+            !prompt.includes(`\`${tool}\``),
+            `${host}/${provider} includes ${otherHost} tool ${tool}`
+          )
+        }
+      }
+    }
+  }
+}
+
+function assertEveryHostRoute(dispatch, provider, pre = false) {
+  const prompts = pre ? dispatch.instructions : dispatch.prompts
+  assert.deepStrictEqual(Object.keys(prompts).sort(), Object.keys(HOST_WEB_ROUTES).sort())
+  for (const host of Object.keys(HOST_WEB_ROUTES)) {
+    assertExclusiveRoute(prompts[host], provider, host)
+  }
+  assert.strictEqual(
+    pre ? dispatch.instruction : dispatch.prompt,
+    prompts["opencode-v1"],
+    "legacy prompt must remain the explicit OpenCode V1 route"
   )
 }
 
@@ -1174,13 +1262,10 @@ test("auto structured research children receive generic proxy routing", async (t
           environment
         ).stdout
       )
-
       assert.equal(envelope.search_provider, "auto")
-      const dispatches = envelope.dispatches || [envelope]
-      assert.ok(dispatches.length > 0)
-      for (const dispatch of dispatches) {
+      for (const dispatch of envelope.dispatches || [envelope]) {
         assert.equal(dispatch.search_provider, "auto")
-        assertAutoProxyPrompt(dispatch.prompt)
+        assertEveryHostRoute(dispatch, "auto")
       }
     })
   }
@@ -1205,222 +1290,46 @@ test("auto pre-research instructions receive generic proxy routing", async (t) =
           environment
         ).stdout
       )
-
       assert.equal(instruction.action, "pre_research_search")
       assert.equal(instruction.search_provider, "auto")
-      assertAutoProxyPrompt(instruction.instruction)
+      assertEveryHostRoute(instruction, "auto", true)
     })
   }
 })
 
-function assertNoYoucomTools(prompt) {
-  assert.doesNotMatch(prompt, /You\.com|youdotcom/i)
+for (const provider of ["exa", "keenable", "youcom"]) {
+  test(`structured and pre-research children receive exclusive ${provider} routing`, (t) => {
+    for (const pre of [false, true]) {
+      const project = makeProject(t)
+      const envelope = dispatchFrom(
+        runPython(
+          DEEP_RESEARCH,
+          [
+            "run-all",
+            "--query",
+            "Research current agent frameworks",
+            "--workspace",
+            `${provider}-${pre ? "pre" : "dispatch"}`,
+            ...(pre ? [] : ["--skip-pre-research"]),
+          ],
+          project,
+          0,
+          { OMAGENTS_SEARCH_PROVIDER: provider }
+        ).stdout
+      )
+      assert.equal(envelope.search_provider, provider)
+      if (pre) {
+        assert.equal(envelope.action, "pre_research_search")
+        assertEveryHostRoute(envelope, provider, true)
+      } else {
+        for (const dispatch of envelope.dispatches || [envelope]) {
+          assert.equal(dispatch.search_provider, provider)
+          assertEveryHostRoute(dispatch, provider)
+        }
+      }
+    }
+  })
 }
-
-function assertExclusiveYoucomPrompt(prompt) {
-  assert.match(prompt, /use only You\.com tools/i)
-  assert.match(
-    prompt,
-    /Search with `youdotcom_you-search` \(OpenCode 1\.x\), `tools\.youdotcom\.you-search` \(OpenCode 2\.x\), or `mcp__youdotcom__you-search` \(Codex\/DSH\)/i
-  )
-  assert.match(
-    prompt,
-    /matching `youdotcom_you-extract`, `tools\.youdotcom\.you-extract`, or `mcp__youdotcom__you-extract` tool/i
-  )
-  assert.match(
-    prompt,
-    /Do not use Exa, Keenable, the Search MCP Proxy, or native web search\/fetch tools/i
-  )
-  for (const tool of [
-    "websearch_search",
-    "websearch_fetch",
-    "tools.websearch.search",
-    "tools.websearch.fetch",
-    "mcp__websearch__search",
-    "mcp__websearch__fetch",
-    "websearch_web_search_exa",
-    "webfetch",
-    "web_search",
-    "web_fetch",
-    "keenable_search_web_pages",
-    "keenable_fetch_page_content",
-    "mcp__keenable__search_web_pages",
-    "mcp__keenable__fetch_page_content",
-  ]) {
-    assert.ok(!prompt.includes(`\`${tool}\``), `explicit You.com prompt must exclude ${tool}`)
-  }
-}
-
-function assertExclusiveExaPrompt(prompt) {
-  assert.match(prompt, /use only Exa tools/i)
-  assertNoYoucomTools(prompt)
-  assert.match(
-    prompt,
-    /Search with `websearch_web_search_exa` \(OpenCode 1\.x\), `tools\.websearch\.web_search_exa` \(OpenCode 2\.x\), or `web_search` \(Codex\/DSH\)/i
-  )
-  assert.match(
-    prompt,
-    /fetch promising sources with `webfetch` \(OpenCode\) or `web_fetch` \(Codex\/DSH\)/i
-  )
-  assert.match(
-    prompt,
-    /Do not use Keenable tools in any host form: `keenable_search_web_pages`, `keenable_fetch_page_content`, `tools\.keenable\.search_web_pages`, `tools\.keenable\.fetch_page_content`, `mcp__keenable__search_web_pages`, or `mcp__keenable__fetch_page_content`/i
-  )
-}
-
-test("structured research children receive exclusive Exa routing", (t) => {
-  const project = makeProject(t)
-  const envelope = dispatchFrom(
-    runPython(
-      DEEP_RESEARCH,
-      [
-        "run-all",
-        "--query",
-        "Research current agent frameworks",
-        "--workspace",
-        "exa-dispatch",
-        "--skip-pre-research",
-      ],
-      project,
-      0,
-      { OMAGENTS_SEARCH_PROVIDER: "exa" }
-    ).stdout
-  )
-
-  assert.equal(envelope.search_provider, "exa")
-  const dispatches = envelope.dispatches || [envelope]
-  assert.ok(dispatches.length > 0)
-  for (const dispatch of dispatches) {
-    assert.equal(dispatch.search_provider, "exa")
-    assertExclusiveExaPrompt(dispatch.prompt)
-  }
-})
-
-test("pre-research instructions receive exclusive Exa routing", (t) => {
-  const project = makeProject(t)
-  const instruction = dispatchFrom(
-    runPython(
-      DEEP_RESEARCH,
-      ["run-all", "--query", "Research current agent frameworks", "--workspace", "exa-pre"],
-      project,
-      0,
-      { OMAGENTS_SEARCH_PROVIDER: "exa" }
-    ).stdout
-  )
-
-  assert.equal(instruction.action, "pre_research_search")
-  assert.equal(instruction.search_provider, "exa")
-  assertExclusiveExaPrompt(instruction.instruction)
-})
-
-test("structured research children receive exclusive Keenable routing", (t) => {
-  const project = makeProject(t)
-  const envelope = dispatchFrom(
-    runPython(
-      DEEP_RESEARCH,
-      [
-        "run-all",
-        "--query",
-        "Research current agent frameworks",
-        "--workspace",
-        "keenable-dispatch",
-        "--skip-pre-research",
-      ],
-      project,
-      0,
-      { OMAGENTS_SEARCH_PROVIDER: "keenable" }
-    ).stdout
-  )
-
-  assert.equal(envelope.search_provider, "keenable")
-  const dispatches = envelope.dispatches || [envelope]
-  assert.ok(dispatches.length > 0)
-  for (const dispatch of dispatches) {
-    assert.equal(dispatch.search_provider, "keenable")
-    assert.match(dispatch.prompt, /use only Keenable/i)
-    assertNoYoucomTools(dispatch.prompt)
-    assert.match(dispatch.prompt, /`keenable_search_web_pages`/)
-    assert.match(dispatch.prompt, /`keenable_fetch_page_content`/)
-    assert.match(dispatch.prompt, /`tools\.keenable\.search_web_pages`/)
-    assert.match(dispatch.prompt, /`tools\.keenable\.fetch_page_content`/)
-    assert.match(dispatch.prompt, /`mcp__keenable__search_web_pages`/)
-    assert.match(dispatch.prompt, /`mcp__keenable__fetch_page_content`/)
-    assert.match(dispatch.prompt, /do not use Exa/i)
-    assert.match(dispatch.prompt, /do not use native web search\/fetch tools/i)
-    assert.doesNotMatch(dispatch.prompt, /host's available web/)
-  }
-})
-
-test("pre-research instructions receive exclusive Keenable routing", (t) => {
-  const project = makeProject(t)
-  const instruction = dispatchFrom(
-    runPython(
-      DEEP_RESEARCH,
-      ["run-all", "--query", "Research current agent frameworks", "--workspace", "keenable-pre"],
-      project,
-      0,
-      { OMAGENTS_SEARCH_PROVIDER: "keenable" }
-    ).stdout
-  )
-
-  assert.equal(instruction.action, "pre_research_search")
-  assert.equal(instruction.search_provider, "keenable")
-  assert.match(instruction.instruction, /use only Keenable/i)
-  assertNoYoucomTools(instruction.instruction)
-  assert.match(instruction.instruction, /`keenable_search_web_pages`/)
-  assert.match(instruction.instruction, /`keenable_fetch_page_content`/)
-  assert.match(instruction.instruction, /`tools\.keenable\.search_web_pages`/)
-  assert.match(instruction.instruction, /`tools\.keenable\.fetch_page_content`/)
-  assert.match(instruction.instruction, /`mcp__keenable__search_web_pages`/)
-  assert.match(instruction.instruction, /`mcp__keenable__fetch_page_content`/)
-  assert.match(instruction.instruction, /do not use Exa/i)
-  assert.match(instruction.instruction, /do not use native web search\/fetch tools/i)
-})
-
-test("structured research children receive exclusive You.com routing", (t) => {
-  const project = makeProject(t)
-  const envelope = dispatchFrom(
-    runPython(
-      DEEP_RESEARCH,
-      [
-        "run-all",
-        "--query",
-        "Research current agent frameworks",
-        "--workspace",
-        "youcom-dispatch",
-        "--skip-pre-research",
-      ],
-      project,
-      0,
-      { OMAGENTS_SEARCH_PROVIDER: "youcom" }
-    ).stdout
-  )
-
-  assert.equal(envelope.search_provider, "youcom")
-  const dispatches = envelope.dispatches || [envelope]
-  assert.ok(dispatches.length > 0)
-  for (const dispatch of dispatches) {
-    assert.equal(dispatch.search_provider, "youcom")
-    assertExclusiveYoucomPrompt(dispatch.prompt)
-  }
-})
-
-test("pre-research instructions receive exclusive You.com routing", (t) => {
-  const project = makeProject(t)
-  const instruction = dispatchFrom(
-    runPython(
-      DEEP_RESEARCH,
-      ["run-all", "--query", "Research current agent frameworks", "--workspace", "youcom-pre"],
-      project,
-      0,
-      { OMAGENTS_SEARCH_PROVIDER: "youcom" }
-    ).stdout
-  )
-
-  assert.equal(instruction.action, "pre_research_search")
-  assert.equal(instruction.search_provider, "youcom")
-  assertExclusiveYoucomPrompt(instruction.instruction)
-})
 
 test("orchestration rejects providers outside the expanded provider set", (t) => {
   const project = makeProject(t)
@@ -1496,7 +1405,10 @@ tasks = [
 ]
 output_dispatch_instructions(tasks[:1], layout.workspace, layout)
 print("---BATCH---")
-output_dispatch_instructions(tasks, layout.workspace, layout)
+batch_layout = ResearchLayout.resolve("batch-structured", ${JSON.stringify(project)})
+batch_layout.plan_path.parent.mkdir(parents=True, exist_ok=True)
+batch_layout.plan_path.write_text(json.dumps(plan), encoding="utf-8")
+output_dispatch_instructions(tasks, batch_layout.workspace, batch_layout)
 `
   const result = runPython("-c", [source], project, 0, LEGACY_CONSOLE)
   const [singleOutput, batchOutput] = result.stdout.split("---BATCH---")
@@ -1610,6 +1522,7 @@ test("gap analysis adds a run-scoped task and resumes the same research lane", (
           },
         ],
         gaps: [],
+        usage: { search_calls: 1, fetch_calls: 1, elapsed_seconds: 1 },
       })
       runPython(
         LOOP_ENGINE,
@@ -1741,6 +1654,11 @@ test("missing and corrupt loop queues fail resume before gap or report stages", 
   )
   const queue = JSON.parse(fs.readFileSync(queuePath, "utf-8"))
   writeJson(queuePath, { ...queue, tasks: [] })
+  // This queue-shape case is independent of lease recovery: an actually empty
+  // queue has no outstanding native child, so remove its now-inapplicable lease.
+  fs.rmSync(
+    path.join(project, ".omagents", "deep-research", first.run_id, "state", "dispatch_leases.json")
+  )
   const resumed = runPython(
     DEEP_RESEARCH,
     ["run-all", "--resume", "--workspace", "valid-empty"],
@@ -1759,7 +1677,7 @@ test("test_agent_output_paths_shell_round_trip", (t) => {
   const preWorkspace = "研究 topic's & spaces"
   const preResult = runPython(
     DEEP_RESEARCH,
-    ["run-all", "--query", "Shell paths 研究", "--workspace", preWorkspace],
+    ["run-all", "--query", "Shell paths 研究", "--workspace", preWorkspace, "--discover"],
     project,
     0,
     LEGACY_CONSOLE
@@ -1815,9 +1733,26 @@ test("test_package_encodes_special_deliverable_links_and_labels", (t) => {
     ["plan", "--query", "Special package", "--workspace", "special-package"],
     project
   )
+  const internal = runDir(project)
+  const runId = path.basename(internal)
+  const planPath = path.join(internal, "plan.json")
+  const plan = JSON.parse(fs.readFileSync(planPath, "utf-8"))
+  plan.tasks = []
+  plan.config.max_research_loops = 0
+  writeJson(planPath, plan)
+  runPython(LOOP_ENGINE, ["init", `deep-research-${runId}`, "[]"], project)
+  writeJson(path.join(internal, "state", "orchestration_state.json"), {
+    phase: "dispatch",
+    loop: 0,
+    query: "Special package",
+    template: "survey",
+    workspace,
+    run_id: runId,
+    started_at: "2026-01-01T00:00:00+00:00",
+  })
   fs.writeFileSync(path.join(workspace, "my report#1).md"), "# Special\n", "utf-8")
   fs.writeFileSync(path.join(workspace, "my [draft].md"), "# Draft\n", "utf-8")
-  runPython(DEEP_RESEARCH, ["package", "--workspace", "special-package"], project)
+  runPython(DEEP_RESEARCH, ["run-all", "--resume", "--workspace", "special-package"], project)
 
   const readme = fs.readFileSync(path.join(workspace, "README.md"), "utf-8")
   assert.match(readme, /my%20report%231%29\.md/)

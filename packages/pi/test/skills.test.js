@@ -8,6 +8,8 @@ import * as core from "@omagents/core"
 
 import { discoverPiSkillNames, materializePiSkills, piSkillDirectory } from "../src/skills.js"
 
+const ROOT = path.resolve(import.meta.dirname, "..", "..", "..")
+
 function makeConfigDir(t) {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-skills-"))
   t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
@@ -27,22 +29,22 @@ function writeSkill(skillsRoot, directoryName, { name = directoryName, descripti
   return directory
 }
 
-test("materializes all 34 rendered Pi skills into a versioned cache", (t) => {
+test("materializes all 31 rendered Pi skills into a versioned cache", (t) => {
   const configDir = makeConfigDir(t)
   const version = "9.9.9"
   const first = materializePiSkills({ configDir, core, version })
 
   assert.equal(first.skillPaths.length, 1)
   assert.equal(first.skillPaths[0], piSkillDirectory(configDir, version))
-  assert.equal(first.written.length, 34)
+  assert.equal(first.written.length, 31)
   assert.deepEqual(first.failures, [])
 
   const entries = fs
     .readdirSync(first.skillPaths[0], { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
-  assert.equal(entries.length, 34)
+  assert.equal(entries.length, 31)
 
-  for (const id of ["brainstorming", "deep-research", "parallel-execution", "lsp-guide"]) {
+  for (const id of ["brainstorming", "deep-research", "hyperplan", "refactor"]) {
     const body = fs.readFileSync(path.join(first.skillPaths[0], id, "SKILL.md"), "utf8")
     assert.match(body, /^---\nname:/, `${id} must carry frontmatter`)
     assert.doesNotMatch(body, /tools\.websearch\.search/, `${id} must not leak OpenCode V2 names`)
@@ -54,6 +56,21 @@ test("materializes all 34 rendered Pi skills into a versioned cache", (t) => {
   )
   assert.match(research, /Pi Deep Research/)
   assert.match(research, /mcp__websearch__search/)
+  const referencesSource = path.join(
+    ROOT,
+    "packages",
+    "core",
+    "skills",
+    "deep-research",
+    "references"
+  )
+  for (const name of fs.readdirSync(referencesSource)) {
+    assert.deepEqual(
+      fs.readFileSync(path.join(first.skillPaths[0], "deep-research", "references", name)),
+      fs.readFileSync(path.join(referencesSource, name)),
+      `${name} must be materialized byte-for-byte with the Pi skill`
+    )
+  }
 })
 
 test("a complete cache for the same version is reused without rewriting files", (t) => {
@@ -89,16 +106,16 @@ test("a new Core version materializes a fresh cache directory", (t) => {
   const second = materializePiSkills({ configDir, core, version: "1.0.1" })
 
   assert.notEqual(second.skillPaths[0], first.skillPaths[0])
-  assert.equal(second.written.length, 34)
+  assert.equal(second.written.length, 31)
 })
 
-test("one unreadable skill fails alone and the other 33 stay available", (t) => {
+test("one unreadable skill fails alone and the other 30 stay available", (t) => {
   const configDir = makeConfigDir(t)
   const failures = []
   const fakeCore = {
     listSkillDefinitions: core.listSkillDefinitions,
     renderSkillForHost(definition, host) {
-      if (definition.id === "doctor") throw new Error("unreadable doctor skill")
+      if (definition.id === "refactor") throw new Error("unreadable refactor skill")
       return core.renderSkillForHost(definition, host)
     },
   }
@@ -110,12 +127,12 @@ test("one unreadable skill fails alone and the other 33 stay available", (t) => 
     onError: (error, definition) => failures.push([error.message, definition.id]),
   })
 
-  assert.equal(result.written.length, 33)
+  assert.equal(result.written.length, 30)
   assert.equal(result.failures.length, 1)
-  assert.equal(result.failures[0].id, "doctor")
-  assert.match(result.failures[0].error.message, /unreadable doctor skill/)
-  assert.deepEqual(failures, [["unreadable doctor skill", "doctor"]])
-  assert.equal(fs.existsSync(path.join(result.skillPaths[0], "doctor")), false)
+  assert.equal(result.failures[0].id, "refactor")
+  assert.match(result.failures[0].error.message, /unreadable refactor skill/)
+  assert.deepEqual(failures, [["unreadable refactor skill", "refactor"]])
+  assert.equal(fs.existsSync(path.join(result.skillPaths[0], "refactor")), false)
   assert.equal(fs.existsSync(path.join(result.skillPaths[0], "brainstorming", "SKILL.md")), true)
 })
 

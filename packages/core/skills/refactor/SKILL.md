@@ -1,131 +1,45 @@
 ---
 name: refactor
-description: "Systematic code refactoring using a durable loop workflow. Each refactoring target is processed, verified, and marked complete before moving to the next. Trigger when the user says 'refactor', 'restructure code', or wants to improve code without changing behavior."
+description: "Behavior-preserving refactoring with typed findings, risk-aware approval, batched edits, fail-closed verification, and durable evidence. Trigger for 'refactor', 'restructure code', or structural cleanup that must not change behavior."
 ---
 
-# Refactor (Loop Engine)
+# Refactor
 
-Systematically refactor code targets one by one, with verification after each change. The loop engine tracks progress and survives context clearing.
+Use this mode only for structural changes whose observable behavior, public contracts, and side effects stay unchanged. Bug fixes and features are not refactors. Dead-code removal and subjective cleanup use their own modes.
 
-## When to Use
+## Lifecycle
 
-- User says "refactor", "restructure", "clean up code"
-- Improving code quality without changing behavior
-- Reducing complexity, removing duplication
-- Modernizing patterns (e.g., callbacks to async/await)
+1. **Inspect.** Scope the target, read callers and existing diffs, and identify the project's declared checks. Preserve all pre-existing user work; never reset or overwrite it. Use a `tech-debt-audit` finding as input only after rechecking its evidence for this target.
+2. **Type the findings and exact run.** Write versioned `findings.json` with `schemaVersion: 1`, `kind: "code-maintenance-findings"`, `mode: "refactor"`, and `findings`. Each finding needs `id`, `type`, `path`, `summary`, non-empty `evidence` (`type`, `detail`, `supportsFinding`), `action` (`type`, `description`), `changeClass`, and `risk`. Risk contains `level`, `behavior`, `publicApi`, `dynamicReferences`, `entryPoint`, and `externalWrite`; the last four use `yes`, `no`, or `unknown`.
 
-## When NOT to Use
+   Retain the ordered mutation and check specifications in that source document as `executionCommands` and `commands`. Each execution is `{findingId, name, argv}` and each check is `{name, argv}`; every `argv` is an exact string array. The runner does not generate a patch, choose a source edit, discover a substitute check, or interpret a shell string. For an intentionally unchanged batch, use no executions and declare `noOp: true` in the source document.
+3. **Plan and approve.** Validate and build the deterministic plan:
 
-- Bug fixes (use systematic-debugging skill)
-- New features (use brainstorming + writing-plans)
-- Removing dead code (use remove-deadcode skill)
+   ```bash
+   node "<omagents-core>/skills/_shared/scripts/code_maintenance_runner.js" validate .omagents/code-maintenance/findings.json
+   node "<omagents-core>/skills/_shared/scripts/code_maintenance_runner.js" plan .omagents/code-maintenance/findings.json .omagents/code-maintenance/plan.json
+   ```
 
-## Loop Workflow
+   `ready` deterministic edits can be applied. Review the exact diff and call sites for `review-required` model proposals. Obtain explicit user approval before adding `--approve <finding-id>` for risky local changes. Approval and review fields are declarative labels unless independently anchored elsewhere; the runner does not authenticate a human decision. `may-change` or `unknown` behavior is `manual-only`, not a refactor. Approved external writes are also `manual-only` and need separate external evidence; they cannot become verified project-scoped results.
+4. **Run and record in one trusted operation.** Prepare one coherent change or a small independent batch, inspect its diff, then execute the retained plan:
 
-### Phase 1: Identify Refactoring Targets
+   ```bash
+   node "<omagents-core>/skills/_shared/scripts/code_maintenance_runner.js" run-and-record .omagents/code-maintenance/plan.json .omagents/code-maintenance/verification-<batch>-<attempt>.json .omagents/code-maintenance/result-<batch>-<attempt>.json
+   ```
 
-Scan the codebase for refactoring opportunities:
+   This operation rebuilds and validates the plan before execution, rejects fabricated or reordered commands, preallocates every unique log destination, runs the exact ordered execution/check argv with `shell:false`, and re-snapshots final disk state immediately before recording. Use a new destination per attempt; reports, logs, and results are no-clobber. The trusted CLI has no `--execute`, `--argv`, `--artifact`, `--executed`, or `--no-op` override. `record-result` remains offline JSON intake only: a schema-valid hand-written or previously generated report is `self-reported`, never `verified`.
 
-```bash
-# Long functions (> 50 lines)
-grep -rn "def \|function \|const .* = " --include="*.py" --include="*.ts" --include="*.js" | head -50
+   Mandatory observation covers the project root plus every executed finding target; callers cannot reduce it. Only `.git`, `node_modules`, and the operation's exact predetermined evidence files are ignored. Per-finding target changes, final bytes, symlink targets, and supported file identity/inode/link-count records are revalidated. No-op executions, unexpected root changes, unreported hardlink/symlink changes, and unapproved external targets fail. Checks must not manufacture source diffs.
 
-# High complexity (deep nesting)
-# Use codegraph to find complex call paths
-codegraph_codegraph_explore query="complex functions with deep nesting"
+   After every leader close, the runner inspects and settles its spawned process tree before snapshots. Surviving descendants fail the command and receive bounded graceful then forced cleanup; failure to meet the settlement deadline fails closed. This version cannot produce verified results on Windows: every executed command fails closed because reliable post-leader tree-lifetime proof is unavailable. Do not commit automatically, mix in feature work, or revert unrelated hunks.
+5. **Report evidence and residual limits.** Summarize changed contracts (which must be none), checks actually run, log/result paths, and remaining review items. Passing observed checks are not semantic behavior-preservation proof, and lint alone is not a behavioral check. Without OS confinement, hashes and diffs cover observed artifacts only, not proof of every side effect, escaped process, external hardlink alias, network request, or remote mutation. Add focused behavioral or characterization checks when existing tests do not exercise the changed contract. On failure, preserve evidence and restore only hunks owned by this operation after inspecting the diff.
 
-# Code duplication
-# Use grep to find repeated patterns
-grep -rn "duplicate pattern" --include="*.py"
-```
+## Durable campaigns only when large
 
-### Phase 2: Build Task Queue
+A small edit or a few targets must not initialize `loop_engine`. Only when `plan.campaign.required` is true, create one queue task per coherent independent batch:
 
 ```bash
-loop_engine.py init refactor '[
-  {"file": "src/auth.py", "target": "split authenticate() into validate_credentials() + create_session()", "description": "Refactor auth.py: split authenticate()"},
-  {"file": "src/cache.py", "target": "replace manual caching with functools.lru_cache", "description": "Refactor cache.py: use lru_cache"},
-  {"file": "src/utils.ts", "target": "extract duplicate validation logic into shared validator", "description": "Refactor utils.ts: extract validator"}
-]'
+loop_engine.py init refactor '<one task per actionable batch>'
 ```
 
-### Phase 3: Execute Loop
-
-Repeat until `next` returns `null`:
-
-**Step 1: Get next task**
-```bash
-loop_engine.py next refactor
-```
-
-If output is `null`, go to Phase 4.
-
-**Step 2: Read and understand the target**
-
-Read the file, understand what it does currently, and plan the specific changes.
-
-**Step 3: Apply the refactoring**
-
-Use the host's edit tools to make the changes. If the active host exposes LSP rename support:
-- Use `lsp` tool for `prepare_rename` and `rename` operations
-- Use `lsp` tool for `findReferences` to ensure all callers are updated
-
-If using ast-grep:
-```bash
-sg -p 'old_pattern' -r 'new_pattern' --lang python --update-all <file>
-```
-
-**Step 4: Verify**
-
-```bash
-# Run tests
-npm test 2>/dev/null || pytest tests/ 2>/dev/null || true
-
-# Run linter
-ruff check <file> 2>/dev/null || npx eslint <file> 2>/dev/null || true
-
-# Check LSP diagnostics if available
-# Use lsp tool with diagnostics operation
-```
-
-**Step 5: Record result**
-
-If verification passes:
-```bash
-loop_engine.py complete refactor <id> "Split authenticate() into 2 functions, all tests pass"
-```
-
-If tests fail:
-```bash
-loop_engine.py fail refactor <id> "test_auth.py failed after split"
-```
-
-### Phase 4: Report
-
-```bash
-loop_engine.py summary refactor
-```
-
-Present the summary. For blocked tasks, show what failed and suggest manual review.
-
-## Refactoring Patterns (Reference)
-
-| Pattern | When to use | How |
-|---------|------------|-----|
-| Extract Function | Function too long, does multiple things | Split into smaller functions |
-| Extract Class | Class has too many responsibilities | Split into focused classes |
-| Replace Conditional with Polymorphism | Complex if/else or switch | Use strategy/template pattern |
-| Replace Magic Number with Constant | Hardcoded values | Extract to named constants |
-| Simplify Conditional | Complex boolean logic | Use guard clauses, early returns |
-| Replace Inheritance with Composition | Deep inheritance hierarchy | Use composition/delegation |
-| Rename | Misleading names | Use LSP rename for safety |
-
-## Rules
-
-- **One target per task** -- don't batch multiple refactors
-- **Always verify after refactoring** -- tests must pass
-- **Never change behavior** -- refactoring is structural only
-- **Use LSP rename when available** -- safer than manual find/replace
-- **Commit after each completed refactor** -- easier to revert
-- **If tests fail, revert and mark as failed** -- don't leave broken code
-- **Show diffs for large changes** before applying
+Use one trusted run per batch rather than running the full suite once per candidate. Record completion only with a same-operation verified result; retain failures with their logs. Do not dispatch subagents unless analyses are independent and write scopes do not overlap.

@@ -59,6 +59,7 @@ def finding_for(task: dict) -> dict:
             }
         ],
         "gaps": [],
+        "usage": {"search_calls": 1, "fetch_calls": 1, "elapsed_seconds": 1},
     }
 
 
@@ -70,12 +71,28 @@ def sufficient_pre_finding() -> dict:
                 "name": f"Candidate {index}",
                 "vendor": "Test",
                 "note": "Candidate note",
-                "source": f"https://example.com/candidate-{index}",
+                "source": f"https://example.com/source-{index % 3}",
             }
             for index in range(5)
         ],
         "sources": [f"https://example.com/source-{index}" for index in range(3)],
         "summary": "Sufficient landscape coverage",
+        "usage": {"search_calls": 1, "fetch_calls": 1, "elapsed_seconds": 1},
+    }
+
+
+def empty_pre_finding(task_id: str = "pre-1") -> dict:
+    return {
+        "task_id": task_id,
+        "candidates": [],
+        "sources": [],
+        "summary": "",
+        "outcome": {
+            "status": "no_evidence",
+            "attempted_queries": ["landscape query"],
+            "reason": "No relevant landscape evidence was available",
+        },
+        "usage": {"search_calls": 1, "fetch_calls": 0, "elapsed_seconds": 1},
     }
 
 
@@ -175,6 +192,7 @@ class CompletionIntegrationTest(unittest.TestCase):
             "Pre-completion integration",
             "--workspace",
             str(workspace),
+            "--discover",
             expected=0,
         )
         dispatch = dispatch_from(result.stdout)
@@ -224,11 +242,9 @@ class CompletionIntegrationTest(unittest.TestCase):
             str(workspace),
             expected=0,
         )
-        next_envelope = dispatch_from(resumed.stdout)
-        next_dispatches = next_envelope.get("dispatches", [next_envelope])
-        self.assertNotIn(
-            "task-1", {item.get("name") for item in next_dispatches}
-        )
+        self.assertIn("Research complete!", resumed.stdout)
+        self.assertNotIn('"name": "task-1"', resumed.stdout)
+        self.assertTrue((workspace / "report.md").is_file())
 
     def test_gap_instructed_completion_uses_plan_identity_and_prevents_redispatch(self):
         workspace, envelope, queue_path = self.start_main("gap completion")
@@ -311,11 +327,8 @@ class CompletionIntegrationTest(unittest.TestCase):
         resumed = self.run_cli(
             "run-all", "--resume", "--workspace", str(workspace), expected=0
         )
-        next_envelope = dispatch_from(resumed.stdout)
-        self.assertNotIn(
-            gap_id,
-            {item.get("name") for item in envelope_dispatches(next_envelope)},
-        )
+        self.assertIn("Research complete!", resumed.stdout)
+        self.assertNotIn(f'"name": "{gap_id}"', resumed.stdout)
 
     def test_pre_remediation_pending_gap_dispatch_is_upgraded_before_completion(self):
         workspace, envelope, queue_path = self.start_main("legacy pending gap upgrade")
@@ -392,6 +405,18 @@ class CompletionIntegrationTest(unittest.TestCase):
         legacy_row = next(row for row in queue["tasks"] if row.get("task_id") == gap_id)
         self.assertEqual(legacy_row["status"], "pending")
         self.assertFalse(any(task.get("id") == gap_id for task in plan["tasks"]))
+        self.run_cli(
+            "requeue",
+            gap_id,
+            "--workspace",
+            str(workspace),
+            "--dispatch-id",
+            gap_dispatch["dispatch_id"],
+            "--outcome",
+            "interrupted",
+            "--reason",
+            "Interrupted before the legacy identity upgrade",
+        )
 
         upgraded = self.run_cli(
             "run-all", "--resume", "--workspace", str(workspace), expected=0
@@ -431,11 +456,8 @@ class CompletionIntegrationTest(unittest.TestCase):
         resumed = self.run_cli(
             "run-all", "--resume", "--workspace", str(workspace), expected=0
         )
-        next_envelope = dispatch_from(resumed.stdout)
-        self.assertNotIn(
-            gap_id,
-            {item.get("name") for item in envelope_dispatches(next_envelope)},
-        )
+        self.assertIn("Research complete!", resumed.stdout)
+        self.assertNotIn(f'"name": "{gap_id}"', resumed.stdout)
 
     def test_empty_pre_findings_complete_and_resume_without_pre1_redispatch(self):
         workspace, instruction, queue_path = self.start_pre("pre stall's & workspace")
@@ -451,14 +473,7 @@ class CompletionIntegrationTest(unittest.TestCase):
         output_path = Path(instruction["output_path"])
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(
-            json.dumps(
-                {
-                    "task_id": "pre-1",
-                    "candidates": [],
-                    "sources": [],
-                    "summary": "",
-                }
-            ),
+            json.dumps(empty_pre_finding()),
             encoding="utf-8",
         )
 
@@ -500,14 +515,7 @@ class CompletionIntegrationTest(unittest.TestCase):
                             output_path = Path(instruction["output_path"])
                             output_path.parent.mkdir(parents=True, exist_ok=True)
                             output_path.write_text(
-                                json.dumps(
-                                    {
-                                        "task_id": "pre-1",
-                                        "candidates": [],
-                                        "sources": [],
-                                        "summary": "",
-                                    }
-                                ),
+                                json.dumps(empty_pre_finding()),
                                 encoding="utf-8",
                             )
                             self.run_cli(
@@ -557,16 +565,17 @@ class CompletionIntegrationTest(unittest.TestCase):
                             f"stdout:\n{stdout.getvalue()}\nstderr:\n{stderr.getvalue()}",
                         )
                         dispatch = dispatch_from(stdout.getvalue())
-                        self.assertEqual(dispatch["action"], "pre_research_search")
                         queue = json.loads(queue_path.read_text(encoding="utf-8"))
                         first = next(
                             row for row in queue["tasks"] if row["task_id"] == "pre-1"
                         )
                         if mode == "active":
+                            self.assertEqual(dispatch["action"], "awaiting_dispatches")
                             self.assertEqual(first["status"], "pending")
-                            self.assertEqual(dispatch["task"]["task_id"], "pre-1")
+                            self.assertEqual(dispatch["leases"][0]["task_id"], "pre-1")
                             self.assertEqual(queue_path.read_bytes(), before)
                         else:
+                            self.assertEqual(dispatch["action"], "pre_research_search")
                             self.assertEqual(first["status"], "completed")
                             self.assertEqual(dispatch["task"]["task_id"], "pre-2")
                         recovered_state = json.loads(
@@ -656,6 +665,7 @@ class CompletionIntegrationTest(unittest.TestCase):
                                 "Pre-completion integration",
                                 "--workspace",
                                 str(workspace),
+                                "--discover",
                                 expected=0,
                             )
                             instruction = dispatch_from(started.stdout)
@@ -810,12 +820,7 @@ class CompletionIntegrationTest(unittest.TestCase):
         output_path = Path(instruction["output_path"])
         output_path.parent.mkdir(parents=True, exist_ok=True)
         original_queue = queue_path.read_bytes()
-        valid = {
-            "task_id": "pre-1",
-            "candidates": [],
-            "sources": [],
-            "summary": "",
-        }
+        valid = empty_pre_finding()
         cases = {
             "missing": None,
             "malformed": "{not-json",
@@ -859,14 +864,7 @@ class CompletionIntegrationTest(unittest.TestCase):
                 output_path = Path(instruction["output_path"])
                 output_path.parent.mkdir(parents=True, exist_ok=True)
                 output_path.write_text(
-                    json.dumps(
-                        {
-                            "task_id": "pre-1",
-                            "candidates": [],
-                            "sources": [],
-                            "summary": "",
-                        }
-                    ),
+                    json.dumps(empty_pre_finding()),
                     encoding="utf-8",
                 )
                 pending_queue = queue_path.read_bytes()
@@ -879,14 +877,7 @@ class CompletionIntegrationTest(unittest.TestCase):
                     task_id = "pre-unknown"
                     # Pass evidence validation so the unknown queue ID is what fails.
                     output_path.with_name(f"{task_id}.json").write_text(
-                        json.dumps(
-                            {
-                                "task_id": task_id,
-                                "candidates": [],
-                                "sources": [],
-                                "summary": "",
-                            }
-                        ),
+                        json.dumps(empty_pre_finding(task_id)),
                         encoding="utf-8",
                     )
                 before = queue_path.read_bytes()
@@ -1015,8 +1006,7 @@ class CompletionIntegrationTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, output)
                 self.assertRegex(output, expected_errors[mode])
                 self.assertEqual(queue_path.read_bytes(), before)
-                self.assertNotIn("Validation: PASS", output)
-                self.assertNotIn(f"Task {selected_id} completed", output)
+                self.assertNotIn(f"Task {selected_id} completed with outcome", output)
 
     def test_unified_validate_and_complete_use_task_binding(self):
         workspace, envelope, queue_path = self.start_main("validate-binding")
@@ -1137,8 +1127,21 @@ class ValidatorBindingTest(unittest.TestCase):
         result = findings_validator.validate_findings(
             uncovered, self.plan, task_id="task-1"
         )
-        self.assertTrue(result["valid"], result["errors"])
+        self.assertFalse(result["valid"], result["errors"])
         self.assertTrue(result["warnings"])
+        no_evidence = {
+            **uncovered,
+            "outcome": {
+                "status": "no_evidence",
+                "attempted_queries": ["targeted query"],
+                "reason": "No source contained the requested field",
+            },
+        }
+        result = findings_validator.validate_findings(
+            no_evidence, self.plan, task_id="task-1"
+        )
+        self.assertTrue(result["valid"], result["errors"])
+        self.assertEqual(result["outcome"], "no_evidence")
 
     def test_task_binding_rejects_identity_and_field_mismatches(self):
         cases = {
@@ -1752,7 +1755,7 @@ raise SystemExit(0)
         original_init = orchestrate.pre_research_init
         calls = []
 
-        def transient_init(workspace, query, layout):
+        def transient_init(workspace, query, layout, mode="standard"):
             calls.append(1)
             if len(calls) == 1:
                 raise LayoutError("transient init failure")
@@ -1765,7 +1768,7 @@ raise SystemExit(0)
         ):
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 first_rc = orchestrate.run_all(
-                    "Retry initialization", self.layout.workspace, "survey"
+                    "Retry initialization", self.layout.workspace, "survey", discover=True
                 )
                 resumed_rc = orchestrate.run_all(
                     "", self.layout.workspace, "survey", resume=True
@@ -1949,7 +1952,8 @@ raise SystemExit(0)
                         if len(patches) == 1:
                             with redirect_stdout(stdout), redirect_stderr(stderr):
                                 rc = orchestrate.run_all(
-                                    "Failure handling", workspace, "survey", resume=resume
+                                    "Failure handling", workspace, "survey", resume=resume,
+                                    discover=True,
                                 )
                         else:
                             with patches[1], patches[2]:
@@ -1959,6 +1963,7 @@ raise SystemExit(0)
                                         workspace,
                                         "survey",
                                         resume=resume,
+                                        discover=True,
                                     )
                     self.assertNotEqual(rc, 0)
                     checkpoint = json.loads(

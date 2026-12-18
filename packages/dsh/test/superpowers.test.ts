@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import path from "node:path"
 
 import { Context } from "@deepseek-ai/cordis"
 import { agentEvents } from "@deepseek-ai/dsh-agent"
@@ -8,7 +9,7 @@ import { SessionId } from "@deepseek-ai/dsh-session"
 import SkillRegistry from "@deepseek-ai/dsh-skill"
 import { renderPrompt } from "@deepseek-ai/dsh-system-prompt"
 import * as ToolSkill from "@deepseek-ai/dsh-tool-skill"
-import { JobBoard } from "@omagents/core"
+import { JobBoard, SKILL_ROUTING_POLICY, USING_SUPERPOWERS_DESCRIPTION } from "@omagents/core"
 
 import { createHealthRecords } from "../dist/host/health.js"
 import { registerDshContext } from "../dist/host/register-context.js"
@@ -67,9 +68,8 @@ function createDeterministicBackend(tools) {
     async complete({ user, prompt, catalogEntries, agent, signal }) {
       const text = messageText(user)
       const bootstrapVisible =
-        prompt.includes("You have superpowers") &&
-        prompt.includes("Tool Mapping for DeepSeek Harness") &&
-        prompt.includes('"Let\'s build X"')
+        prompt.includes(SKILL_ROUTING_POLICY) &&
+        prompt.includes("Tool Mapping for DeepSeek Harness")
       let match
       if (bootstrapVisible && /(?:let's\s+(?:make|build)|\bcreate\b|\bimplement\b)/i.test(text)) {
         match = catalogEntries.find((entry) => /before any creative work/i.test(entry.description))
@@ -130,9 +130,13 @@ test("clean DSH composition routes the exact React request through real native t
   const agent = realAgent(root.sessionData, "superpowers-parent")
   const assembly = await root.systemPrompt.assemble({ agent, scope: agent })
   const prompt = renderPrompt(assembly)
-  assert.match(prompt, /using-superpowers controller contract is resident/)
-  assert.match(prompt, /Invoke relevant or requested skills BEFORE any response or action/)
-  assert.match(prompt, /systematic-debugging/)
+  assert.ok(prompt.includes(SKILL_ROUTING_POLICY), "the exact Core guided policy is resident")
+  assert.equal(
+    prompt.split(SKILL_ROUTING_POLICY).length - 1,
+    1,
+    "exactly one compact routing bootstrap"
+  )
+  assert.doesNotMatch(prompt, /1%|might apply|BEFORE any response|ABSOLUTELY|EXTREMELY/i)
   assert.doesNotMatch(prompt, /## Red Flags/)
   assert.doesNotMatch(prompt, /## Platform Adaptation/)
   const user = createUserMessage({
@@ -148,11 +152,13 @@ test("clean DSH composition routes the exact React request through real native t
   assert.equal(decision.kind, "enter")
   const catalog = decision.messages.find((message) => message.source.kind === "skill-catalog")
   assert.ok(catalog, "the native DSH skill catalog must be published without session opt-in")
-  assert.equal(catalog.source.entries.length, 34)
-  const fullController = await root.skills.get("using-superpowers")
-  assert.ok(fullController, "the full using-superpowers body must remain lazily loadable")
-  assert.match(fullController.content, /## Red Flags/)
-  assert.match(fullController.content, /## Platform Adaptation/)
+  assert.equal(catalog.source.entries.length, 31)
+  const controller = await root.skills.get("using-superpowers")
+  assert.ok(controller, "the guided using-superpowers override must remain lazily loadable")
+  assert.equal(controller.description, USING_SUPERPOWERS_DESCRIPTION)
+  assert.ok(controller.content.includes(SKILL_ROUTING_POLICY))
+  assert.ok(controller.path.includes(path.join("skill-overrides", "using-superpowers", "SKILL.md")))
+  assert.doesNotMatch(controller.content, /1%|might apply|## Red Flags|## Platform Adaptation/i)
 
   const backend = createDeterministicBackend(tools)
   const acceptance = await backend.complete({
@@ -234,7 +240,9 @@ test("clean DSH composition routes the exact React request through real native t
   assert.equal(child.session.header.origin, "subagent")
   assert.equal(child.session.origin, undefined, "real DSH Session has no direct origin accessor")
   const childAssembly = await root.systemPrompt.assemble({ agent: child, scope: child })
-  assert.doesNotMatch(renderPrompt(childAssembly), /You have superpowers/)
+  const childPrompt = renderPrompt(childAssembly)
+  assert.ok(!childPrompt.includes(SKILL_ROUTING_POLICY))
+  assert.match(childPrompt, /<Parallel_Execution>/)
   const topLevelAssembly = await root.systemPrompt.assemble({ agent, scope: agent })
-  assert.match(renderPrompt(topLevelAssembly), /You have superpowers/)
+  assert.ok(renderPrompt(topLevelAssembly).includes(SKILL_ROUTING_POLICY))
 })

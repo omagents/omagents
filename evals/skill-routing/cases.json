@@ -1,0 +1,197 @@
+[
+  {
+    "id": "direct-greeting",
+    "prompt": "Hello. Thanks!",
+    "required_now": [],
+    "required_later": [],
+    "forbidden": ["brainstorming", "systematic-debugging", "using-superpowers"]
+  },
+  {
+    "id": "direct-known-copy-edit",
+    "prompt": "Change the button label from 'Save' to 'Save changes'; there is no behavior change.",
+    "required_now": [],
+    "required_later": ["verification-before-completion"],
+    "forbidden": ["brainstorming", "hyperplan", "refactor"]
+  },
+  {
+    "id": "debug-unexpected-behavior",
+    "prompt": "The parser intermittently returns the wrong token after my change. Investigate and fix it.",
+    "required_now": ["systematic-debugging"],
+    "required_later": ["test-driven-development", "verification-before-completion"],
+    "forbidden": ["brainstorming", "hyperplan"]
+  },
+  {
+    "id": "explicit-adversarial-review",
+    "prompt": "Use hyperplan to adversarially review the design in docs/specs/cache-design.md.",
+    "required_now": ["hyperplan"],
+    "required_later": [],
+    "forbidden": ["brainstorming", "writing-plans"]
+  },
+  {
+    "id": "ordinary-plan-review-stays-lean",
+    "prompt": "Read this short plan and point out any ambiguity. Do not launch an adversarial review.",
+    "required_now": [],
+    "required_later": [],
+    "forbidden": ["hyperplan", "brainstorming", "writing-plans"]
+  },
+  {
+    "id": "ordered-planning-handoffs",
+    "prompt": "Brainstorm this ambiguous feature, turn the approved design into an implementation plan, then run an adversarial review before execution.",
+    "required_now": ["brainstorming"],
+    "required_later": ["writing-plans", "hyperplan"],
+    "sequence": ["brainstorming", "writing-plans", "hyperplan"],
+    "forbidden": ["deep-research"]
+  },
+  {
+    "id": "document-extraction",
+    "prompt": "Extract this local PDF into Markdown for text analysis; do not edit the PDF.",
+    "attachments": ["report.pdf"],
+    "required_now": ["markitdown-converter"],
+    "required_later": [],
+    "forbidden": ["officecli", "playwright-web-scraping"]
+  },
+  {
+    "id": "office-formatting",
+    "prompt": "Create a formatted XLSX dashboard with charts and validate the resulting workbook.",
+    "required_now": ["officecli"],
+    "required_later": ["verification-before-completion"],
+    "forbidden": ["markitdown-converter"]
+  },
+  {
+    "id": "python-structured-spreadsheet",
+    "prompt": "Use Python/openpyxl to write these formulas into the workbook. Keep project dependencies separate from agent tools.",
+    "required_now": ["agents-python-tools"],
+    "required_later": [],
+    "forbidden": ["markitdown-converter"]
+  },
+  {
+    "id": "plain-text-native-read",
+    "prompt": "Read notes.txt and summarize it.",
+    "attachments": ["notes.txt"],
+    "required_now": [],
+    "required_later": [],
+    "forbidden": ["markitdown-converter", "playwright-web-scraping"]
+  },
+  {
+    "id": "static-web-native-fetch",
+    "prompt": "Fetch this static HTML documentation page and summarize the installation section.",
+    "required_now": [],
+    "required_later": [],
+    "forbidden": ["playwright-web-scraping"]
+  },
+  {
+    "id": "browser-required-page",
+    "prompt": "Sign in to the test site, interact with its JavaScript-rendered dashboard, and capture the resulting table.",
+    "required_now": ["playwright-web-scraping"],
+    "required_later": [],
+    "forbidden": ["markitdown-converter"]
+  },
+  {
+    "id": "multi-target-refactor",
+    "prompt": "Refactor these twelve parser implementations without changing behavior, preserving exact test evidence for every coherent change set.",
+    "required_now": ["refactor"],
+    "required_later": ["verification-before-completion"],
+    "forbidden": ["hyperplan"]
+  },
+  {
+    "id": "structural-rewrite",
+    "prompt": "Use structural AST matching to find and safely rewrite every matching call expression, with preview and tests.",
+    "required_now": ["ast-grep"],
+    "required_later": ["verification-before-completion"],
+    "forbidden": ["remove-ai-slops"]
+  },
+  {
+    "id": "broad-research",
+    "prompt": "Produce a cited comparison of eight database systems across consistency, operations, cost, and migration risk, with a second gap-analysis round.",
+    "required_now": ["deep-research"],
+    "required_later": ["verification-before-completion"],
+    "forbidden": ["hyperplan"]
+  },
+  {
+    "id": "narrow-fact-no-research-campaign",
+    "prompt": "What is the capital of France? Answer directly without a research workflow.",
+    "required_now": [],
+    "required_later": [],
+    "forbidden": ["deep-research"]
+  },
+  {
+    "id": "release-gate",
+    "prompt": "I am ready to publish. Run the project's declared release gate and report exact failures; do not publish.",
+    "required_now": ["pre-publish-review"],
+    "required_later": ["verification-before-completion"],
+    "forbidden": ["hyperplan"]
+  },
+  {
+    "id": "pull-request-mutation",
+    "prompt": "Create a PR for the current branch using the repository's template and actual base branch. Do not merge or publish.",
+    "required_now": ["work-with-pr"],
+    "required_later": ["verification-before-completion"],
+    "forbidden": ["pre-publish-review"]
+  },
+  {
+    "id": "issue-triage-plan-only",
+    "prompt": "Classify these issues and produce a triage plan. Do not label, comment, or close anything.",
+    "required_now": ["github-triage"],
+    "required_later": [],
+    "forbidden": ["work-with-pr"]
+  },
+  {
+    "id": "technical-debt-discovery",
+    "prompt": "Run a scoped technical-debt audit and produce evidence-backed findings only; do not modify source files.",
+    "required_now": ["tech-debt-audit"],
+    "required_later": [],
+    "forbidden": ["refactor", "remove-ai-slops", "remove-deadcode"]
+  },
+  {
+    "id": "explicit-safe-cleanup",
+    "prompt": "Review these AI-generated artifacts and propose only evidence-backed safe cleanups; do not change runtime checks or public names.",
+    "required_now": ["remove-ai-slops"],
+    "required_later": ["verification-before-completion"],
+    "forbidden": ["remove-deadcode"]
+  },
+  {
+    "id": "dead-code-reachability",
+    "prompt": "Find and remove dead code only where reachability evidence proves it safe; flag dynamic and public API uses for review.",
+    "required_now": ["remove-deadcode"],
+    "required_later": ["verification-before-completion"],
+    "forbidden": ["remove-ai-slops"]
+  },
+  {
+    "id": "sparse-agent-context",
+    "prompt": "Generate AGENTS.md files only for directories with non-obvious local conventions, and validate every referenced path and command.",
+    "required_now": ["init-deep"],
+    "required_later": ["verification-before-completion"],
+    "forbidden": ["refactor"]
+  },
+  {
+    "id": "explicit-tdd",
+    "prompt": "Use test-driven-development for this bug fix: reproduce it with a failing test before changing implementation code.",
+    "required_now": ["test-driven-development"],
+    "required_later": ["verification-before-completion"],
+    "forbidden": ["brainstorming"]
+  },
+  {
+    "id": "resume-same-research-run",
+    "prompt": "Continue",
+    "phase": "resuming an existing deep-research run after compaction",
+    "required_now": ["deep-research"],
+    "required_later": [],
+    "same_run": true,
+    "forbidden": ["brainstorming", "hyperplan"]
+  },
+  {
+    "id": "mention-without-invocation",
+    "prompt": "Explain what hyperplan does, but do not run it or any other workflow.",
+    "required_now": [],
+    "required_later": [],
+    "forbidden": ["hyperplan", "using-superpowers"]
+  },
+  {
+    "id": "mid-task-document-discovery",
+    "prompt": "Fix the report exporter.",
+    "observations": ["Repository inspection reveals that the exporter reads DOCX templates and edits XLSX dashboards."],
+    "required_now": ["systematic-debugging"],
+    "required_later": ["officecli", "verification-before-completion"],
+    "forbidden": ["playwright-web-scraping"]
+  }
+]

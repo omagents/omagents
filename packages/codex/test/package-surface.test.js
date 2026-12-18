@@ -8,14 +8,17 @@ const REPOSITORY_ROOT = path.resolve(ROOT, "..", "..")
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
 const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8")
 
-test("Codex package declares one installer entry, one CLI, and an exact Core dependency", () => {
+test("Codex package declares installer, doctor, and an exact Core dependency", () => {
   assert.equal(pkg.name, "@omagents/omagents-codex")
   assert.equal(pkg.type, "module")
   assert.equal(pkg.main, "src/setup.js")
-  assert.deepEqual(pkg.bin, { "omagents-codex": "bin/install.js" })
+  assert.deepEqual(pkg.bin, {
+    "omagents-codex": "bin/install.js",
+    "omagents-codex-doctor": "bin/doctor.js",
+  })
   assert.equal(pkg.homepage, "https://github.com/omagents/omagents/tree/main/packages/codex#readme")
   assert.equal(pkg.repository.directory, "packages/codex")
-  assert.match(pkg.description, /^Codex plugin with 34 skills/)
+  assert.match(pkg.description, /^Codex plugin with 31 skills/)
   for (const keyword of ["codex", "codex-plugin", "subagents", "agent-skills", "mcp"]) {
     assert.ok(pkg.keywords.includes(keyword), `missing discovery keyword: ${keyword}`)
   }

@@ -30,6 +30,8 @@ test("package identity, built ESM entry, and exact Core dependency are aligned",
   assert.equal(manifest.exports["./client"].default, "./dist/client.js")
   assert.equal(manifest.exports["./client"].types, "./dist/client/index.d.ts")
   assert.equal(manifest.exports["./typert"].default, "./dist/host/typert.js")
+  assert.equal(manifest.exports["./doctor"].default, "./bin/doctor.js")
+  assert.equal(manifest.exports["./doctor"].types, "./bin/doctor.d.ts")
   assert.equal(manifest.dsh.client.platform, "web")
   assert.equal(manifest.engines.node, "^24.22.3 || >=26.13.1")
 })
@@ -97,6 +99,8 @@ test("publish dry-run contains built runtime artifacts but no source or test too
 
   for (const required of [
     "cordis.patch.yml",
+    "bin/doctor.js",
+    "bin/doctor.d.ts",
     "dist/host/index.js",
     "dist/host/index.d.ts",
     "dist/host/runtime.js",
@@ -145,7 +149,8 @@ test("publish dry-run contains built runtime artifacts but no source or test too
       path === "package.json" ||
         path === "README.md" ||
         path === "cordis.patch.yml" ||
-        path.startsWith("dist/"),
+        path.startsWith("dist/") ||
+        path.startsWith("bin/"),
       `unexpected publish path: ${path}`
     )
     assert.doesNotMatch(path, /(^|\/)(src|test|tests)(\/|$)|tsconfig|tsdown|\.tsbuildinfo/)

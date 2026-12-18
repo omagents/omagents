@@ -1,129 +1,82 @@
 ---
 name: github-triage
-description: "Triage GitHub issues using a durable loop workflow. Each issue is classified, labeled, and recorded before moving to the next. Trigger when the user says 'triage issues', 'classify issues', 'organize issues'."
+description: "Use when the user asks to triage, classify, or organize GitHub issues with a read-only plan, explicitly selected mutations, stale-row protection, and verified readback."
 ---
 
-# GitHub Issue Triage (Loop Engine)
+# GitHub Issue Triage: Plan, Approve, Apply
 
-Systematically review, categorize, and label GitHub issues using a durable task queue. Each issue is processed individually with its result recorded.
+Classification and mutation are separate operations. A triage request authorizes reading and proposing a plan; it does not authorize a label, comment, close, or reopen until the user selects that exact action.
 
-## When to Use
+## 1. Establish Repository Scope and Capabilities
 
-- User says "triage issues", "classify issues", "organize issues"
-- Backlog has grown and needs sorting
-- After a release to clean up stale issues
-- Weekly/monthly issue review
+Confirm the actual `owner` and `repo`, the requested issue set, and the repository's existing label vocabulary. Discover the GitHub tools exposed by the current host and follow their actual schemas. Read the full body, state, labels, and `updated_at` of every target issue; titles alone are insufficient.
 
-## Classification Reference
+Use `github_list_issues` with pagination for broad repository inventory and `github_issue_read` for full target/candidate details. Do not assume a default repository, a fixed page size, or that listing output includes complete bodies.
 
-**By Type:** `bug`, `feature`, `enhancement`, `documentation`, `question`, `duplicate`
-**By Priority:** `priority:critical`, `priority:high`, `priority:medium`, `priority:low`
-**By Effort:** `effort:small` (<1h), `effort:medium` (1-4h), `effort:large` (>4h)
+Classification is read-only and uses no queue or subagents.
 
-## Loop Workflow
+## 2. Build One Repository Duplicate-Candidate Index
 
-### Phase 1: Build Task Queue
+Before classifying duplicates, paginate the repository's issue inventory (open and closed, excluding pull requests) once. Build a local candidate index keyed by normalized title tokens, distinctive body terms, component/label, and explicit issue references. Include closed issues because the canonical issue may already be closed.
 
-Fetch open issues using the github MCP:
+For each target, compare only plausible candidates from this index and read the small number of full candidate bodies needed to confirm or reject the match. Do **not** issue one `github_search_issues` request per target. A lexical match is only a duplicate candidate: record the proposed canonical issue, overlapping evidence, meaningful differences, and confidence. Never close solely from title similarity.
 
-```
-github_list_issues(owner="<owner>", repo="<repo>", state="OPEN", perPage=50)
-```
+Reuse the index for the whole plan. Refresh it only when the user requests a new plan or repository changes invalidate the snapshot.
 
-Initialize the loop with one task per issue:
+## 3. Produce a Read-Only Classification Plan
 
-```bash
-loop_engine.py init github-triage '[
-  {"issue_number": 42, "title": "Login fails on Safari", "description": "Triage issue #42: Login fails on Safari"},
-  {"issue_number": 43, "title": "Add dark mode", "description": "Triage issue #43: Add dark mode"},
-  {"issue_number": 44, "title": "How to configure X?", "description": "Triage issue #44: How to configure X?"}
-]'
-```
+Assign a stable `plan_id` and an `action_id` to every proposed mutation. Capture a row fingerprint from the observed issue number, `updated_at`, title, body, state/state reason, and sorted labels. Present this table before any write:
 
-### Phase 2: Execute Loop
+| Issue | Classification | Proposed action IDs | Exact effect | Duplicate evidence | Observed version |
+|-------|----------------|---------------------|--------------|--------------------|------------------|
+| #42 | bug / high / medium | `42-label`, `42-comment` | Add `bug`, `priority:high`; show exact comment body | #31, same regression and reproduction | `updated_at`, short fingerprint |
 
-Repeat until `next` returns `null`:
+Classification suggestions may use type, priority, and effort, but must follow labels that actually exist or separately approved label creation. Reserve critical priority for demonstrated blockers.
 
-**Step 1: Get next task**
-```bash
-loop_engine.py next github-triage
-```
+Decompose actions so approval cannot be ambiguous:
 
-If output is `null`, go to Phase 3.
+- `labels.add`: the exact labels to add;
+- `labels.remove`: only the exact managed labels to remove;
+- `comment.create`: the exact body, including its idempotency marker;
+- `state.close`: the exact state reason and, for a duplicate, the exact canonical issue;
+- `state.reopen`: the exact reason, when requested.
 
-**Step 2: Read the full issue**
+**Preserve unrelated labels.** Compute the proposed final set as current labels plus approved additions minus only explicitly approved removals. Never replace an issue's labels with just the classification labels. Existing unrelated, human, team, and routing labels stay intact. Labeling does not imply a comment, and a duplicate classification implies neither a comment nor a close.
 
-```
-github_issue_read(method="get", owner="<owner>", repo="<repo>", issue_number=<N>)
-```
+An already well-classified issue needs no action. A plan with no selected mutations is a valid final result.
 
-Read the title, body, and existing labels. Read comments if needed.
+## 4. Obtain User-Selected Approval
 
-**Step 3: Classify**
+Ask the user to select rows and action IDs. Bind approval to `plan_id`, each issue's row fingerprint, and the exact action payloads shown.
 
-Determine type, priority, and effort based on the classification reference above.
+- Approval for one row does not approve another row.
+- Approval for labels does not approve a comment or close.
+- Approval for a duplicate comment does not approve closing; approval for a close does not approve a comment.
+- New body text, a different canonical issue, a new state reason, or additional label removals requires amended approval.
 
-**Step 4: Check for duplicates**
+Small approved batches can proceed from the in-memory plan. A large **approved** batch may use `.omagents/github-triage/<plan-id>.json` as a durable execution manifest containing the plan fingerprint, approved action payloads, per-row observed versions, and per-action `pending`, `applied`, `already_satisfied`, `stale`, `failed`, or `verified` state. This manifest is not a classification queue: do not create it for classification alone and do not turn failures into automatic retries.
 
-```
-github_search_issues(query="repo:<owner>/<repo> is:issue <keywords from title>")
-```
+## 5. Revalidate, Apply Idempotently, and Read Back
 
-If a duplicate is found, note the original issue number.
+Process only approved action IDs. Maintain one expected complete row fingerprint per row. Reread the full issue and compare its complete row fingerprint **before every individual mutation**, not merely before the row's first mutation or before a label write.
 
-**Step 5: Apply labels**
+- The expected value is initially the approved snapshot. The first comparison covers every fingerprint field, not just `updated_at` or labels.
+- After every mutation, read the issue and its relevant comments/state back. A mutation response alone is not verification. A post-mutation readback must not automatically become the next approved fingerprint: require it to match the immediately preceding fingerprint plus exactly the approved action effects, allowing only server-generated `updated_at` advancement. Only that exact expected post-action row advances the expected value; record its complete fingerprint as the last successful same-plan readback.
+- Before every later label, comment, close, or reopen mutation, compare the newly reread complete fingerprint with that last successful same-plan readback. Never compare only the fields the next action will change.
+- During every pre-mutation comparison, any difference or drift in issue number, `updated_at`, title, body, state/`state_reason`, sorted labels, or any other fingerprint field must mark the row **stale** and skip every remaining action for that row. Unexpected title, body, state/`state_reason`, labels, or other field drift in a post-mutation readback has the same result before baseline advancement, even when the approved effect itself is visible. Do not merge the new state into old approval, infer that it came from this plan, or continue with an `already_satisfied` shortcut. Present a new plan for approval.
 
-```
-github_issue_write(
-  method="update",
-  owner="<owner>",
-  repo="<repo>",
-  issue_number=<N>,
-  labels=["bug", "priority:high", "effort:medium"]
-)
-```
+**Required post-mutation readback regression:** suppose the approved label write itself succeeds, but the title changes before the label readback. Even if that readback shows exactly the approved final labels and a server-advanced `updated_at`, the unexpected title does not match the immediately preceding fingerprint. Mark the row **stale** and skip all remaining actions before advancing the expected fingerprint or baseline; in particular, the next approved comment is blocked. Never bless the unrelated title change as a new approved baseline merely because the label write succeeded.
 
-For duplicates, close with a comment:
-```
-github_add_issue_comment(
-  owner="<owner>", repo="<repo>", issue_number=<N>,
-  body="Closing as duplicate of #<original>. Please follow the original issue for updates."
-)
-github_issue_write(method="update", owner="<owner>", repo="<repo>", issue_number=<N>, state="closed", state_reason="duplicate")
-```
+**Required stale-row regression:** suppose an approved label action succeeds and its readback verifies the labels. Save the complete fingerprint from the successful label readback. Before the next approved comment, close, or reopen, reread the issue and compare every field with that fingerprint. If the title, body, state/state reason, `updated_at`, or labels drift after the label success—even while the newly added labels remain correct—mark the row **stale** and skip all remaining actions. A later comment/close/reopen must never rely on the label readback without this fresh comparison.
 
-**Step 6: Record result**
+Make each approved action idempotent only after its complete-fingerprint comparison succeeds:
 
-```bash
-loop_engine.py complete github-triage <id> "Labeled: bug, priority:high, effort:medium"
-```
+- **Labels:** use the just-reread current labels. Add only approved additions and remove only approved removals, while preserving every unrelated current label. Skip an addition already present or a removal already absent. Read back the complete final set and complete row fingerprint to prove unrelated labels survived; establish the next expected fingerprint only through the exact post-action comparison above.
+- **Comments:** include `<!-- omagents-triage:<plan_id>:<action_id> -->` in the exact approved body. After the full-row comparison, list/read comments and skip when that marker already exists in the approved execution record's same-plan readback. After any ambiguous failure, reread the full row and comments before deciding whether posting is safe. Never blindly repost after a timeout.
+- **Closes/reopens:** perform only the approved transition and exact approved `state_reason`. If the current complete fingerprint equals the expected same-plan readback and that readback already proves the desired state, report `already_satisfied`; otherwise unexpected state drift is stale, not success.
 
-If labeling fails (permissions, etc.):
-```bash
-loop_engine.py fail github-triage <id> "Permission denied: cannot label issues"
-```
+On permission or validation failure, record the affected action as failed and leave unrelated approved actions independent. Never retry a deterministic failure as an LLM queue task. After an ambiguous transport result, read the complete row first and compare it with the expected fingerprint; resume only when the actual remote state proves the action absent and the row is not stale.
 
-### Phase 3: Report
+## 6. Report Verified Results
 
-```bash
-loop_engine.py summary github-triage
-```
-
-Present the summary table:
-
-```
-| # | Title | Type | Priority | Action |
-|---|-------|------|----------|--------|
-| 42 | Login fails on Safari | bug | high | Labeled |
-| 43 | Add dark mode | feature | medium | Labeled |
-| 44 | How to configure X? | question | - | Closed (answered) |
-```
-
-## Rules
-
-- **Don't close issues without user approval** - only label and comment
-- **Read the full issue body** - titles alone are misleading
-- **Check existing labels first** - don't duplicate or contradict
-- **Be conservative with `priority:critical`** - reserve for true blockers
-- **Always add a comment when labeling** - not just silent labels
-- **If an issue is already well-labeled**, mark complete with "already triaged"
+Summarize classifications separately from mutations. For each row report `verified`, `already_satisfied`, `stale`, `not approved`, or `failed`, including actual labels/state/comment marker from readback. Explicitly report partial rows and preserved unrelated labels. Never report a proposed, skipped, or merely submitted action as applied.

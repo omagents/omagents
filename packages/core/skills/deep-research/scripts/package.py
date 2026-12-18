@@ -2,6 +2,7 @@
 """Generate an artifact package manifest for a deep-research workspace."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -11,6 +12,7 @@ from typing import Any
 from urllib.parse import quote
 
 from layout import ResearchLayout
+from leases import reconcile_completion_state, require_no_active_leases
 
 
 class PackageInputError(ValueError):
@@ -58,9 +60,79 @@ def _markdown_label(value: str) -> str:
     return value.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
 
 
+def _require_final_gate(layout: ResearchLayout) -> None:
+    required = (
+        layout.report_path,
+        layout.report_manifest_path,
+        layout.final_audit_path,
+        layout.orchestration_state_path,
+    )
+    missing = [str(path) for path in required if not path.is_file()]
+    if missing:
+        raise PackageInputError(
+            "New-layout packaging requires a passing final audit; missing: "
+            + ", ".join(missing)
+        )
+    try:
+        manifest = load_json(layout.report_manifest_path)
+        final_audit = load_json(layout.final_audit_path)
+        checkpoint = load_json(layout.orchestration_state_path)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PackageInputError(f"Invalid final-audit checkpoint inputs: {exc}") from exc
+    for label, value in (
+        ("report manifest", manifest),
+        ("final audit", final_audit),
+        ("orchestration checkpoint", checkpoint),
+    ):
+        if not isinstance(value, dict) or value.get("run_id") != layout.run_id:
+            raise PackageInputError(f"{label} run_id does not match {layout.run_id}")
+    if final_audit.get("type") != "final_narrative" or final_audit.get("valid") is not True:
+        raise PackageInputError("Packaging requires a passing final narrative audit")
+    expected_report_hash = hashlib.sha256(layout.report_path.read_bytes()).hexdigest()
+    expected_manifest_hash = hashlib.sha256(layout.report_manifest_path.read_bytes()).hexdigest()
+    if (
+        final_audit.get("report_sha256") != expected_report_hash
+        or final_audit.get("manifest_sha256") != expected_manifest_hash
+    ):
+        raise PackageInputError(
+            "Final narrative audit is stale for the current report or manifest"
+        )
+    from audit import validate_final_report
+
+    fresh = validate_final_report(
+        layout.report_path,
+        layout.report_manifest_path,
+        layout.orchestration_state_path,
+        layout.plan_path,
+        layout.findings_dir,
+    )
+    if not fresh["valid"] or final_audit.get("evidence_fingerprint") != fresh["evidence_fingerprint"]:
+        raise PackageInputError(
+            "Final narrative or evidence audit is stale for the current plan and findings"
+        )
+    if (
+        final_audit.get("report_sha256") != fresh["report_sha256"]
+        or final_audit.get("manifest_sha256") != fresh["manifest_sha256"]
+    ):
+        raise PackageInputError(
+            "Stored final-audit hashes are stale for the freshly validated report and manifest"
+        )
+    if (
+        fresh["report_sha256"] != hashlib.sha256(layout.report_path.read_bytes()).hexdigest()
+        or fresh["manifest_sha256"] != hashlib.sha256(layout.report_manifest_path.read_bytes()).hexdigest()
+    ):
+        raise PackageInputError(
+            "Report or manifest changed during final validation and packaging"
+        )
+
+
 def generate_package(workspace: Path) -> dict[str, Any]:
     """Generate package.json manifest and a human deliverable index."""
     layout = ResearchLayout.resolve(workspace)
+    reconcile_completion_state(layout)
+    require_no_active_leases(layout)
+    if not layout.legacy:
+        _require_final_gate(layout)
     layout.artifacts_dir.mkdir(parents=True, exist_ok=True)
 
     plan = _required_plan(layout.plan_path)
@@ -84,6 +156,8 @@ def generate_package(workspace: Path) -> dict[str, Any]:
         "gaps": gap_path,
         "provenance": layout.provenance_path,
         "audit": audit_path,
+        "final_audit": layout.final_audit_path,
+        "report_manifest": layout.report_manifest_path,
         "pre_research": layout.pre_research_path,
     }
     files: dict[str, str | None] = {}

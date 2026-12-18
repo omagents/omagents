@@ -32,6 +32,7 @@ export { JsonJobStore } from "./storage/json-job-store.js"
 export { resolveMcpServers } from "./mcp/resolve-servers.js"
 export { getCorePaths } from "./paths.js"
 export { listSkillDefinitions } from "./skills/catalog.js"
+export { SKILL_ROUTING_POLICY, USING_SUPERPOWERS_DESCRIPTION } from "./skills/routing-policy.js"
 export {
   parseSkillFrontmatter,
   renderSkillForHost,

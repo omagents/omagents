@@ -14,7 +14,7 @@ which lane is alive, which finished, and what it returned.
 **Lead with:** one Board for native background work, durable state across restarts, and
 `interrupted` instead of fake success.
 
-**Do not lead with:** "34 skills" alone. Skill packs are crowded; the visibility layer is the
+**Do not lead with:** "31 skills" alone. Skill packs are crowded; the visibility layer is the
 sharper reason to install.
 
 ## Assets
@@ -58,7 +58,7 @@ OpenCode 2.5.1 TUI.
   reconcile from authoritative execution state.
 - **Honest cancellation:** `cancel_task` admits an interrupt; only host settlement produces
   `cancelled`, `completed`, `failed`, or `interrupted`.
-- **Batteries included:** 34 skills (19 OmAgents + 15 pinned Superpowers), the shared MCP catalog,
+- **Batteries included:** 31 skills (16 OmAgents + 15 pinned Superpowers), the shared MCP catalog,
   and the automatic Search Proxy.
 - **New in this release:** package README, package cover, and a real TUI demo.
 
@@ -90,7 +90,7 @@ OmAgents wraps that native execution instead of replacing it:
 - Jobs persist to job-board.json and reconcile from authoritative execution state. Missing outcomes become `interrupted`, never success.
 - /ps is a human view; parallel_status is the authoritative read; cancel_task is idempotent and waits for host settlement.
 
-One install also adds 34 skills, the shared MCP catalog, and a local Search Proxy that follows Exa -> Keenable -> You.com.
+One install also adds 31 skills, the shared MCP catalog, and a local Search Proxy that follows Exa -> Keenable -> You.com.
 
 MIT, no telemetry. The 40-second demo is a real tmux capture of the OpenCode 2.5.1 TUI.
 
@@ -114,7 +114,7 @@ OpenCode 本来就能后台跑任务，但任务一多就不知道谁还在跑�
 - V1 保留 task(background: true)，V2 保留原生 subagent(...)，只读取真实的子会话 ID
 - 任务落盘，重启后按权威执行状态恢复；无法确认的结果标为 interrupted，不会假装成功
 - /ps 给人看，parallel_status 是权威读取，cancel_task 等宿主确认后才算取消
-- 一次安装附带 34 个 skills、MCP 目录和本地 Search Proxy
+- 一次安装附带 31 个 skills、MCP 目录和本地 Search Proxy
 
 一条命令：npx @omagents/omagents
 仓库（MIT）：https://github.com/omagents/omagents
@@ -127,7 +127,7 @@ OpenCode 本来就能后台跑任务，但任务一多就不知道谁还在跑�
 1. **Repository discovery metadata**
    ```bash
    gh repo edit omagents/omagents \
-     --description "Agent toolkit for OpenCode, Codex, Pi, and DeepSeek Harness: 34 skills, MCP, durable background subagents" \
+     --description "Agent toolkit for OpenCode, Codex, Pi, and DeepSeek Harness: 31 skills, MCP, durable background subagents" \
      --add-topic opencode \
      --add-topic opencode-plugin \
      --add-topic subagents \

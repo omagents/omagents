@@ -1,12 +1,13 @@
 {
   "name": "@omagents/omagents-codex",
   "version": "0.21.3",
-  "description": "Codex plugin with 34 skills, the shared MCP catalog, and the automatic Search Proxy — native subagents untouched.",
+  "description": "Codex plugin with 31 skills, the shared MCP catalog, and the automatic Search Proxy — native subagents untouched.",
   "homepage": "https://github.com/omagents/omagents/tree/main/packages/codex#readme",
   "type": "module",
   "main": "src/setup.js",
   "bin": {
-    "omagents-codex": "bin/install.js"
+    "omagents-codex": "bin/install.js",
+    "omagents-codex-doctor": "bin/doctor.js"
   },
   "files": [
     "bin/",

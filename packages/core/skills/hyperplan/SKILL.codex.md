@@ -1,94 +1,84 @@
 ---
 name: hyperplan
-description: "Adversarial plan review with 3 parallel Codex-native critics using loop engine tracking: security, architecture, and edge cases."
+description: "Use when the user asks for plan critique, hyperplan, or adversarial design review; routine small reviews stay inline and explicit reviews select 0-3 risk-justified Codex-native reviewers."
 ---
 
-# Hyperplan: Adversarial Plan Review on Codex
+# Hyperplan on Codex: Risk-Adaptive Review
 
-Dispatch three concurrent Codex-native critic subagents, track their outcomes with the durable loop engine, and synthesize a prioritized review.
+## Select the Depth
 
-## When to Use
+Keep ordinary, short, or localized plan reviews inline. For an explicit adversarial review, build a risk map first and select **0-3 useful reviewers**, not a fixed panel. Zero is valid: complete the review in the parent when no independent lens would add fresh evidence.
 
-- The user says "hyperplan", "review plan", or "critique plan".
-- A major plan needs adversarial review before implementation.
+Delegate only when a concrete risk and independent fresh-context value both exist. Do not maintain a task queue, retry ledger, or second job board; Codex-native child outcomes are the only delegation state.
 
-Codex multi-agent support must be enabled and the actual session tool list is authoritative. Resolve `loop_engine.py` against this skill's `../_shared/scripts/` resource and invoke it with the Python environment from `agents-python-tools`.
+## 1. Freeze Inputs and Map Risks
 
-## Phase 1: Build the Queue
+Canonicalize the approved plan at an absolute path and compute its SHA-256. Identify every relevant source needed to check the plan and freeze each one as `{ "path": "<absolute-source-path>", "sha256": "<64-hex>" }` using its exact raw bytes. Use `.omagents/hyperplan/<review-id>/` for `findings/<lens>.json` and `adjudication.md`; store `plan.md` there only if no canonical plan file already exists. Write `risk-map.json` with the frozen plan record, a top-level `sources` array containing every frozen source record, and risks citing those records by path.
 
-```bash
-<python> <skill-dir>/../_shared/scripts/loop_engine.py init hyperplan '[
-  {"task_id": "security", "critic": "security", "description": "Security critic"},
-  {"task_id": "architecture", "critic": "architecture", "description": "Architecture critic"},
-  {"task_id": "edge-cases", "critic": "edge-cases", "description": "Edge cases critic"}
-]'
+Map plausible risks to evidence before choosing reviewers:
+
+- **Security:** trust boundaries, validation, authorization, injection, secrets, abuse.
+- **Data:** privacy, migrations, integrity, retention, loss, recovery.
+- **Architecture:** boundaries, coupling, ownership, evolution, testability.
+- **Concurrency:** races, ordering, locking, idempotency, retry interaction.
+- **Operability:** deployment, observability, timeouts, rollback, capacity.
+- **Compatibility:** APIs, schemas, platforms, dependencies, upgrades.
+- **Edge cases:** empty/boundary inputs, partial failures, unusual valid states.
+
+For each selected lens, record the risk, affected plan/source paths, why the parent context would bias or duplicate the work, and the distinct evidence expected. Combine related risks and leave the remainder inline. Do not select a lens merely to increase coverage.
+
+## 2. Spawn Only Selected Reviewers
+
+Codex multi-agent support must be enabled; the actual session tool list and schemas are authoritative. Start selected independent reviewers together with native `spawn_agent`: use `fork_context: false` on V1 or `fork_turns: "none"` on V2, matching the exposed schema. Do not mix schema generations.
+
+Each prompt contains only the reviewer packet: lens and selection rationale, frozen plan record, relevant frozen **source records** (`path` + `sha256`, absolute paths), review ID, and output artifact path. The child reads the plan and sources directly; never repeat the plan inline in multiple prompts or reduce sources to path-only lists. Require each reviewer to verify the plan SHA-256 and each assigned source SHA-256 before reviewing. Any mismatch or unreadable input stops review with `stale-input`; the child must not review changed bytes or emit findings against them.
+
+Each completed reviewer writes `.omagents/hyperplan/<review-id>/findings/<lens>.json` (or returns equivalent JSON for the parent to write unchanged) with the exact frozen plan and assigned source records:
+
+```json
+{
+  "schema_version": 1,
+  "review_id": "<review-id>",
+  "lens": "<selected-lens>",
+  "plan": { "path": "<absolute-plan-path>", "sha256": "<64-hex>" },
+  "sources": [ { "path": "<absolute-source-path>", "sha256": "<64-hex>" } ],
+  "status": "completed",
+  "findings": [
+    {
+      "id": "DATA-001",
+      "title": "Concrete defect",
+      "severity": "BLOCKER|HIGH|MEDIUM|LOW",
+      "confidence": "high|medium|low",
+      "scenario": "Concrete failure scenario",
+      "evidence": [
+        {
+          "plan_section": "<section>",
+          "path": "<source-path>",
+          "lines": "<start-end>",
+          "observation": "What the source actually proves"
+        }
+      ],
+      "recommendation": "Smallest effective plan change",
+      "verification": "How the parent can confirm or falsify it"
+    }
+  ],
+  "limitations": ["Assumptions, unreadable inputs, or untested scenarios"]
+}
 ```
 
-## Phase 2: Dispatch Three Codex-Native Critics
+A claim without a scenario and checkable evidence is a question, not a blocker. No findings is valid when examined risks and limitations are explicit. Continue parent-side verification while children run. Codex delivers completion mail; when only waiting remains, use `wait_agent` in bounded five-to-ten-minute stretches rather than short polls.
 
-Issue three independent `spawn_agent` calls concurrently so each child receives a clean context: use `fork_context: false` on V1 or `fork_turns: "none"` on V2, matching the schema exposed by the session tool list. Supply each critic's complete prompt through the actual spawn schema and follow the session's model/reasoning-effort rules. Do not mix schemas or copy another host's launch arguments.
+## 3. Parent Verification and Adjudication
 
-1. **Security critic** — review input validation, authentication/authorization bypass, data exposure, injection vulnerabilities, and dependency risks.
-2. **Architecture critic** — review coupling, scalability, abstraction quality, error handling, and testability.
-3. **Edge cases critic** — review empty/null inputs, races, network failures/timeouts, resource exhaustion, and numeric/unicode boundaries.
+1. Validate artifact review ID, lens, frozen plan record, and exact assigned source records. Record mismatches are malformed coverage.
+2. The parent must recompute the plan and every frozen source hash at adjudication. Reject any artifact with a changed or mismatched source and reject findings or conclusions relying on changed sources. A changed plan or source needs a new review ID and fresh review, never silent rehashing or reuse.
+3. Inspect cited evidence and perform the proposed verification where practical. Confident reviewer wording is not proof.
+4. Deduplicate findings and resolve conflicts. Record each proposed blocker as `confirmed`, `rejected`, `downgraded`, or `unresolved`, with parent evidence and rationale.
+5. Only confirmed blockers require a plan change or explicit user risk acceptance. Keep unresolved potential blockers visible.
+6. Write `adjudication.md` with the risk-map summary, selected lenses (including zero-selection rationale), confirmed blockers, other findings, rejected/downgraded claims, and coverage gaps.
 
-Every prompt must include the approved plan and require findings with severity (CRITICAL/HIGH/MEDIUM/LOW), exact file/line or plan-section references, and concrete fixes.
+Missing, malformed, stale-input, failed, or cancelled outputs do not count as coverage. For an active child, V1 uses `send_input` for follow-up, `resume_agent` only for an evicted still-active child, and `close_agent` after settlement; V2 uses `followup_task` and `list_agents`. Use the actual exposed management schema for a user-requested cancellation or necessary follow-up, without treating cancellation admission as settlement. None of these operations converts a failed or cancelled reviewer into a retry.
 
-Continue useful local work while children run. Codex delivers completion mail to the controller mailbox. When only waiting remains, use `wait_agent` in bounded five-to-ten-minute stretches rather than short polls; reconcile with the version-appropriate management tools after each wake.
+## Failure and Cancellation
 
-## Phase 3: Record Actual Outcomes
-
-After each child's findings arrive:
-
-```bash
-<python> <skill-dir>/../_shared/scripts/loop_engine.py complete hyperplan security "Found 3 issues: 1 CRITICAL, 2 MEDIUM"
-<python> <skill-dir>/../_shared/scripts/loop_engine.py complete hyperplan architecture "Found 2 design issues"
-```
-
-If a child fails without usable findings:
-
-```bash
-<python> <skill-dir>/../_shared/scripts/loop_engine.py fail hyperplan edge-cases "No usable findings"
-```
-
-Use the actual Codex child-management capabilities for any cancellation or follow-up. V1 uses `send_input`, `resume_agent`, and `close_agent`; V2 uses `followup_task` and `list_agents`. Do not spawn a replacement merely because an existing child was evicted. Never report an incomplete or cancelled critic as successful.
-
-## Phase 4: Synthesize After Settlement
-
-```bash
-<python> <skill-dir>/../_shared/scripts/loop_engine.py summary hyperplan
-```
-
-Produce:
-
-```markdown
-## Hyperplan Review Report
-
-### Summary
-- Security: findings and severity counts
-- Architecture: findings and severity counts
-- Edge Cases: findings and severity counts
-
-### Critical Issues (must fix before implementation)
-1. [SECURITY] Finding, location, and concrete fix
-
-### High Priority (should fix before implementation)
-2. [EDGE] Finding, location, and concrete fix
-
-### Medium Priority (address during implementation)
-3. [ARCH] Finding, location, and concrete fix
-
-### Low Priority (nice to have)
-4. [EDGE] Finding, location, and concrete fix
-```
-
-Deduplicate overlaps and preserve the highest justified severity. If a critic failed or was cancelled, mark the review incomplete rather than claiming three-critic coverage.
-
-## Rules
-
-- All critics run concurrently through Codex-native delegation.
-- Wait for all outcomes before synthesis.
-- Be hostile, not polite; identify weaknesses rather than validate.
-- Every finding needs severity, location, and a fix.
-- Critical issues block implementation.
-- No findings is a valid completed result.
+Failure or cancellation is terminal for this review: never convert it into a retry, resume, replacement queue entry, or success. If the user later requests another attempt, use a new review ID and fresh risk selection. Never infer completion from inactivity.

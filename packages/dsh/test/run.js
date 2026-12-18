@@ -20,6 +20,7 @@ const files = [
   "client-package.test.js",
   "package-surface.test.js",
   "npm-launcher.test.js",
+  "doctor.test.js",
 ]
 const filters = process.argv.slice(2)
 const selected = filters.length

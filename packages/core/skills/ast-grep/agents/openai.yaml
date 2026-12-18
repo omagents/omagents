@@ -1,4 +1,4 @@
 interface:
   display_name: "AST-Grep"
-  short_description: "Structural code search and rewrite"
-  default_prompt: "Use $ast-grep for pattern-aware code search and rewriting across 25+ languages."
+  short_description: "Structural code search and reviewed rewrites"
+  default_prompt: "Use $ast-grep for syntax-tree code search or a previewed structural rewrite with an installed ast-grep sg binary."

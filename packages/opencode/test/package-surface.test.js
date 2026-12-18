@@ -8,11 +8,14 @@ const REPOSITORY_ROOT = path.resolve(ROOT, "..", "..")
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
 const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8")
 
-test("OpenCode package declares one plugin entry, one CLI, and an exact Core dependency", () => {
+test("OpenCode package declares plugin, installer, doctor, and an exact Core dependency", () => {
   assert.equal(pkg.name, "@omagents/omagents")
   assert.equal(pkg.type, "module")
   assert.equal(pkg.main, "src/index.js")
-  assert.deepEqual(pkg.bin, { omagents: "bin/install.js" })
+  assert.deepEqual(pkg.bin, {
+    omagents: "bin/install.js",
+    "omagents-doctor": "bin/doctor.js",
+  })
   assert.equal(
     pkg.homepage,
     "https://github.com/omagents/omagents/tree/main/packages/opencode#readme"

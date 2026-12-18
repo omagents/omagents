@@ -9,7 +9,7 @@
 OmAgents for [DeepSeek Harness](https://github.com/deepseek-ai/dsh) tracks native asynchronous
 subagent sessions in one durable Board and renders them in a native React panel inside the DSH
 Web UI. Cancellation is reported by the Host, never guessed; the Board is rebuilt from disk after
-a restart. One install also adds 34 skills, the shared MCP catalog, and first-use Python.
+a restart. One install also adds 31 skills, the shared MCP catalog, and first-use Python.
 
 ![OmAgents for DeepSeek Harness — a durable Job Board for real subagents](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/dsh/dsh-package-cover.png)
 
@@ -21,7 +21,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 
 Requirements:
 
-- Node.js 24.22.3 or newer (or 26.13.1+).
+- Node.js `^24.22.3 || >=26.13.1`.
 - DSH `>=0.3.0-rc.3 <0.3.1-0`.
 - Python 3.11+ on PATH for Python-backed skills.
 
@@ -64,8 +64,8 @@ layer without replacing native DSH execution.
 
 ## Included Capabilities
 
-- **34 skills**: 19 OmAgents plus 15 Superpowers, listed through native lazy providers and rendered on demand with DSH-native tool and delegation semantics.
-- **Native background execution**: asynchronous `subagent` without an OpenCode `background` argument, authoritative lifecycle tracking, and exactly-once parent-outcome delivery.
+- **31 skills**: 16 OmAgents plus 15 Superpowers, listed through native lazy providers and rendered on demand with DSH-native tool and delegation semantics.
+- **Native background execution**: asynchronous `subagent` without an OpenCode `background` argument, authoritative lifecycle tracking, committed snapshot injection, native `agent/turn-stopping` acknowledgement, and idempotent handling of repeated events.
 - **Shared status and control**: `/ps`, `parallel_status`, and idempotent `cancel_task` use the same Core Board as the Web UI.
 - **Durable state**: profile-scoped `job-board.json`, restart reconciliation, pending-outcome recovery, and visible degraded-health diagnostics.
 - **Built-in integrations**: Core MCP resolution with native on-demand tool loading for large catalogs (`agentmemory`, `github`), a small resident Superpowers routing contract with full lazy skill bodies, deep research, hyperplan, and on-demand Python project overlays. Small and research-critical servers stay eager; user-defined profile rows keep precedence and can set their own `toolLoading`.
@@ -128,15 +128,16 @@ The browser keeps an ephemeral view, not an independent job database. Remote res
 
 ## Troubleshooting
 
-| Symptom | Checks and action |
-| :--- | :--- |
-| Host or sidebar panel is missing | Confirm DSH and Node versions, restart DSH, and verify the bare `@omagents/omagents-dsh` Loader row is enabled. Do not add a separate Client row. |
-| Jobs do not load or show permission denied | Check access to the parent session and the active profile. Use an authorized DSH Web identity; do not copy another profile's `job-board.json`. |
-| Panel is stale or disconnected | Use **Reconnect**. The Client opens a fresh baseline stream; the last authorized set remains visibly stale until synchronization resumes. |
-| A job is `interrupted` after restart | Inspect the recovery reason and native Session outcome. `interrupted` means the result could not be confirmed, not that the job succeeded. |
-| Cancellation stays `cancelling` | Wait for authoritative native settlement. Remember that local descendants continue and external one-shot runs cannot resume. |
-| A capability is degraded | Read the independent Host, persistence, tracking, skills, MCP, Python, tools, commands, and context diagnostics in the panel. One failed capability does not prove the others failed. In-memory operation after a persistence failure is not proof of durable writes. |
-| Python-backed skill cannot run | Verify Python 3.11+ on PATH and follow the `agents-python-tools` skill. Only `jinja2` is automatic; install optional tools through their skills on demand. |
+| Symptom                                    | Checks and action                                                                                                                                                                                                                                                     |
+| :----------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Host or sidebar panel is missing           | Confirm DSH and Node versions, restart DSH, and verify the bare `@omagents/omagents-dsh` Loader row is enabled. Do not add a separate Client row.                                                                                                                     |
+| Jobs do not load or show permission denied | Check access to the parent session and the active profile. Use an authorized DSH Web identity; do not copy another profile's `job-board.json`.                                                                                                                        |
+| Panel is stale or disconnected             | Use **Reconnect**. The Client opens a fresh baseline stream; the last authorized set remains visibly stale until synchronization resumes.                                                                                                                             |
+| A job is `interrupted` after restart       | Inspect the recovery reason and native Session outcome. `interrupted` means the result could not be confirmed, not that the job succeeded.                                                                                                                            |
+| Cancellation stays `cancelling`            | Wait for authoritative native settlement. Remember that local descendants continue and external one-shot runs cannot resume.                                                                                                                                          |
+| A capability is degraded                   | Read the independent Host, persistence, tracking, skills, MCP, Python, tools, commands, and context diagnostics in the panel. One failed capability does not prove the others failed. In-memory operation after a persistence failure is not proof of durable writes. |
+| Installation or MCP diagnostics are needed | Run `omagents-dsh-doctor` (add `--json` for structured health output, or `--runtime-health <path>` to read exported native health). The standalone doctor/health CLI is read-only and offline by default; no model-invocable diagnostic skill is required.            |
+| Python-backed skill cannot run             | Verify Python 3.11+ on PATH and follow the `agents-python-tools` skill. Only `jinja2` is automatic; install optional tools through their skills on demand.                                                                                                            |
 
 ## Development and Verification
 

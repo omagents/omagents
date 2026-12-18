@@ -8,7 +8,13 @@
 
 [English](README.md) | [简体中文](README.zh-cn.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md)
 
-OmAgents; **OpenCode**, **Codex**, **DeepSeek Harness (DSH)** ve **Pi** için geliştirilmiş çoklu ortam (multi-host) ajan araç setidir. 19 OmAgents becerisi (skill), 15 Superpowers becerisi, MCP sunucuları, yerel arka plan ajanı entegrasyonu, derin araştırma (deep research) ve Python araçlarını bir araya getirir. Paylaşılan Core paketi, durum yönetimini ve ortamdan bağımsız davranışı tutarlı tutar.
+**Daha az tören. Daha çok yetenek.**
+
+OmAgents; **OpenCode**, **Codex**, **DeepSeek Harness (DSH)** ve **Pi** ortamlarına **31 beceri (16 OmAgents + 15 Superpowers)**, MCP entegrasyonları, kalıcı arka plan işleri, uyarlanabilir Deep Research ve Python araçları ekler. Paylaşılan Core paketi, durum yönetimini ve ortamdan bağımsız davranışı tutarlı tutar.
+
+- **Varsayılan olarak yerel.** Ortamın araçları, subagent'ları ve arayüzleri yönetimi elinde tutar; ikinci bir agent loop, ikinci bir LLM router veya zorunlu metodoloji yoktur.
+- **Önemli yerlerde deterministik.** Kod; durum, bütçe, kira (lease) ve doğrulamayı yönetirken model anlam ve anlatıyı değerlendirir.
+- **İstem şişmesi olmadan yetenek.** Kompakt rehberli yönlendirme ile Board/durum bağlamı küçük kalır; tam beceriler ve büyük MCP şemaları isteğe bağlı yüklenir.
 
 ---
 
@@ -32,9 +38,136 @@ npx @omagents/omagents-pi
 
 Kurulumdan sonra ortamı yeniden başlatın. `@omagents/core` bağımlılık olarak otomatik kurulur; **ayrı bir eklenti olarak kurmayın**. Mevcut sürüm adayı beş paketin tamamını **0.21.3** sürümünde hizalar.
 
-Python tabanlı beceriler için PATH üzerinde Python 3.11+ bulunmalıdır. DSH ise Node.js 24.22.3 veya daha yeni bir sürüm (veya 26.13.1+) ile paketin test edilmiş uyumluluk aralığında bir DSH sürümü gerektirir. Pi için Pi 1.10 veya daha yeni bir sürüm gerekir.
+Python tabanlı beceriler için PATH üzerinde Python 3.11+ bulunmalıdır. DSH, Node.js `^24.22.3 || >=26.13.1` ve DSH `>=0.3.0-rc.3 <0.3.1-0` gerektirir. Pi için Pi `>=1.10.0 <2` gerekir.
 
-### Arama Sağlayıcıları ve İsteğe Bağlı API Anahtarları
+## Destek Matrisi
+
+| Ortam veya rol                                  | Paket                      | Kurulum                                               | Beceriler                                             | Arka plan yürütme ve kurtarma                                                                                                                                     | Yönetim yüzeyi                                                                       |
+| :---------------------------------------------- | :------------------------- | :---------------------------------------------------- | :---------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------- |
+| **OpenCode 1.x ve OpenCode 2.x**                | `@omagents/omagents`       | `npx @omagents/omagents`                              | **31**: 16 OmAgents + 15 Superpowers                  | V1 `task(background: true)` kullanır; V2 ise her zaman arka planda çalışan yerel `subagent(...)` kullanır. Kalıcı Core Job Board, tamamlanma teslimi ve kurtarma. | `/ps`, `parallel_status`, `cancel_task`, üst bağlam sonuçları ve OpenCode TUI durumu |
+| **Codex**                                       | `@omagents/omagents-codex` | `npx @omagents/omagents-codex`                        | **31**: 16 OmAgents + 15 Superpowers                  | Codex yerel alt ajanları. OpenCode paralel motoru ve DSH Web Job Board kurulmaz.                                                                                  | Codex yerel arayüzü ve becerileri                                                    |
+| **DeepSeek Harness (DSH)**                      | `@omagents/omagents-dsh`   | `dsh plugin --profile web add @omagents/omagents-dsh` | **31**: 16 OmAgents + 15 Superpowers                  | Yerel eşzamansız `subagent` yaşam döngüsü, kalıcı `job-board.json`, iptal, kurtarma, `/ps`, `parallel_status` ve `cancel_task`                                    | Yetkili Remote `watchJobs` akışı ve yerel React Web Job Board                        |
+| **Pi**                                          | `@omagents/omagents-pi`    | `npx @omagents/omagents-pi`                           | **31**: 16 OmAgents + 15 Superpowers                  | Paylaşılan Core Job Board üzerinden gerçek arka plan `pi` alt oturumları, `job-board.json` içinde kalıcı kayıt, iptal ve yeniden başlatma kurtarması              | `/ps`, `parallel_status`, `cancel_task` ve üst bağlam sonuçları                      |
+| **Paylaşılan kütüphane, ortam eklentisi değil** | `@omagents/core`           | Otomatik bağımlılık; ayrı kullanıcı kurulumu yok      | Paylaşılan beceri tanımları ve Superpowers varlıkları | Ortamdan bağımsız yürütme durumu, kalıcılık, MCP çözümlemesi, araştırma varlıkları ve Python ortamları                                                            | Bağımsız arayüz yok                                                                  |
+
+Tüm ortam paketleri yalnızca hizalanmış Core sürümüne bağımlıdır; hiçbir zaman başka bir ortam paketine bağımlı değildir.
+
+## Güncelleme
+
+OmAgents'ın OpenCode eklentisi OpenCode'un eklenti güncelleme kurallarını izler.
+
+- Yükleyici, eklentiyi çıplak paket adıyla (`@omagents/omagents`) kaydeder. Çıplak ad, OpenCode'un yüklediği sürümde kalır ve kendini asla güncellemez; `npx @omagents/omagents` komutunu yeniden çalıştırmak yalnızca yapılandırmayı (`websearch` varsayılanı dahil) tazeler, yüklenmiş eklentiyi güncellemez.
+- Güncellemeleri istediğiniz zaman elle kontrol edip yükleyin:
+
+  ```bash
+  opencode plugin check                      # kullanılabilir güncellemeleri raporla
+  opencode plugin update @omagents/omagents  # yayınlanan en son sürümü yükle
+  ```
+
+- Otomatik güncelleme için — başlangıçta ve her 24 saatte bir kontrol, yerinde yeniden yükleme, yeni sürüm yüklenemezse önceki sürümün çalışmaya devam etmesi — `opencode.json` içinde bir sürümü takip edin:
+
+  ```json
+  { "plugins": ["@omagents/omagents@latest"] }
+  ```
+
+  `@omagents/omagents@^0.17` gibi bir sürüm aralığı yalnızca aralık içindeki sürümlere geçer. Girdiyi düzenledikten sonra OpenCode'u yeniden başlatın.
+
+- Codex, DSH ve Pi, kendi yükleyicilerini yeniden çalıştırarak güncellenir: `npx @omagents/omagents-codex` kopyalanan Search Proxy'yi ve sağlayıcı/kimlik bilgisi anlık görüntüsünü tazeler, `dsh plugin --profile web add @omagents/omagents-dsh` DSH paket satırını tazeler ve `npx @omagents/omagents-pi` ise `~/.pi/agent/settings.json` içindeki Pi paket girdisini tazeler.
+
+## İstem Önbelleği Uyumluluğu
+
+Önbellekleme, ortamın AI katmanı ve model rotası tarafından sağlanır; OmAgents yalnızca kendi tur başına içeriğinin konumunu denetler. Bu tablo bu yerleşimi kaydeder, ölçülmüş tasarrufu değil.
+
+| Ortam        | Token önbelleği optimizasyonu | Tur başına OmAgents içeriği                         | Yerleşim                                                         |
+| :----------- | :---------------------------- | :-------------------------------------------------- | :--------------------------------------------------------------- |
+| **OpenCode** | ✅                            | Job Board metin part'ı                              | Son user mesajının başı; önceki geçmiş bayt düzeyinde aynı kalır |
+| **DSH**      | ✅                            | runtime-context anlık görüntüsü (sabit not + Board) | Kendi son user mesajı; yalnızca içerik değiştiğinde işlenir      |
+| **Pi**       | ✅                            | Job Board notu                                      | Son user turu içinde veya bir tool sonucundan sonra eklenir      |
+| **Codex**    | —                             | Yok                                                 | Kurulum sırasında üretilen statik skills ve MCP yapılandırması   |
+
+✅, OmAgents'in tur başına içeriğinin önbelleğe alınmış geçmiş önekini geçersiz kılmadığını gösterir; önbellek isabet oranı, token veya maliyet tasarrufu garantisi değildir.
+
+## İsteğe Bağlı Yükleme
+
+OpenCode, DSH ve Pi; kompakt rehberli yönlendirme ile güncel Board/durum rehberliğini korurken büyük katalogları kalıcı istemde tutmaz. Codex ise kurulum sırasında üretilen statik beceri ve MCP yapılandırmasını kullanır; istek başına OmAgents yönlendirme sözleşmesi veya Job Board içermez.
+
+- **Beceriler:** her ortam aynı 31 beceriyi alır. DSH yerel beceri sağlayıcıları, Pi ise `resources_discover` aracılığıyla yerel tembel kataloğunu kaydeder; ikisi de önce her becerinin adını, açıklamasını ve mutlak yolunu sunar, işlenmiş `SKILL.md` gövdesini yalnızca model seçtiğinde yükler. `using-superpowers` iş akışının tamamı kalıcı değildir. Aynı adlı bir beceri daha yüksek öncelikli bir kullanıcı düzeyi beceri dizininde veya güvenilen bir projenin proje düzeyi dizininde zaten varsa Pi, OmAgents kopyasını materialize etmez; böylece beceriyi çakışma uyarısı olmadan korur.
+- **MCP araçları:** yerleşik sunucular her ortamın yerel MCP desteğiyle kaydedilir. DSH büyük katalogları (`agentmemory`, `github`) `on-demand` olarak işaretler; bu nedenle şemaları `mcp__<server>__load_tools` çağrılana kadar hiçbir ajanın araç listesinde yer almaz. Küçük ve araştırma açısından kritik sunucular eager kalır. Pi aynı kataloğu `mcp__<server>__<tool>` olarak sunar ve sunucu düzeyinde `exposure` bildirir (iki büyük katalog `deferred`, diğerleri `direct`).
+- **Python:** yalnızca `jinja2` otomatiktir, ancak hazırlama zamanı ortama göre değişir. OpenCode V2, kalıcı tabanı plugin setup sırasında engellemeden hazırlamaya başlar; V1 ise tabanı `session.created` sırasında hazırlar; DSH, seçilen beceri gövdesi taban yorumlayıcısına başvurana kadar bekler; Pi, `session_start` sırasında ilk oturumu engellemeden başlatır. Codex, üretilen SessionStart hazırlama kancasını kullanır. Proje katmanları yalnızca proje istediğinde oluşturulur.
+- **Yönlendirme sözleşmesi:** OpenCode, DSH ve Pi her sağlayıcı isteğinde kompakt bir Superpowers ve OmAgents sözleşmesi ekler. Tam beceri gövdelerini yerleştirmeden veya zorunlu bir iş akışı dayatmadan doğru araç ve beceriye rehberlik eder; yerel araçların doğrudan kullanımı varsayılandır. Pi'nin upstream Superpowers ile birlikte çalışmasında OmAgents, upstream'in yol vermesi için kararlı upstream işaretini taşır; upstream önce çalıştıysa eski tam bootstrap'i kaldırıp kompakt sözleşmeyi ekler. Böylece yalnızca işaret bulunduğunda OmAgents'i atlamak yerine yinelenen rehberlik değiştirilip birleştirilir.
+- **Pi Job Board:** `subagent` gerçek bir `pi` alt süreci başlatır ve hemen bir Job Board kimliği döndürür. Terminal sonuçlar bir kez `injected` olarak eklenir; Pi'de acknowledgement sınırı yoktur, bu nedenle OmAgents asla `acknowledged` iddiasında bulunmaz.
+
+## Öne Çıkanlar
+
+| Özellik                                   | Sundukları                                                                                                                                     |
+| :---------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Döngü Mühendisliği (Loop Engineering)** | Yinelemeli beceriler için kalıcı görev kuyrukları, yeniden denemeler, doğrulama ve devam ettirilebilir durum                                   |
+| **Superpowers**                           | Beyin fırtınası, TDD, sistematik hata ayıklama, planlar, kod inceleme, worktree'ler ve doğrulama                                               |
+| **Derin Araştırma (Deep Research)**       | Katı bütçeli `auto`/`quick`/`standard`/`deep` modları, lease ile güvenli devam, kaynak destekli kanıt, deterministik audit ve Jinja2 raporları |
+| **Paralel Yürütme**                       | OpenCode, DSH ve Pi üzerinde paylaşılan Core yürütme modeliyle ortamın kendi arka plan ajanları                                                |
+| **DSH Web Job Board**                     | Yerel React filtreleri, ayrıntılar, bildirim durumu, onaylı iptal, yeniden bağlanma ve sağlık görünümleri                                      |
+| **Pi Arka Plan Subagent'ları**            | Gerçek `pi` alt süreçleri, anında Job Board kimlikleri, iptal yükseltmesi ve yeniden başlatma uzlaştırması                                     |
+| **Yerleşik MCP'ler**                      | agentmemory, codegraph, context7, websearch/keenable/youdotcom ve github/grep_app                                                              |
+| **Python Araçları**                       | Mevcut bir projenin `.venv` ortamını değiştirmeden kalıcı ajan tabanı ve isteğe bağlı proje katmanları                                         |
+| **Belge ve Web Araçları**                 | MarkItDown dönüştürme, OfficeCLI belgeleri ve Playwright veri kazıma (scraping)                                                                |
+| **Kod Zekâsı**                            | Ortam sağladığında yerel LSP, MCP üzerinden codegraph ve grep yedekli AST tabanlı arama/yeniden yazma                                          |
+| **Hyperplan ve Refactor**                 | 0-3 yararlı bağımsız reviewer ile riske uyarlanmış plan incelemesi ve kanıta bağlı davranış koruyucu refactoring                               |
+
+## Python Ortamları
+
+Kalıcı ajan tabanında yalnızca `jinja2` otomatik olarak hazırlanır. MarkItDown ve Playwright gibi isteğe bağlı Python araçları, ilgili beceriler ihtiyaç duyduğunda **isteğe bağlı olarak** kurulur; otomatik kurulumun parçası değildir. Proje bağımlılıkları isteğe bağlı bir katman (overlay) kullanır ve hiçbir zaman mevcut bir projenin `.venv` ortamını değiştirmeyi gerektirmez.
+
+Ortam seçimi, platformlar arası yollar ve CLI talimatları için `agents-python-tools` becerisini kullanın. Proje komutları bu depoda `packages/core/hooks/project-venv.js` tarafından uygulanır. Ne taban ne de proje ortamı otomatik olarak silinir.
+
+## Döngü Mühendisliği ve Derin Araştırma
+
+Küçük ve sınırları belirli görevler doğrudan yürütülür. Deep Research, run kapsamlı kuyruklar kullanır; kod bakımı değişiklik modları ise yalnızca doğrulanmış plan gerçekten büyük bir campaign için `plan.campaign.required` ayarını yaptığında kalıcı batch oluşturur. Kuyruk durumu `.omagents/loops/<skill>/tasks.json` içinde saklanır ve bağlam temizlendikten sonra da devam ettirilebilir; başarısız görevler üç denemeden sonra blocked olur. Paylaşılan kod bakımı araçları tipli findings kayıtlarını doğrular, bildirilen kontrolleri tam argv ile çalıştırır, günlükleri ve hash değerlerini korur ve sonuçları fail-closed olarak işler. Yalnızca lint kanıtı, davranışın korunduğunu kanıtlamaz.
+
+Derin Araştırma (Deep Research), `--workspace <dir>` parametresini yalnızca genel çıktılar için kullanır. Planlar, ham bulgular, kontrol noktaları, türetilmiş yapıtlar, kaynakça bilgileri ve çalıştırmaya özel kuyruklar `.omagents/deep-research/<run-id>/` altında tutulur. Yeni çalıştırmalar bu dahili durumu içerecek bir çalışma alanını reddeder; eski çalışma alanları otomatik taşıma olmadan okunabilir ve devam ettirilebilir kalır. Jinja2 şablonları `packages/core/skills/deep-research/templates/` içinde yer alır; kök dizinde bir `templates/` klasörü yoktur.
+
+### Uyarlanabilir Research Modları ve Kanıt
+
+`--mode auto`, açık `quick`/`brief`/`simple`/`fact[-\s]?check` istekleri için `quick`, açık `deep dive`/`exhaustive`/`comprehensive`/`multi[-\s]round`/`full research` istekleri için `deep` modunu seçer; diğer durumlarda `standard` kullanılır. Açıkça belirtilen mod her zaman önceliklidir. Tüm modların doğrulanan katı bütçeleri vardır:
+
+| Bütçe                                | `quick` | `standard` |  `deep` |
+| :----------------------------------- | ------: | ---------: | ------: |
+| Items / başlangıç task'ları          |   1 / 1 |      6 / 6 | 24 / 24 |
+| Task başına sources                  |       2 |          4 |       8 |
+| Eşzamanlı children                   |       1 |          3 |       6 |
+| Task başına search / fetch çağrıları |   3 / 2 |      8 / 6 | 16 / 12 |
+| Kanıt assignment'ı başına saniye     |     300 |      1.800 |   7.200 |
+| Varsayılan gap rounds                |       0 |          1 |       3 |
+
+Landscape discovery ve geçerli yıl arama rehberliği yalnızca sorgu discovery veya güncellik gerektirdiğinde çalışır; quick discovery'yi asla otomatik başlatmaz. `--discover` discovery'yi zorlar, `--skip-pre-research` ise bastırır. Kararlı tarihsel veya mimari sorulara otomatik yıl filtresi eklenmez.
+
+Dispatch lease; task, attempt, dispatch ve yerel job kimliğini korur. Böylece devam ettirme mevcut lease'i döndürür ve yinelenen işi yeniden dispatch etmez. Yalnızca gözlemlenen yetkili `failed`, `interrupted` veya `cancelled` sonucu, yeni bir dispatch ID ve artırılmış attempt ile açıkça requeue edilebilir; `completed` ve `no_evidence` başarısız iş olarak requeue edilemez.
+
+Bir task yalnızca kaynakla desteklenen kullanılabilir kanıtla veya attempted queries, bir neden ve bütçe içinde doğrulanmış search/fetch/elapsed `usage` içeren açık bir `no_evidence` sonucuyla tamamlanır. Deterministik audit, synthesis öncesinde kanıtı denetler; son doğrulama ise synthesis sonrasında citations, zorunlu sections, chart blocks ve checkpoint/run kimliğini denetler. Anlamsal çelişkileri, kaynak bağımsızlığını ve ek gap'leri dize karşılaştırması değil, üst model değerlendirir.
+
+## Beceriler ve MCP Sunucuları
+
+16 OmAgents becerisi şunlardır:
+
+`deep-research`, `privilege-escalation`, `agents-python-tools`, `markitdown-converter`, `officecli`, `playwright-web-scraping`, `init-deep`, `remove-ai-slops`, `remove-deadcode`, `github-triage`, `tech-debt-audit`, `ast-grep`, `work-with-pr`, `pre-publish-review`, `hyperplan` ve `refactor`.
+
+Tanılamada deterministik bağımsız doctor/health CLI'leri kullanılır: OpenCode için `omagents-doctor`, Codex için `omagents-codex-doctor`, DSH için `omagents-dsh-doctor` ve Pi için `omagents-pi-doctor`. Varsayılan olarak salt okunur ve çevrimdışıdırlar; `--json` yapılandırılmış sağlık çıktısı üretir, DSH ayrıca dışa aktarılmış yerel sağlık için `--runtime-health <path>` kabul eder. Model tarafından çağrılabilen bir tanılama becerisi gerekmez. Yerel arka plan yürütme, `/ps`, `parallel_status`, `cancel_task`, ortam sağladığında LSP ve MCP üzerinden codegraph, özel bir yönlendirme becerisi olmadan doğrudan kullanılabilir.
+
+Superpowers, 15 ek süreç becerisi sunar. Core; kontrol akışının farklılaştığı yerlerde ortama özel tam geçersiz kılmalar kullanarak paylaşılan becerileri `opencode-v1`, `opencode-v2`, `codex`, `dsh` ve `pi` için işler. Superpowers becerileri için her `docs/superpowers` dokümantasyon kökü, sonraki tüm dizinler korunarak `docs` olarak işlenir (örneğin `docs/specs/` ve `docs/plans/`). İşlenen her Superpowers becerisine bir dokümantasyon yolu notu da eklenir: düzleştirme öncesi eski dizin ağacı salt okunur geçmiş sayılır ve yeni belgeler her zaman düzleştirilmiş `docs/` yollarına yazılır. Mevcut belgeler asla otomatik olarak yeni yapıya geçirilmez, taşınmaz veya silinmez. OpenCode V2, DSH ve Pi, `background` argümanı olmadan yerel `subagent` semantiğini kullanır.
+
+<!-- prettier-ignore -->
+| MCP                   | Tür                                           | Davranış                                                                                                             |
+| :-------------------- | :-------------------------------------------- | :------------------------------------------------------------------------------------------------------------------- |
+| `agentmemory`         | Yerel                                         | Oturum belleği ve denetim                                                                                            |
+| `codegraph`           | Yerel                                         | Kod tabanı sembol grafiği ve keşif                                                                                   |
+| `context7`            | Yerel                                         | `@upstash/context7-mcp` üzerinden dokümantasyon araması                                                              |
+| `websearch`           | `auto` modunda yerel; açık `exa` modunda uzak | Otomatik `Exa → Keenable → You.com` Proxy veya `EXA_API_KEY` ile anonim/kimlik doğrulamalı doğrudan barındırılan Exa |
+| `keenable` | Uzak                                          | `keenable` sağlayıcısı ile anahtarlı özel MCP veya anahtarsız genel uç nokta                                         |
+| `youdotcom`           | Uzak                                          | `youcom` sağlayıcısı ile anahtarlı `https://api.you.com/mcp` veya anahtarsız `https://api.you.com/mcp/free`          |
+| `github` / `grep_app` | Uzak                                          | Token ile GitHub Copilot MCP; aksi hâlde `mcp.grep.app` üzerinden genel kod araması                                  |
+
+Kullanıcı tanımlı MCP yapılandırması, yerleşik kayıtlara göre öncelik alır.
+
+## Arama Sağlayıcıları ve İsteğe Bağlı API Anahtarları
 
 ```bash
 export OMAGENTS_SEARCH_PROVIDER="auto"  # varsayılan; yalnızca doğrudan sağlayıcı için "exa", "keenable" veya "youcom" kullanın
@@ -66,110 +199,6 @@ Bir You.com denemesinde genel `search`, `you-search` ile eşlenir: `query` değe
 
 Codex için Bearer ortam yönlendirmesi MCP sunucu sahibine göre kapsamlandırılır: `github`, `bearer_token_env_var = "GITHUB_TOKEN"` kullanırken doğrudan `youdotcom`, Bearer gizli anahtarını serileştirmek yerine `bearer_token_env_var = "YDC_API_KEY"` kullanır. Otomatik yerel Proxy için yapılandırılmış `YDC_API_KEY`, `.mcp.json` içinde bir stdio `env` değeri olarak kalır. Codex eklentisinin `.mcp.json` sözleşmesinde Exa'nın `x-api-key`, Keenable'ın `X-API-Key` veya Context7'nin stdio `env` değerleri için eşdeğer bir yönlendirme yoktur; bu nedenle yapılandırılmış Exa, Keenable ve Context7 değerleri o dosyaya yazılır. POSIX izin modlarını destekleyen platformlarda kurulum aracı `0700` moduyla özel dizinler oluşturur ve `.mcp.json` dosyasını `0600` moduyla yazar veya yeniden yazar.
 
-## Güncelleme
-
-OmAgents'ın OpenCode eklentisi OpenCode'un eklenti güncelleme kurallarını izler.
-
-- Yükleyici, eklentiyi çıplak paket adıyla (`@omagents/omagents`) kaydeder. Çıplak ad, OpenCode'un yüklediği sürümde kalır ve kendini asla güncellemez; `npx @omagents/omagents` komutunu yeniden çalıştırmak yalnızca yapılandırmayı (`websearch` varsayılanı dahil) tazeler, yüklenmiş eklentiyi güncellemez.
-- Güncellemeleri istediğiniz zaman elle kontrol edip yükleyin:
-
-  ```bash
-  opencode plugin check                      # kullanılabilir güncellemeleri raporla
-  opencode plugin update @omagents/omagents  # yayınlanan en son sürümü yükle
-  ```
-
-- Otomatik güncelleme için — başlangıçta ve her 24 saatte bir kontrol, yerinde yeniden yükleme, yeni sürüm yüklenemezse önceki sürümün çalışmaya devam etmesi — `opencode.json` içinde bir sürümü takip edin:
-
-  ```json
-  { "plugins": ["@omagents/omagents@latest"] }
-  ```
-
-  `@omagents/omagents@^0.17` gibi bir sürüm aralığı yalnızca aralık içindeki sürümlere geçer. Girdiyi düzenledikten sonra OpenCode'u yeniden başlatın.
-- Codex, DSH ve Pi, kendi yükleyicilerini yeniden çalıştırarak güncellenir: `npx @omagents/omagents-codex` kopyalanan Search Proxy'yi ve sağlayıcı/kimlik bilgisi anlık görüntüsünü tazeler, `dsh plugin --profile web add @omagents/omagents-dsh` DSH paket satırını tazeler ve `npx @omagents/omagents-pi` ise `~/.pi/agent/settings.json` içindeki Pi paket girdisini tazeler.
-
-## Destek Matrisi
-
-| Ortam veya rol | Paket | Kurulum | Beceriler | Arka plan yürütme ve kurtarma | Yönetim yüzeyi |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **OpenCode 1.x ve OpenCode 2.x** | `@omagents/omagents` | `npx @omagents/omagents` | **34**: 19 OmAgents + 15 Superpowers | V1 `task(background: true)` kullanır; V2 ise her zaman arka planda çalışan yerel `subagent(...)` kullanır. Kalıcı Core Job Board, tamamlanma teslimi ve kurtarma. | `/ps`, `parallel_status`, `cancel_task`, üst bağlam sonuçları ve OpenCode TUI durumu |
-| **Codex** | `@omagents/omagents-codex` | `npx @omagents/omagents-codex` | **34**: 19 OmAgents + 15 Superpowers | Codex yerel alt ajanları. OpenCode paralel motoru ve DSH Web Job Board kurulmaz. | Codex yerel arayüzü ve becerileri |
-| **DeepSeek Harness (DSH)** | `@omagents/omagents-dsh` | `dsh plugin --profile web add @omagents/omagents-dsh` | **34**: 19 OmAgents + 15 Superpowers | Yerel eşzamansız `subagent` yaşam döngüsü, kalıcı `job-board.json`, iptal, kurtarma, `/ps`, `parallel_status` ve `cancel_task` | Yetkili Remote `watchJobs` akışı ve yerel React Web Job Board |
-| **Pi** | `@omagents/omagents-pi` | `npx @omagents/omagents-pi` | **34**: 19 OmAgents + 15 Superpowers | Paylaşılan Core Job Board üzerinden gerçek arka plan `pi` alt oturumları, `job-board.json` içinde kalıcı kayıt, iptal ve yeniden başlatma kurtarması | `/ps`, `parallel_status`, `cancel_task` ve üst bağlam sonuçları |
-| **Paylaşılan kütüphane, ortam eklentisi değil** | `@omagents/core` | Otomatik bağımlılık; ayrı kullanıcı kurulumu yok | Paylaşılan beceri tanımları ve Superpowers varlıkları | Ortamdan bağımsız yürütme durumu, kalıcılık, MCP çözümlemesi, araştırma varlıkları ve Python ortamları | Bağımsız arayüz yok |
-
-Tüm ortam paketleri yalnızca hizalanmış Core sürümüne bağımlıdır; hiçbir zaman başka bir ortam paketine bağımlı değildir.
-
-## İstem Önbelleği Uyumluluğu
-
-Önbellekleme, ortamın AI katmanı ve model rotası tarafından sağlanır; OmAgents yalnızca kendi tur başına içeriğinin konumunu denetler. Bu tablo bu yerleşimi kaydeder, ölçülmüş tasarrufu değil.
-
-| Ortam | Token önbelleği optimizasyonu | Tur başına OmAgents içeriği | Yerleşim |
-| :--- | :--- | :--- | :--- |
-| **OpenCode** | ✅ | Job Board metin part'ı | Son user mesajının başı; önceki geçmiş bayt düzeyinde aynı kalır |
-| **DSH** | ✅ | runtime-context anlık görüntüsü (sabit not + Board) | Kendi son user mesajı; yalnızca içerik değiştiğinde işlenir |
-| **Pi** | ✅ | Job Board notu | Son user turu içinde veya bir tool sonucundan sonra eklenir |
-| **Codex** | — | Yok | Kurulum sırasında üretilen statik skills ve MCP yapılandırması |
-
-✅, OmAgents'in tur başına içeriğinin önbelleğe alınmış geçmiş önekini geçersiz kılmadığını gösterir; önbellek isabet oranı, token veya maliyet tasarrufu garantisi değildir.
-
-## İsteğe Bağlı Yükleme
-
-OmAgents büyük katalogları kalıcı istemde tutmaz. Her zaman yalnızca kompakt yönlendirme sözleşmesi ve güncel Job Board durumu bulunur.
-
-- **Beceriler:** her ortam aynı 34 beceriyi alır. DSH yerel beceri sağlayıcıları, Pi ise `resources_discover` aracılığıyla yerel tembel kataloğunu kaydeder; ikisi de önce her becerinin adını, açıklamasını ve mutlak yolunu sunar, işlenmiş `SKILL.md` gövdesini yalnızca model seçtiğinde yükler. `using-superpowers` iş akışının tamamı kalıcı değildir. Aynı adlı bir beceri daha yüksek öncelikli bir kullanıcı düzeyi beceri dizininde veya güvenilen bir projenin proje düzeyi dizininde zaten varsa Pi, OmAgents kopyasını materialize etmez; böylece beceriyi çakışma uyarısı olmadan korur.
-- **MCP araçları:** yerleşik sunucular her ortamın yerel MCP desteğiyle kaydedilir. DSH büyük katalogları (`agentmemory`, `github`) `on-demand` olarak işaretler; bu nedenle şemaları `mcp__<server>__load_tools` çağrılana kadar hiçbir ajanın araç listesinde yer almaz. Küçük ve araştırma açısından kritik sunucular eager kalır. Pi aynı kataloğu `mcp__<server>__<tool>` olarak sunar ve sunucu düzeyinde `exposure` bildirir (iki büyük katalog `deferred`, diğerleri `direct`).
-- **Python:** kalıcı taban başlangıçta değil, ilk kullanımda hazırlanır ve yalnızca `jinja2` otomatiktir. DSH, bir beceri gövdesi taban yorumlayıcısına başvurana kadar hazırlığı erteler; Pi ilk oturumda engellemeden başlatır. Proje katmanları yalnızca proje istediğinde oluşturulur.
-- **Yönlendirme sözleşmesi:** her sağlayıcı isteğinde kompakt bir Superpowers ve OmAgents sözleşmesi eklenir. Tam beceri gövdelerini yerleştirmeden modeli doğru araca ve beceriye yönlendirir; başka bir Superpowers Pi veya DSH bootstrap işaretçisi zaten varsa OmAgents kendi kopyasını atlar.
-- **Pi Job Board:** `subagent` gerçek bir `pi` alt süreci başlatır ve hemen bir Job Board kimliği döndürür. Terminal sonuçlar bir kez `injected` olarak eklenir; Pi'de acknowledgement sınırı yoktur, bu nedenle OmAgents asla `acknowledged` iddiasında bulunmaz.
-
-## Öne Çıkanlar
-
-| Özellik | Sundukları |
-| :--- | :--- |
-| **Döngü Mühendisliği (Loop Engineering)** | Yinelemeli beceriler için kalıcı görev kuyrukları, yeniden denemeler, doğrulama ve devam ettirilebilir durum |
-| **Superpowers** | Beyin fırtınası, TDD, sistematik hata ayıklama, planlar, kod inceleme, worktree'ler ve doğrulama |
-| **Derin Araştırma (Deep Research)** | Çok kaynaklı öğe × alan araştırması, boşluk tespiti, kalıcı kanıtlar ve Jinja2 raporları |
-| **Paralel Yürütme** | OpenCode, DSH ve Pi üzerinde paylaşılan Core yürütme modeliyle ortamın kendi arka plan ajanları |
-| **DSH Web Job Board** | Yerel React filtreleri, ayrıntılar, bildirim durumu, onaylı iptal, yeniden bağlanma ve sağlık görünümleri |
-| **Pi Arka Plan Subagent'ları** | Gerçek `pi` alt süreçleri, anında Job Board kimlikleri, iptal yükseltmesi ve yeniden başlatma uzlaştırması |
-| **Yerleşik MCP'ler** | agentmemory, codegraph, context7, websearch/keenable/youdotcom ve github/grep_app |
-| **Python Araçları** | Mevcut bir projenin `.venv` ortamını değiştirmeden kalıcı ajan tabanı ve isteğe bağlı proje katmanları |
-| **Belge ve Web Araçları** | MarkItDown dönüştürme, OfficeCLI belgeleri ve Playwright veri kazıma (scraping) |
-| **Kod Zekâsı** | LSP rehberliği ve grep yedekli AST tabanlı arama/yeniden yazma |
-| **Hyperplan ve Refactor** | Üç eleştirmenli çekişmeli (adversarial) planlama ve doğrulanmış yinelemeli yeniden düzenleme |
-
-## Python Ortamları
-
-Kalıcı ajan tabanında yalnızca `jinja2` otomatik olarak hazırlanır. MarkItDown ve Playwright gibi isteğe bağlı Python araçları, ilgili beceriler ihtiyaç duyduğunda **isteğe bağlı olarak** kurulur; otomatik kurulumun parçası değildir. Proje bağımlılıkları isteğe bağlı bir katman (overlay) kullanır ve hiçbir zaman mevcut bir projenin `.venv` ortamını değiştirmeyi gerektirmez.
-
-Ortam seçimi, platformlar arası yollar ve CLI talimatları için `agents-python-tools` becerisini kullanın. Proje komutları bu depoda `packages/core/hooks/project-venv.js` tarafından uygulanır. Ne taban ne de proje ortamı otomatik olarak silinir.
-
-## Döngü Mühendisliği ve Derin Araştırma
-
-Döngü tabanlı beceriler her seferinde bir öğe işler ve durumu `.omagents/loops/<skill>/tasks.json` içinde kalıcı olarak saklar. Başarısız görevler engellenmiş (blocked) duruma geçmeden önce en fazla üç kez yeniden denenir. Durum, bağlam temizlense bile korunur; böylece iş akışı baştan başlamak yerine kaldığı yerden devam edebilir.
-
-Derin Araştırma (Deep Research), `--workspace <dir>` parametresini yalnızca genel çıktılar için kullanır. Planlar, ham bulgular, kontrol noktaları, türetilmiş yapıtlar, kaynakça bilgileri ve çalıştırmaya özel kuyruklar `.omagents/deep-research/<run-id>/` altında tutulur. Yeni çalıştırmalar bu dahili durumu içerecek bir çalışma alanını reddeder; eski çalışma alanları otomatik taşıma olmadan okunabilir ve devam ettirilebilir kalır. Jinja2 şablonları `packages/core/skills/deep-research/templates/` içinde yer alır; kök dizinde bir `templates/` klasörü yoktur.
-
-## Beceriler ve MCP Sunucuları
-
-19 OmAgents becerisi şunlardır:
-
-`deep-research`, `parallel-execution`, `privilege-escalation`, `agents-python-tools`, `markitdown-converter`, `officecli`, `playwright-web-scraping`, `init-deep`, `doctor`, `remove-ai-slops`, `remove-deadcode`, `github-triage`, `tech-debt-audit`, `lsp-guide`, `ast-grep`, `work-with-pr`, `pre-publish-review`, `hyperplan` ve `refactor`.
-
-Superpowers, 15 ek süreç becerisi sunar. Core; kontrol akışının farklılaştığı yerlerde ortama özel tam geçersiz kılmalar kullanarak paylaşılan becerileri `opencode-v1`, `opencode-v2`, `codex`, `dsh` ve `pi` için işler. Superpowers becerileri için her `docs/superpowers` dokümantasyon kökü, sonraki tüm dizinler korunarak `docs` olarak işlenir (örneğin `docs/specs/` ve `docs/plans/`). İşlenen her Superpowers becerisine bir dokümantasyon yolu notu da eklenir: düzleştirme öncesi eski dizin ağacı salt okunur geçmiş sayılır ve yeni belgeler her zaman düzleştirilmiş `docs/` yollarına yazılır. Mevcut belgeler asla otomatik olarak taşınmaz, kopyalanmaz veya silinmez. OpenCode V2, DSH ve Pi, `background` argümanı olmadan yerel `subagent` semantiğini kullanır.
-
-| MCP | Tür | Davranış |
-| :--- | :--- | :--- |
-| `agentmemory` | Yerel | Oturum belleği ve denetim |
-| `codegraph` | Yerel | Kod tabanı sembol grafiği ve keşif |
-| `context7` | Yerel | `@upstash/context7-mcp` üzerinden dokümantasyon araması |
-| `websearch` | `auto` modunda yerel; açık `exa` modunda uzak | Otomatik `Exa → Keenable → You.com` Proxy veya `EXA_API_KEY` ile anonim/kimlik doğrulamalı doğrudan barındırılan Exa |
-| `keenable` | Uzak | `keenable` sağlayıcısı ile anahtarlı özel MCP veya anahtarsız genel uç nokta |
-| `youdotcom` | Uzak | `youcom` sağlayıcısı ile anahtarlı `https://api.you.com/mcp` veya anahtarsız `https://api.you.com/mcp/free` |
-| `github` / `grep_app` | Uzak | Token ile GitHub Copilot MCP; aksi hâlde `mcp.grep.app` üzerinden genel kod araması |
-
-Kullanıcı tanımlı MCP yapılandırması, yerleşik kayıtlara göre öncelik alır.
-
 ## OpenCode V2 Job Board Teslimatı
 
 OpenCode V2, sezgisel boşta kalma onayına kadar `pending` ve daha önce `injected` olan sonuçları birincil bağlamlarda teslim edilebilir tutar; bu nedenle onaylanmamış bir sonuç birincil bağlamlar arasında yinelenebilir. Gerçek geç sonuç/hata geri doldurması, onaydan sonra bile bildirimi yeniden açar. Teslimat en iyi çaba (best-effort) esasına dayanır: çökme veya teslimatın belirsiz kaldığı diğer durumlarda yinelenen bildirimler oluşabilir; onay, modelin içeriği anladığını veya exactly-once (tam olarak bir kez) teslimatı kanıtlamaz. `parallel_status`, tutulan tüm kayıtların yetkili ve eksiksiz okumasıdır; istem önizlemesi bunun yerine geçmez.
@@ -186,7 +215,7 @@ Yeniden başlatmada DSH, kalıcı işleri yetkili ortam durumuyla uzlaştırır.
 
 Pi paketi `subagent`, `parallel_status`, `cancel_task` ve `/ps` kaydeder. Her `subagent` çağrısı `OMAGENTS_PI_ROLE=subagent` ile bağımsız bir `pi` alt süreci başlatır ve hemen döner; böylece tek bir assistant mesajı birden fazla lane başlatabilir. Kayıtlar `<config-dir>/omagents/job-board.json` altında saklanır; config dizini `PI_CODING_AGENT_DIR` veya `~/.pi/agent` şeklindedir.
 
-Tamamlanma ve hata, alt sürecin sonucuyla belirlenir; asla hareketsizlikten çıkarılmaz. Bir alt süreç `OMAGENTS_PI_TASK_TIMEOUT_MS` (varsayılan bir saat; sıfır veya negatif devre dışı bırakır) içinde sonuç üretmezse `CHILD_TIMEOUT` ile başarısız olur: son tarih `SIGTERM` gönderip hatayı kaydeder, beş saniye sonra `SIGKILL` gelir. İptal `SIGTERM` gönderir, beş saniye sonra `SIGKILL` seviyesine yükselir ve alt süreç çıkana kadar `cancelling` durumunda kalır. Her profile için tek bir kalıcı yazıcı vardır: Job Board açılırken `omagents/job-board.lock` alınır ve ikinci canlı Pi süreci yalnızca kendi işleri için bellekte bir Board tutar, profile dosyasını uzlaştırmaz veya üzerine yazmaz; kilidin sahibi yoksa devralınır. Kilit atomik olarak yayınlanır; config dizini yazılamıyorsa aynı bellekteki Board'a geri dönülür. Üst sürecin yeniden başlatılması tamamlanmamış işleri `interrupted` olarak uzlaştırır; OmAgents eski bir sürece asla yeniden bağlanmaz veya başarı çıkarsamaz. Pi'de acknowledgement sınırı yoktur; terminal sonuçlar bir kez eklenir ve `injected` kalır. `parallel_status` yetkili ve eksiksiz okumadır.
+Gerçek alt süreç sonucu tamamlanmayı belirler; yalnızca hareketsizlik bir görevi tamamlanmış olarak işaretlemez. Bir alt süreç açık `OMAGENTS_PI_TASK_TIMEOUT_MS` son tarihi (varsayılan bir saat; sıfır veya negatif devre dışı bırakır) içinde sonuç üretmezse `CHILD_TIMEOUT` ile başarısız olarak kaydedilir: son tarihte `SIGTERM` gönderilir, beş saniye sonra `SIGKILL` gelir. İptal `SIGTERM` gönderir, beş saniye sonra `SIGKILL` seviyesine yükselir ve alt süreç çıkana kadar `cancelling` durumunda kalır; yalnızca iptalin kabul edilmesi `cancelled` anlamına gelmez. Her profile için tek bir kalıcı yazıcı vardır: Job Board açılırken `omagents/job-board.lock` alınır ve ikinci canlı Pi süreci yalnızca kendi işleri için bellekte bir Board tutar, profile dosyasını uzlaştırmaz veya üzerine yazmaz; kilidin sahibi yoksa devralınır. Kilit atomik olarak yayınlanır; config dizini yazılamıyorsa aynı bellekteki Board'a geri dönülür. Üst sürecin yeniden başlatılması tamamlanmamış işleri `interrupted` olarak uzlaştırır; OmAgents eski bir sürece asla yeniden bağlanmaz veya başarı çıkarsamaz. Pi'de acknowledgement sınırı yoktur; terminal sonuçlar bir kez eklenir ve `injected` kalır. `parallel_status` yetkili ve eksiksiz okumadır.
 
 ## Mimari
 
@@ -204,7 +233,7 @@ Tamamlanma ve hata, alt sürecin sonucuyla belirlenir; asla hareketsizlikten ç�
 └─────────────────────────────────────────────────┘
 ```
 
-OmAgents zorunlu bir geliştirme metodolojisi değil, altyapı sunar. Superpowers yeniden kullanılabilir süreç becerileri sağlar. OpenSpec ve gstack gibi metodolojiler ayrı kullanıcı seçimleri olarak kalır.
+OmAgents zorunlu bir geliştirme metodolojisi değil, altyapı ve rehberli yönlendirme sunar; yerel araçların doğrudan kullanımı varsayılandır. Superpowers yeniden kullanılabilir süreç becerileri sağlar. OpenSpec ve gstack gibi metodolojiler ayrı kullanıcı seçimleri olarak kalır.
 
 ## Geliştirme
 

@@ -21,7 +21,6 @@ const ROOT = resolve(import.meta.dirname, "../../..")
 const PYTHON = process.env.OMAGENTS_TEST_PYTHON || "python3"
 const SCRIPTS = join(ROOT, "packages", "core", "skills", "deep-research", "scripts")
 const DEEP_RESEARCH = join(SCRIPTS, "deep_research.py")
-const LOOP_ENGINE = join(ROOT, "packages", "core", "skills", "_shared", "scripts", "loop_engine.py")
 
 async function project(t) {
   const temporary = fs.realpathSync(await mkdtemp(join(tmpdir(), "omagents-dsh-research-")))
@@ -72,12 +71,6 @@ async function runPython(script, args, cwd, environment = {}) {
   })
   assert.equal(code, 0, `${script} failed (${signal}):\n${stdout}\n${stderr}`)
   return { stdout, stderr }
-}
-
-function runPythonSync(script, args, cwd) {
-  const result = spawnSync(PYTHON, [script, ...args], { cwd, encoding: "utf8" })
-  assert.equal(result.status, 0, `${script} failed:\n${result.stdout}\n${result.stderr}`)
-  return result
 }
 
 async function nativeSubagentComposition(t) {
@@ -205,7 +198,10 @@ function parent(id = "research-parent") {
 
 async function startNativeLane(composition, owner, dispatch) {
   assert.equal(dispatch.action, "dispatch_subagent")
-  const args = { description: dispatch.description, prompt: dispatch.prompt }
+  const args = {
+    description: dispatch.description,
+    prompt: dispatch.prompts?.dsh || dispatch.prompt,
+  }
   assert.equal(Object.hasOwn(args, "background"), false)
   assert.equal(
     Object.hasOwn(args, "cwd"),
@@ -267,18 +263,18 @@ test("two concurrent research lanes translate structured dispatches to real nati
   )
   const dispatches = results.map((result) => dispatchFrom(result.stdout))
   assert.notEqual(dispatches[0].run_id, dispatches[1].run_id)
-  assert.ok(dispatches.every((dispatch) => dispatch.dispatches.length > 1))
+  assert.ok(dispatches.every((dispatch) => (dispatch.dispatches || [dispatch]).length > 0))
   for (const envelope of dispatches) {
     assert.equal(
-      new Set(envelope.dispatches.map((dispatch) => dispatch.name)).size,
-      envelope.dispatches.length,
+      new Set((envelope.dispatches || [envelope]).map((dispatch) => dispatch.name)).size,
+      (envelope.dispatches || [envelope]).length,
       "a pending batch must contain distinct research tasks"
     )
   }
 
   const composition = await nativeSubagentComposition(t)
   const owner = parent()
-  const structured = dispatches.flatMap((envelope) => envelope.dispatches)
+  const structured = dispatches.flatMap((envelope) => envelope.dispatches || [envelope])
   await Promise.all(structured.map((dispatch) => startNativeLane(composition, owner, dispatch)))
   assert.equal(composition.activations.length, structured.length)
   assert.ok(composition.maxActiveStarts() > 1, "independent research dispatches must overlap")
@@ -298,29 +294,13 @@ test("two concurrent research lanes translate structured dispatches to real nati
 })
 
 function assertAutoProxyPrompt(prompt) {
-  for (const tool of [
-    "websearch_search",
-    "websearch_fetch",
-    "tools.websearch.search",
-    "tools.websearch.fetch",
-    "mcp__websearch__search",
-    "mcp__websearch__fetch",
-  ]) {
-    assert.ok(prompt.includes(`\`${tool}\``), `auto prompt must name ${tool}`)
-  }
+  assert.match(prompt, /`mcp__websearch__search`/)
+  assert.match(prompt, /`mcp__websearch__fetch`/)
   assert.match(prompt, /local Search MCP Proxy/i)
-  assert.match(prompt, /Exa → Keenable → You\.com/)
-  assert.match(prompt, /at most one attempt per eligible position/i)
-  assert.match(prompt, /after a fallback-eligible failure at that position/i)
-  assert.match(prompt, /do not perform provider fallback yourself/i)
-  assert.match(prompt, /do not use direct Exa, direct Keenable, or direct You\.com tools/i)
+  assert.match(prompt, /do not perform fallback yourself/i)
   assert.doesNotMatch(
     prompt,
-    /youdotcom_you-(?:search|extract)|mcp__youdotcom__you-(?:search|extract)/
-  )
-  assert.match(
-    prompt,
-    /do not use native web search\/fetch tools: `websearch_web_search_exa`, `webfetch`, `web_search`, or `web_fetch`/i
+    /`websearch_search`|`tools\.websearch\.search`|`websearch_web_search_exa`|`webfetch`/
   )
 }
 
@@ -355,7 +335,7 @@ test("DSH native children receive the actual auto proxy prompt", async (t) => {
   )
   const envelope = dispatchFrom(result.stdout)
   assert.equal(envelope.search_provider, "auto")
-  const dispatch = envelope.dispatches[0]
+  const dispatch = envelope.dispatches?.[0] || envelope
   assert.equal(dispatch.search_provider, "auto")
   const composition = await nativeSubagentComposition(t)
 
@@ -366,7 +346,7 @@ test("DSH native children receive the actual auto proxy prompt", async (t) => {
   assert.equal(promptContent.length, 1)
   assert.equal(promptContent[0].type, "text")
   const prompt = promptContent[0].text
-  assert.equal(prompt, dispatch.prompt)
+  assert.equal(prompt, dispatch.prompts.dsh)
   assertAutoProxyPrompt(prompt)
   assertNativeResearchPaths(prompt, dispatch, envelope, cwd)
 })
@@ -376,55 +356,23 @@ function assertNoYoucomTools(prompt) {
 }
 
 function assertExclusiveYoucomPrompt(prompt) {
-  assert.match(prompt, /use only You\.com tools/i)
-  assert.match(
+  assert.match(prompt, /use only You\.com/i)
+  assert.match(prompt, /`mcp__youdotcom__you-search`/)
+  assert.match(prompt, /`mcp__youdotcom__you-extract`/)
+  assert.doesNotMatch(
     prompt,
-    /Search with `youdotcom_you-search` \(OpenCode 1\.x\), `tools\.youdotcom\.you-search` \(OpenCode 2\.x\), or `mcp__youdotcom__you-search` \(Codex\/DSH\)/i
+    /`websearch_search`|`tools\.websearch\.search`|`web_search`|`websearch_web_search_exa`/
   )
-  assert.match(
-    prompt,
-    /matching `youdotcom_you-extract`, `tools\.youdotcom\.you-extract`, or `mcp__youdotcom__you-extract` tool/i
-  )
-  assert.match(
-    prompt,
-    /Do not use Exa, Keenable, the Search MCP Proxy, or native web search\/fetch tools/i
-  )
-  for (const tool of [
-    "websearch_search",
-    "websearch_fetch",
-    "tools.websearch.search",
-    "tools.websearch.fetch",
-    "mcp__websearch__search",
-    "mcp__websearch__fetch",
-    "websearch_web_search_exa",
-    "webfetch",
-    "web_search",
-    "web_fetch",
-    "keenable_search_web_pages",
-    "keenable_fetch_page_content",
-    "tools.keenable.search_web_pages",
-    "tools.keenable.fetch_page_content",
-    "mcp__keenable__search_web_pages",
-    "mcp__keenable__fetch_page_content",
-  ]) {
-    assert.ok(!prompt.includes(`\`${tool}\``), `explicit You.com prompt must exclude ${tool}`)
-  }
 }
 
 function assertExclusiveExaPrompt(prompt) {
-  assert.match(prompt, /use only Exa tools/i)
+  assert.match(prompt, /use only Exa/i)
   assertNoYoucomTools(prompt)
-  assert.match(
+  assert.match(prompt, /`web_search`/)
+  assert.match(prompt, /`web_fetch`/)
+  assert.doesNotMatch(
     prompt,
-    /Search with `websearch_web_search_exa` \(OpenCode 1\.x\), `tools\.websearch\.web_search_exa` \(OpenCode 2\.x\), or `web_search` \(Codex\/DSH\)/i
-  )
-  assert.match(
-    prompt,
-    /fetch promising sources with `webfetch` \(OpenCode\) or `web_fetch` \(Codex\/DSH\)/i
-  )
-  assert.match(
-    prompt,
-    /Do not use Keenable tools in any host form: `keenable_search_web_pages`, `keenable_fetch_page_content`, `tools\.keenable\.search_web_pages`, `tools\.keenable\.fetch_page_content`, `mcp__keenable__search_web_pages`, or `mcp__keenable__fetch_page_content`/i
+    /`websearch_web_search_exa`|`tools\.websearch\.web_search_exa`|`webfetch`/
   )
 }
 
@@ -445,7 +393,7 @@ test("DSH native children receive the actual exclusive Exa prompt", async (t) =>
   )
   const envelope = dispatchFrom(result.stdout)
   assert.equal(envelope.search_provider, "exa")
-  const dispatch = envelope.dispatches[0]
+  const dispatch = envelope.dispatches?.[0] || envelope
   assert.equal(dispatch.search_provider, "exa")
   const composition = await nativeSubagentComposition(t)
 
@@ -456,7 +404,7 @@ test("DSH native children receive the actual exclusive Exa prompt", async (t) =>
   assert.equal(promptContent.length, 1)
   assert.equal(promptContent[0].type, "text")
   const prompt = promptContent[0].text
-  assert.equal(prompt, dispatch.prompt)
+  assert.equal(prompt, dispatch.prompts.dsh)
   assertExclusiveExaPrompt(prompt)
   assertNativeResearchPaths(prompt, dispatch, envelope, cwd)
 })
@@ -477,7 +425,7 @@ test("DSH native children receive the actual exclusive Keenable prompt", async (
     { OMAGENTS_SEARCH_PROVIDER: "keenable" }
   )
   const envelope = dispatchFrom(result.stdout)
-  const dispatch = envelope.dispatches[0]
+  const dispatch = envelope.dispatches?.[0] || envelope
   const composition = await nativeSubagentComposition(t)
 
   await startNativeLane(composition, parent(), dispatch)
@@ -487,13 +435,13 @@ test("DSH native children receive the actual exclusive Keenable prompt", async (
   assert.equal(promptContent.length, 1)
   assert.equal(promptContent[0].type, "text")
   const prompt = promptContent[0].text
-  assert.equal(prompt, dispatch.prompt)
+  assert.equal(prompt, dispatch.prompts.dsh)
   assert.match(prompt, /use only Keenable/i)
   assertNoYoucomTools(prompt)
   assert.match(prompt, /`mcp__keenable__search_web_pages`/)
   assert.match(prompt, /`mcp__keenable__fetch_page_content`/)
-  assert.match(prompt, /do not use Exa/i)
-  assert.match(prompt, /do not use native web search\/fetch tools/i)
+  assert.match(prompt, /do not use another provider/i)
+  assert.match(prompt, /native web search\/fetch tools/i)
   assertNativeResearchPaths(prompt, dispatch, envelope, cwd)
 })
 
@@ -514,7 +462,7 @@ test("DSH native children receive the actual exclusive You.com prompt", async (t
   )
   const envelope = dispatchFrom(result.stdout)
   assert.equal(envelope.search_provider, "youcom")
-  const dispatch = envelope.dispatches[0]
+  const dispatch = envelope.dispatches?.[0] || envelope
   assert.equal(dispatch.search_provider, "youcom")
   const composition = await nativeSubagentComposition(t)
 
@@ -525,32 +473,21 @@ test("DSH native children receive the actual exclusive You.com prompt", async (t
   assert.equal(promptContent.length, 1)
   assert.equal(promptContent[0].type, "text")
   const prompt = promptContent[0].text
-  assert.equal(prompt, dispatch.prompt)
+  assert.equal(prompt, dispatch.prompts.dsh)
   assertExclusiveYoucomPrompt(prompt)
   assertNativeResearchPaths(prompt, dispatch, envelope, cwd)
 })
 
-test("hyperplan runs three critics to completion or authoritative cancellation", async (t) => {
+test("hyperplan uses only the native Job Board for selected critics and terminal cancellation", async (t) => {
   const skill = listSkillDefinitions({ host: "dsh" }).find((entry) => entry.name === "hyperplan")
   const content = renderSkillForHost(skill, "dsh").content
   assert.match(content, /`subagent`/)
+  assert.match(content, /risk map/i)
+  assert.match(content, /0-3 useful reviewers/)
+  assert.doesNotMatch(content, /loop_engine\.py|\.omagents\/loops/)
   assert.doesNotMatch(content, /\btask\s*\(\s*background|background\s*[:=]\s*true|OPENCODE_/)
 
   const cwd = await project(t)
-  runPythonSync(
-    LOOP_ENGINE,
-    [
-      "init",
-      "hyperplan",
-      JSON.stringify([
-        { task_id: "security", critic: "security", description: "Security critic" },
-        { task_id: "architecture", critic: "architecture", description: "Architecture critic" },
-        { task_id: "edge-cases", critic: "edge-cases", description: "Edge cases critic" },
-      ]),
-    ],
-    cwd
-  )
-
   const composition = await nativeSubagentComposition(t)
   const board = new JobBoard({
     idGenerator: (() => {
@@ -568,7 +505,7 @@ test("hyperplan runs three critics to completion or authoritative cancellation",
     createHealthRecords(() => [])
   )
   const owner = parent()
-  const critics = ["security", "architecture", "edge-cases"].map((name) => ({
+  const critics = ["security", "architecture", "operability"].map((name) => ({
     action: "dispatch_subagent",
     name,
     description: `${name} critic`,
@@ -587,13 +524,8 @@ test("hyperplan runs three critics to completion or authoritative cancellation",
       stopReason: "completed",
       lastAssistantMessage: [{ type: "text", text: `${critics[index].name} findings` }],
     })
-    runPythonSync(
-      LOOP_ENGINE,
-      ["complete", "hyperplan", critics[index].name, "findings returned"],
-      cwd
-    )
   }
-  const cancelled = board.list().find((job) => job.description === "edge-cases critic")
+  const cancelled = board.list().find((job) => job.description === "operability critic")
   const cancellation = composition.tools.definitions.get("cancel_task")
   const accepted = await cancellation.execute({ task_id: cancelled.alias }, {})
   assert.equal(accepted.job.executionState, "cancelling")
@@ -601,24 +533,15 @@ test("hyperplan runs three critics to completion or authoritative cancellation",
     ...running[2].start,
     stopReason: "aborted",
   })
-  runPythonSync(LOOP_ENGINE, ["fail", "hyperplan", "edge-cases", "cancelled by user"], cwd)
 
   assert.deepEqual(
     board.list().map((job) => job.executionState),
     ["completed", "completed", "cancelled"]
   )
   assert.equal(composition.interrupts.length, 1)
-  const queue = JSON.parse(
-    fs.readFileSync(join(cwd, ".omagents", "loops", "hyperplan", "tasks.json"), "utf8")
+  assert.equal(
+    fs.existsSync(join(cwd, ".omagents", "loops", "hyperplan", "tasks.json")),
+    false,
+    "hyperplan must not create a second queue or retry ledger"
   )
-  assert.deepEqual(
-    queue.tasks.slice(0, 2).map((task) => task.status),
-    ["completed", "completed"]
-  )
-  assert.notEqual(
-    queue.tasks[2].status,
-    "completed",
-    "a cancelled critic must not be reported as a completed review"
-  )
-  assert.equal(queue.tasks[2].attempts, 1)
 })

@@ -502,6 +502,9 @@ def main():
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
 
+    if len(sys.argv) == 2 and sys.argv[1] in {"-h", "--help"}:
+        print(__doc__)
+        return
     if len(sys.argv) < 3 or sys.argv[1] not in COMMANDS:
         print(__doc__)
         sys.exit(1)

@@ -1,4 +1,4 @@
 interface:
   display_name: "Hyperplan"
-  short_description: "Adversarial plan review with 3 parallel critics"
-  default_prompt: "Use $hyperplan to dispatch 3 parallel critics that attack your plan from security, architecture, and edge case perspectives."
+  short_description: "Risk-adaptive adversarial plan review"
+  default_prompt: "Use $hyperplan to review the plan inline or, for an explicit adversarial review, map risks and select only useful independent reviewers."

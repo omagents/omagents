@@ -220,12 +220,15 @@ describe("isolated standalone Codex package", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(fixture.packageDir, "package.json"), "utf8"))
     assert.equal(pkg.name, PACKAGE_NAME)
     assert.equal(pkg.version, VERSION)
-    assert.deepEqual(pkg.bin, { "omagents-codex": "bin/install.js" })
+    assert.deepEqual(pkg.bin, {
+      "omagents-codex": "bin/install.js",
+      "omagents-codex-doctor": "bin/doctor.js",
+    })
     assert.equal(pkg.dependencies["@omagents/core"], VERSION)
     assert.equal(pkg.dependencies.superpowers, undefined)
 
     const packedPaths = new Set(fixture.artifact.files.map((file) => file.path))
-    for (const expected of ["package.json", "bin/install.js", "src/setup.js"]) {
+    for (const expected of ["package.json", "bin/install.js", "bin/doctor.js", "src/setup.js"]) {
       assert.ok(packedPaths.has(expected), `Codex tarball must contain ${expected}`)
     }
     assert.equal(fs.existsSync(path.join(fixture.packageDir, "src", "setup.js")), true)
@@ -278,6 +281,21 @@ describe("isolated standalone Codex package", () => {
     )
     assert.match(researchSkill, /web_search/)
     assert.doesNotMatch(researchSkill, /websearch_web_search_exa|webfetch/)
+    const referencesSource = path.join(
+      ROOT,
+      "packages",
+      "core",
+      "skills",
+      "deep-research",
+      "references"
+    )
+    for (const name of fs.readdirSync(referencesSource)) {
+      assert.deepEqual(
+        fs.readFileSync(path.join(pluginRoot, "skills", "deep-research", "references", name)),
+        fs.readFileSync(path.join(referencesSource, name)),
+        `${name} must be installed byte-for-byte with the Codex skill`
+      )
+    }
     const brainstormingSkill = fs.readFileSync(
       path.join(pluginRoot, "skills", "superpowers", "brainstorming", "SKILL.md"),
       "utf8"
@@ -325,7 +343,7 @@ describe("isolated standalone Codex package", () => {
     const config = fs.readFileSync(configPath, "utf8")
     assert.ok(
       config.includes(
-        "# >>> omagents >>>\n[skills]\n# omagents: 34 bundled skills exceed the 2% default catalog budget\nmax_context_tokens = 10000\n\n[marketplaces.omagents]"
+        "# >>> omagents >>>\n[skills]\n# omagents: 31 bundled skills exceed the 2% default catalog budget\nmax_context_tokens = 10000\n\n[marketplaces.omagents]"
       ),
       "the managed block must declare the skills table when none exists"
     )
@@ -354,7 +372,7 @@ describe("isolated standalone Codex package", () => {
     const config = fs.readFileSync(path.join(codexDir, "config.toml"), "utf8")
     assert.ok(
       config.includes(
-        '[skills]\n# omagents: 34 bundled skills exceed the 2% default catalog budget\nmax_context_tokens = 10000\nconfig = [{ name = "deep-research", enabled = false }]'
+        '[skills]\n# omagents: 31 bundled skills exceed the 2% default catalog budget\nmax_context_tokens = 10000\nconfig = [{ name = "deep-research", enabled = false }]'
       ),
       "the budget must be inserted directly after the user's [skills] header"
     )
@@ -397,7 +415,7 @@ describe("isolated standalone Codex package", () => {
     const config = fs.readFileSync(path.join(codexDir, "config.toml"), "utf8")
     assert.ok(
       config.includes(
-        'skills.config = [{ name = "officecli", enabled = false }]\n# omagents: 34 bundled skills exceed the 2% default catalog budget\nskills.max_context_tokens = 10000\nmodel = "gpt-5.2-codex"'
+        'skills.config = [{ name = "officecli", enabled = false }]\n# omagents: 31 bundled skills exceed the 2% default catalog budget\nskills.max_context_tokens = 10000\nmodel = "gpt-5.2-codex"'
       ),
       "the budget must extend the user's dotted skills keys at top level"
     )

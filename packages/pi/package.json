@@ -1,11 +1,12 @@
 {
   "name": "@omagents/omagents-pi",
   "version": "0.21.3",
-  "description": "Background Pi subagents with a durable Job Board — plus 34 skills, MCP servers, and Python tooling.",
+  "description": "Background Pi subagents with a durable Job Board — plus 31 skills, MCP servers, and Python tooling.",
   "type": "module",
   "main": "src/extension.js",
   "bin": {
-    "omagents-pi": "bin/install.js"
+    "omagents-pi": "bin/install.js",
+    "omagents-pi-doctor": "bin/doctor.js"
   },
   "files": [
     "bin/",

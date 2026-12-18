@@ -85,6 +85,20 @@ test("explicit providers register their direct endpoints without the proxy", () 
   assert.equal(pi.registered.youdotcom.exposure, "direct")
 })
 
+test("explicit Exa registration never advertises automatic proxy fallback", () => {
+  const pi = fakePi()
+  registerPiMcp(pi, {
+    env: { OMAGENTS_SEARCH_PROVIDER: "exa", EXA_API_KEY: "exa" },
+    core,
+  })
+
+  assert.equal(pi.registered.websearch.url, "https://mcp.exa.ai/mcp")
+  assert.deepEqual(pi.registered.websearch.headers, { "x-api-key": "exa" })
+  assert.equal(pi.registered.websearch.exposure, "direct")
+  assert.match(pi.registered.websearch.description, /Exa/)
+  assert.doesNotMatch(pi.registered.websearch.description, /fallback|Proxy|Keenable|You\.com/i)
+})
+
 test("an invalid search provider surfaces instead of silently registering nothing", () => {
   assert.throws(
     () => registerPiMcp(fakePi(), { env: { OMAGENTS_SEARCH_PROVIDER: "bing" }, core }),

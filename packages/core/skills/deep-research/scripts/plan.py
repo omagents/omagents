@@ -9,10 +9,13 @@ consistent v2 template and validates JSON structure.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from leases import _atomic_write as atomic_write_json
 
 PLAN_VERSION = 2
 
@@ -23,12 +26,45 @@ DEFAULT_OBJECTIVES = [
 ]
 
 DEFAULT_TEMPLATE = "survey"
+RESEARCH_MODES = ("quick", "standard", "deep")
+MODE_BUDGETS: dict[str, dict[str, int]] = {
+    "quick": {
+        "max_items": 1,
+        "max_sources": 2,
+        "max_children": 1,
+        "max_tasks": 1,
+        "max_search_calls": 3,
+        "max_fetch_calls": 2,
+        "max_seconds": 300,
+    },
+    "standard": {
+        "max_items": 6,
+        "max_sources": 4,
+        "max_children": 3,
+        "max_tasks": 6,
+        "max_search_calls": 8,
+        "max_fetch_calls": 6,
+        "max_seconds": 1800,
+    },
+    "deep": {
+        "max_items": 24,
+        "max_sources": 8,
+        "max_children": 6,
+        "max_tasks": 24,
+        "max_search_calls": 16,
+        "max_fetch_calls": 12,
+        "max_seconds": 7200,
+    },
+}
+MODE_RESEARCH_LOOPS = {"quick": 0, "standard": 1, "deep": 3}
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "max_research_loops": 2,
+    "mode": "standard",
+    "max_research_loops": MODE_RESEARCH_LOOPS["standard"],
     "batch_size": 3,
     "items_per_agent": 1,
-    "search_tools": ["websearch", "github", "codegraph"],
+    "budgets": copy.deepcopy(MODE_BUDGETS["standard"]),
+    "search_tools": ["websearch"],
     "report_sections": [
         "executive_summary",
         "comparison_table",
@@ -195,75 +231,53 @@ def build_tasks(
     fields: list[dict[str, Any]],
     config: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build tasks covering every item x field combination.
+    """Build a bounded task set without multiplying items by field groups.
 
-    For each item, generates one task per configured search source type.
-    Each task covers a logical group of fields to balance granularity and efficiency.
+    A task collects every field for one item from one source type. Multiple
+    items may later share a child through ``items_per_agent`` at dispatch time;
+    their evidence files and durable queue identities remain separate.
     """
     if not items or not fields:
         return []
 
     cfg = config or DEFAULT_CONFIG
-    search_tools = cfg.get("search_tools", ["websearch", "github", "codegraph"])
+    budgets = cfg.get("budgets", MODE_BUDGETS[cfg.get("mode", "standard")])
+    max_items = budgets.get("max_items", len(items))
+    max_tasks = budgets.get("max_tasks", max_items)
+    search_tools = cfg.get("search_tools", ["websearch"])
+    source_types = [
+        source_type
+        for source_type, enabled in (
+            ("web", "websearch" in search_tools),
+            ("github", "github" in search_tools),
+            ("codebase", "codegraph" in search_tools),
+        )
+        if enabled
+    ] or ["web"]
+    all_field_ids = [field["id"] for field in fields]
 
-    # Map search_tools to task types
-    source_types: list[str] = []
-    if "websearch" in search_tools:
-        source_types.append("web")
-    if "github" in search_tools:
-        source_types.append("github")
-    if "codegraph" in search_tools:
-        source_types.append("codebase")
-    if not source_types:
-        source_types = ["web"]
-
-    all_field_ids = [f["id"] for f in fields]
-    # Group fields into logical clusters for task efficiency
-    required_fields = [f for f in fields if f.get("required", False)]
-    optional_fields = [f for f in fields if not f.get("required", False)]
-    required_field_ids = [f["id"] for f in required_fields] or all_field_ids[:2]
-    optional_field_ids = [f["id"] for f in optional_fields]
-
+    selected_items = items[: min(max_items, max_tasks)]
     tasks: list[dict[str, Any]] = []
-    task_index = 1
-
-    for item in items:
-        item_id = item.get("id", f"item-{task_index}")
-        item_name = item.get("name", item_id)
-
-        for source_type in source_types:
-            # Primary task: cover all required fields
-            if required_field_ids:
-                focus_prefix = {
-                    "web": "Current web sources and discussions about",
-                    "github": "Open-source projects and community discussions about",
-                    "codebase": "Relevant implementation patterns in the local codebase for",
-                }.get(source_type, "Research about")
-
-                tasks.append({
-                    "id": f"task-{task_index}",
-                    "type": source_type,
-                    "item_id": item_id,
-                    "field_ids": required_field_ids,
-                    "focus": f"{focus_prefix}: {item_name}",
-                    "status": "pending",
-                    "iteration": 0,
-                })
-                task_index += 1
-
-            # Supplemental task: cover optional fields (only for web and github)
-            if optional_field_ids and source_type in ("web", "github"):
-                tasks.append({
-                    "id": f"task-{task_index}",
-                    "type": source_type,
-                    "item_id": item_id,
-                    "field_ids": optional_field_ids,
-                    "focus": f"Supplemental research for {item_name} (optional fields)",
-                    "status": "pending",
-                    "iteration": 0,
-                })
-                task_index += 1
-
+    for source_type in source_types:
+        for item in selected_items:
+            if len(tasks) >= max_tasks:
+                return tasks
+            item_id = item.get("id", f"item-{len(tasks) + 1}")
+            item_name = item.get("name", item_id)
+            focus_prefix = {
+                "web": "Web evidence about",
+                "github": "Repository evidence about",
+                "codebase": "Local implementation evidence about",
+            }[source_type]
+            tasks.append({
+                "id": f"task-{len(tasks) + 1}",
+                "type": source_type,
+                "item_id": item_id,
+                "field_ids": list(all_field_ids),
+                "focus": f"{focus_prefix}: {item_name}",
+                "status": "pending",
+                "iteration": 0,
+            })
     return tasks
 
 
@@ -282,9 +296,25 @@ def default_plan(
     if template not in REPORT_TEMPLATES:
         raise ValueError(f"Unknown template '{template}'. Choose from {REPORT_TEMPLATES}")
 
-    config = DEFAULT_CONFIG.copy()
-    if config_overrides:
-        config.update(config_overrides)
+    overrides = dict(config_overrides or {})
+    mode = overrides.get("mode", DEFAULT_CONFIG["mode"])
+    if mode not in RESEARCH_MODES:
+        raise ValueError(f"Unknown research mode {mode!r}; choose from {RESEARCH_MODES}")
+    config = copy.deepcopy(DEFAULT_CONFIG)
+    config["mode"] = mode
+    config["max_research_loops"] = MODE_RESEARCH_LOOPS[mode]
+    config["batch_size"] = MODE_BUDGETS[mode]["max_children"]
+    config["budgets"] = copy.deepcopy(MODE_BUDGETS[mode])
+    budget_overrides = overrides.pop("budgets", None)
+    config.update(overrides)
+    if budget_overrides is not None:
+        if not isinstance(budget_overrides, dict):
+            raise ValueError("config.budgets must be an object")
+        config["budgets"].update(budget_overrides)
+    validate_config(config)
+    config["batch_size"] = min(
+        config["batch_size"], config["budgets"]["max_children"]
+    )
 
     fields = default_fields(query, template)
 
@@ -293,6 +323,9 @@ def default_plan(
         items = items_from_pre_research(pre_research_path)
     if not items:
         items = default_items(query)
+    items = items[: min(
+        config["budgets"]["max_items"], config["budgets"]["max_tasks"]
+    )]
 
     tasks = build_tasks(items, fields, config)
 
@@ -355,6 +388,81 @@ def _validate_id_list(name: str, obj: Any, required: bool = True) -> None:
             raise ValueError(f"'{name}[{i}]' must be an object.")
 
 
+def validate_config(config: dict[str, Any]) -> None:
+    """Require explicit, positive hard budgets for new-mode plans."""
+    if not isinstance(config, dict):
+        raise ValueError("'config' must be an object.")
+    mode = config.get("mode")
+    if mode not in RESEARCH_MODES:
+        raise ValueError(f"'config.mode' must be one of {RESEARCH_MODES}")
+    budgets = config.get("budgets")
+    if not isinstance(budgets, dict):
+        raise ValueError("'config.budgets' must be an object")
+    for key in (
+        "max_items",
+        "max_sources",
+        "max_children",
+        "max_tasks",
+        "max_search_calls",
+        "max_fetch_calls",
+        "max_seconds",
+    ):
+        value = budgets.get(key)
+        if type(value) is not int or value < 1:
+            raise ValueError(f"'config.budgets.{key}' must be a positive integer")
+    if budgets["max_tasks"] > budgets["max_items"] * 3:
+        raise ValueError("'config.budgets.max_tasks' exceeds three source types per item")
+    for key in ("batch_size", "items_per_agent", "max_research_loops"):
+        value = config.get(key)
+        if type(value) is not int or value < (0 if key == "max_research_loops" else 1):
+            raise ValueError(f"'config.{key}' has an invalid integer value")
+    if config["batch_size"] > budgets["max_children"]:
+        raise ValueError("'config.batch_size' exceeds config.budgets.max_children")
+
+
+def _nonblank_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _identity_set(rows: Any, name: str) -> set[str]:
+    if not isinstance(rows, list):
+        raise ValueError(f"'{name}' must be a list.")
+    identities: set[str] = set()
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"{name}[{index}] must be an object")
+        identity = row.get("id")
+        if not _nonblank_id(identity):
+            raise ValueError(f"{name}[{index}].id must be a nonblank string")
+        if identity in identities:
+            raise ValueError(f"Duplicate {name[:-1]} id '{identity}'")
+        identities.add(identity)
+    return identities
+
+
+def validate_plan_identities(plan: dict[str, Any]) -> None:
+    """Validate stable IDs and task references without requiring new-mode config."""
+    if not isinstance(plan, dict):
+        raise ValueError("Plan must be a JSON object.")
+    item_ids = _identity_set(plan.get("items", []), "items")
+    field_ids = _identity_set(plan.get("fields", []), "fields")
+    task_ids = _identity_set(plan.get("tasks", []), "tasks")
+    if not task_ids:
+        return
+    for index, task in enumerate(plan.get("tasks", [])):
+        if task.get("type") not in {"web", "github", "codebase"}:
+            raise ValueError(f"tasks[{index}] has invalid type '{task.get('type')}'")
+        item_id = task.get("item_id")
+        if not _nonblank_id(item_id) or item_id not in item_ids:
+            raise ValueError(f"tasks[{index}] references unknown item_id '{item_id}'")
+        task_fields = task.get("field_ids", [])
+        if not isinstance(task_fields, list):
+            raise ValueError(f"tasks[{index}].field_ids must be a list")
+        for field_id in task_fields:
+            if not _nonblank_id(field_id) or field_id not in field_ids:
+                raise ValueError(f"tasks[{index}] references unknown field_id '{field_id}'")
+
+
 def validate_plan(plan: dict[str, Any]) -> None:
     """Validate the structure of a v2 research plan."""
     if not isinstance(plan, dict):
@@ -376,131 +484,109 @@ def validate_plan(plan: dict[str, Any]) -> None:
     _validate_id_list("fields", plan["fields"])
     _validate_id_list("tasks", plan["tasks"])
 
-    item_ids = set()
-    for i, item in enumerate(plan["items"]):
-        item_id = item.get("id")
-        if not item_id:
-            raise ValueError(f"items[{i}] must have an 'id'")
-        if item_id in item_ids:
-            raise ValueError(f"Duplicate item id '{item_id}'")
-        item_ids.add(item_id)
+    validate_plan_identities(plan)
+    item_ids = {item["id"] for item in plan["items"]}
 
-    field_ids = set()
-    for i, field in enumerate(plan["fields"]):
-        field_id = field.get("id")
-        if not field_id:
-            raise ValueError(f"fields[{i}] must have an 'id'")
-        if field_id in field_ids:
-            raise ValueError(f"Duplicate field id '{field_id}'")
-        field_ids.add(field_id)
-
-    for i, task in enumerate(plan["tasks"]):
-        if not isinstance(task, dict):
-            raise ValueError(f"tasks[{i}] must be an object.")
-        task_id = task.get("id")
-        if not task_id:
-            raise ValueError(f"tasks[{i}] must have an 'id'")
-        if task.get("type") not in {"web", "github", "codebase"}:
-            raise ValueError(f"tasks[{i}] has invalid type '{task.get('type')}'")
-        item_id = task.get("item_id")
-        if not item_id or item_id not in item_ids:
-            raise ValueError(f"tasks[{i}] references unknown item_id '{item_id}'")
-        task_fields = task.get("field_ids", [])
-        if not isinstance(task_fields, list):
-            raise ValueError(f"tasks[{i}].field_ids must be a list")
-        for fid in task_fields:
-            if fid not in field_ids:
-                raise ValueError(f"tasks[{i}] references unknown field_id '{fid}'")
-
-    # Validate config
+    # Legacy plans remain readable; every plan carrying the new mode contract
+    # must satisfy its complete hard-budget schema and actual item/task caps.
     config = plan.get("config", {})
     if not isinstance(config, dict):
         raise ValueError("'config' must be an object.")
-    if "max_research_loops" in config and not isinstance(config["max_research_loops"], int):
+    if "mode" in config or "budgets" in config:
+        validate_config(config)
+        budgets = config["budgets"]
+        if len(plan["items"]) > budgets["max_items"]:
+            raise ValueError("Plan items exceed config.budgets.max_items")
+        if len(plan["tasks"]) > budgets["max_tasks"]:
+            raise ValueError("Plan tasks exceed config.budgets.max_tasks")
+        assigned_items = {task.get("item_id") for task in plan["tasks"]}
+        missing_items = item_ids - assigned_items
+        if missing_items:
+            raise ValueError(f"Plan items have no research assignment: {sorted(missing_items)}")
+    elif "max_research_loops" in config and not isinstance(config["max_research_loops"], int):
         raise ValueError("'config.max_research_loops' must be an integer")
 
 
 def add_items(plan: dict[str, Any], items_json: str) -> dict[str, Any]:
-    """Add new items to the plan, generating tasks for them.
-
-    Generates one task per configured search source type, covering all fields.
-    Respects plan.config.search_tools.
-    """
+    """Stage the complete addition, then commit one primaries-first plan copy."""
     new_items = json.loads(items_json)
     if not isinstance(new_items, list):
         raise ValueError("Items must be a JSON list")
 
-    existing_ids = {item["id"] for item in plan["items"]}
-    config = plan.get("config", DEFAULT_CONFIG)
-    search_tools = config.get("search_tools", ["websearch", "github", "codegraph"])
+    working = copy.deepcopy(plan)
+    validate_plan(working)
+    config = working.get("config", DEFAULT_CONFIG)
+    budgets = config.get("budgets", MODE_BUDGETS[config.get("mode", "standard")])
+    if len(working["items"]) + len(new_items) > budgets["max_items"]:
+        raise ValueError("Adding items would exceed config.budgets.max_items")
 
-    source_types: list[str] = []
-    if "websearch" in search_tools:
-        source_types.append("web")
-    if "github" in search_tools:
-        source_types.append("github")
-    if "codegraph" in search_tools:
-        source_types.append("codebase")
-    if not source_types:
-        source_types = ["web"]
-
-    all_field_ids = [f["id"] for f in plan["fields"]]
-
-    for item in new_items:
-        if "id" not in item or not item["id"]:
-            item["id"] = next_id("item", [i["id"] for i in plan["items"]])
+    existing_ids = {item["id"] for item in working["items"]}
+    staged_items: list[dict[str, Any]] = []
+    for new_item in new_items:
+        if not isinstance(new_item, dict):
+            raise ValueError("Every added item must be an object")
+        item = copy.deepcopy(new_item)
+        if "id" in item and not isinstance(item["id"], str):
+            raise ValueError("Added item IDs must be nonblank strings")
+        if not _nonblank_id(item.get("id")):
+            item["id"] = next_id(
+                "item", [candidate["id"] for candidate in [*working["items"], *staged_items]]
+            )
         if item["id"] in existing_ids:
             raise ValueError(f"Duplicate item id '{item['id']}'")
         existing_ids.add(item["id"])
-        plan["items"].append(item)
+        staged_items.append(item)
 
-        item_name = item.get("name", item["id"])
-        for source_type in source_types:
-            focus_prefix = {
-                "web": "Current web sources and discussions about",
-                "github": "Open-source projects and community discussions about",
-                "codebase": "Relevant implementation patterns in the local codebase for",
-            }.get(source_type, "Research about")
+    generated = build_tasks(staged_items, working["fields"], config)
+    if len(working["tasks"]) + len(generated) > budgets["max_tasks"]:
+        raise ValueError("Adding items would exceed config.budgets.max_tasks")
+    for task in generated:
+        task["id"] = next_id("task", [candidate["id"] for candidate in working["tasks"]])
+        working["tasks"].append(task)
+    working["items"].extend(staged_items)
+    working.setdefault("metadata", {})["updated_at"] = now()
+    validate_plan(working)
 
-            plan["tasks"].append({
-                "id": next_id("task", [t["id"] for t in plan["tasks"]]),
-                "type": source_type,
-                "item_id": item["id"],
-                "field_ids": all_field_ids,
-                "focus": f"{focus_prefix}: {item_name}",
-                "status": "pending",
-                "iteration": 0,
-            })
-
-    plan["metadata"]["updated_at"] = now()
-    validate_plan(plan)
+    plan.clear()
+    plan.update(working)
     return plan
 
 
 def add_fields(plan: dict[str, Any], fields_json: str) -> dict[str, Any]:
-    """Add new fields to the plan and update existing tasks."""
+    """Stage new fields and task references on one validated plan copy."""
     new_fields = json.loads(fields_json)
     if not isinstance(new_fields, list):
         raise ValueError("Fields must be a JSON list")
 
-    existing_ids = {field["id"] for field in plan["fields"]}
-
-    for field in new_fields:
-        if "id" not in field or not field["id"]:
-            field["id"] = next_id("field", [f["id"] for f in plan["fields"]])
+    working = copy.deepcopy(plan)
+    validate_plan(working)
+    existing_ids = {field["id"] for field in working["fields"]}
+    staged_fields: list[dict[str, Any]] = []
+    for new_field in new_fields:
+        if not isinstance(new_field, dict):
+            raise ValueError("Every added field must be an object")
+        field = copy.deepcopy(new_field)
+        if "id" in field and not isinstance(field["id"], str):
+            raise ValueError("Added field IDs must be nonblank strings")
+        if not _nonblank_id(field.get("id")):
+            field["id"] = next_id(
+                "field", [candidate["id"] for candidate in [*working["fields"], *staged_fields]]
+            )
         if field["id"] in existing_ids:
             raise ValueError(f"Duplicate field id '{field['id']}'")
         existing_ids.add(field["id"])
-        plan["fields"].append(field)
+        staged_fields.append(field)
 
-    # Optionally add the new field to all existing tasks
-    for task in plan["tasks"]:
-        for field in new_fields:
+    working["fields"].extend(staged_fields)
+    for task in working["tasks"]:
+        for field in staged_fields:
             if field["id"] not in task.get("field_ids", []):
                 task.setdefault("field_ids", []).append(field["id"])
 
-    plan["metadata"]["updated_at"] = now()
-    validate_plan(plan)
+    working.setdefault("metadata", {})["updated_at"] = now()
+    validate_plan(working)
+    plan.clear()
+    plan.update(working)
     return plan
 
 
@@ -515,6 +601,7 @@ def main() -> None:
     parser.add_argument("--add-items", help="JSON list of items to add to an existing plan (requires --input)")
     parser.add_argument("--add-fields", help="JSON list of fields to add to an existing plan (requires --input)")
     parser.add_argument("--pre-research", help="Path to pre_research.json for generating items from landscape scan")
+    parser.add_argument("--mode", choices=RESEARCH_MODES, default="standard", help="Bounded operation mode")
     parser.add_argument("--max-loops", type=int, help="Override max_research_loops in config")
     parser.add_argument("--batch-size", type=int, help="Override batch_size in config")
     parser.add_argument("--items-per-agent", type=int, help="Override items_per_agent in config")
@@ -530,7 +617,7 @@ def main() -> None:
         if args.add_fields:
             plan = add_fields(plan, args.add_fields)
     elif args.query:
-        config_overrides: dict[str, Any] = {}
+        config_overrides: dict[str, Any] = {"mode": args.mode}
         if args.max_loops is not None:
             config_overrides["max_research_loops"] = args.max_loops
         if args.batch_size is not None:
@@ -561,8 +648,7 @@ def main() -> None:
 
     if args.output:
         output_path = Path(args.output)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(plan_json, encoding="utf-8")
+        atomic_write_json(output_path, plan)
         print(f"Plan written to {args.output}")
 
         # Log provenance

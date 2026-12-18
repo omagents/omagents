@@ -6,15 +6,16 @@ subagent dispatch is needed. The agent calls `--resume` after
 subagents complete.
 
 Phases:
-  0. pre_research  - Iterative landscape scan (loop-based)
-  1. plan          - Create plan.json from pre-research results
-  2. dispatch      - Dispatch research subagents (pauses, batch-aware)
-  3. gap_analysis  - Detect coverage gaps, add new tasks if needed
-  4. merging       - Merge findings
-  5. reporting     - Generate report.md
-  5b. polishing    - LLM polish (pauses)
-  6. auditing      - Integrity audit
-  7. packaging     - Artifact package
+  0. optional discovery - Only for discovery/currency queries
+  1. plan               - Bounded quick/standard/deep plan
+  2. dispatch           - Leased children with explicit native outcomes
+  3. gap_analysis       - Deterministic missing coverage only
+  4. merging            - Merge findings
+  5. auditing           - Evidence audit before synthesis
+  6. reporting          - Cited report and manifest
+  6b. polishing         - Optional narrative pause
+  7. final_validation   - Citations, sections, charts, checkpoint
+  8. packaging          - Artifact package
 """
 from __future__ import annotations
 
@@ -31,6 +32,14 @@ from pathlib import Path
 from typing import Any
 
 from layout import LayoutError, ResearchLayout, checkpoint_workspace_matches
+from leases import (
+    active_leases,
+    create_attempts,
+    reconcile_completion_state,
+    require_no_active_leases,
+)
+from plan import MODE_BUDGETS, RESEARCH_MODES
+import triggers
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = SKILL_DIR / "scripts"
@@ -189,7 +198,22 @@ def _research_batch_size(plan: dict[str, Any]) -> int:
         raise LayoutError(
             "Research plan config batch_size must be a positive non-Boolean integer"
         )
+    budgets = plan.get("config", {}).get("budgets")
+    if isinstance(budgets, dict):
+        max_children = budgets.get("max_children")
+        if type(max_children) is not int or max_children < 1:
+            raise LayoutError("Research plan max_children must be a positive integer")
+        if batch_size > max_children:
+            raise LayoutError("Research plan batch_size cannot exceed max_children")
     return batch_size
+
+
+def _research_items_per_agent(plan: dict[str, Any]) -> int:
+    """Require the assignment grouping cap before recovery or lease writes."""
+    items_per_agent = plan.get("config", {}).get("items_per_agent", 1)
+    if type(items_per_agent) is not int or items_per_agent < 1:
+        raise LayoutError("Research plan items_per_agent must be a positive integer")
+    return items_per_agent
 
 
 def _read_research_queue(queue_path: Path) -> dict[str, Any]:
@@ -264,7 +288,10 @@ def _gap_plan_definition(task: dict[str, Any]) -> str:
 
 _GAP_TASK_ID = re.compile(r"task-r[0-9]+-[0-9]+")
 _GAP_QUEUE_RUNTIME_FIELDS = frozenset(
-    {"id", "status", "attempts", "result", "completed_at", "last_error", "error"}
+    {
+        "id", "status", "attempts", "result", "completed_at", "last_error", "error",
+        "outcome", "evidence_path", "evidence_sha256", "dispatch_id", "requeued_at", "requeue_outcome",
+    }
 )
 
 
@@ -402,6 +429,13 @@ def _preflight_gap_queue(
                 # Pre-Task-4 rows omitted iteration. Their complete plan identity
                 # is still recoverable, but the old queue bytes remain authoritative.
                 legacy_equal.add(task_id)
+            elif any(
+                key in existing
+                for key in ("outcome", "evidence_path", "dispatch_id", "requeued_at", "requeue_outcome")
+            ):
+                # The shared engine's generic definition comparison predates
+                # Deep Research's additive execution/lease metadata.
+                legacy_equal.add(task_id)
             continue
 
         if require_existing:
@@ -460,6 +494,20 @@ def _merge_gap_plan_tasks(
     return planned_tasks
 
 
+def _validate_plan_task_cap(plan: dict[str, Any], planned_tasks: list[dict[str, Any]]) -> None:
+    budgets = plan.get("config", {}).get("budgets", {})
+    if not isinstance(budgets, dict) or "max_tasks" not in budgets:
+        return
+    max_tasks = budgets["max_tasks"]
+    if type(max_tasks) is not int or max_tasks < 1:
+        raise LayoutError("Research plan max_tasks must be a positive integer")
+    if len(planned_tasks) > max_tasks:
+        raise LayoutError(
+            f"Scheduled gap tasks exceed config.budgets.max_tasks: "
+            f"{len(planned_tasks)} > {max_tasks}"
+        )
+
+
 def add_gap_tasks(
     new_tasks: list[dict[str, Any]],
     layout: ResearchLayout,
@@ -473,6 +521,7 @@ def add_gap_tasks(
     plan = _research_plan(layout)
     existing_tasks = plan.get("tasks", [])
     planned_tasks = _merge_gap_plan_tasks(plan, new_tasks)
+    _validate_plan_task_cap(plan, planned_tasks)
 
     # Validate both sides of the current handoff before committing either one.
     legacy_equal = _preflight_gap_queue(
@@ -642,6 +691,7 @@ def schedule_gap_round(
         seen.add(task["id"])
 
     planned_tasks = _merge_gap_plan_tasks(plan, new_tasks)
+    _validate_plan_task_cap(plan, planned_tasks)
     canonical_tasks = []
     for task in new_tasks:
         matches = [row for row in planned_tasks if row.get("id") == task["id"]]
@@ -763,7 +813,9 @@ def _validate_gap_report_round(
     if gap_report["should_continue"] and completed >= max_loops:
         raise LayoutError("Gap analysis output exceeds max_research_loops")
     if gap_report["gaps"] and not gap_report["new_tasks"] and completed < max_loops:
-        raise LayoutError("Gap analysis output stopped before max_research_loops")
+        max_tasks = config.get("budgets", {}).get("max_tasks")
+        if type(max_tasks) is not int or len(plan.get("tasks", [])) < max_tasks:
+            raise LayoutError("Gap analysis output stopped before max_research_loops")
     return round_number
 
 
@@ -812,13 +864,14 @@ def pre_research_next(
 
 
 def pre_research_init(
-    workspace: Path, query: str, layout: ResearchLayout, max_loops: int = 2
+    workspace: Path, query: str, layout: ResearchLayout, max_loops: int = 2,
+    mode: str = "standard",
 ) -> None:
-    """Initialize pre-research loop."""
+    """Initialize pre-research loop with a concrete discovery budget."""
     result = subprocess.run([
         sys.executable, str(PRE_RESEARCH_SCRIPT), "init",
         "-q", query, "-w", str(layout.workspace),
-        "--max-loops", str(max_loops),
+        "--max-loops", str(max_loops), "--mode", mode,
     ], check=False, cwd=layout.project_root)
     _check_result(result, "Pre-research initialization")
 
@@ -904,53 +957,100 @@ def _search_provider() -> str:
     return provider
 
 
-def _search_tool_instruction(provider: str) -> str:
-    """Embed unambiguous provider routing in prompts consumed by fresh host children."""
+HOSTS = ("opencode-v1", "opencode-v2", "codex", "dsh", "pi")
+HOST_WEB_ROUTES: dict[str, dict[str, tuple[str, str]]] = {
+    "opencode-v1": {
+        "auto": ("websearch_search", "websearch_fetch"),
+        "exa": ("websearch_web_search_exa", "webfetch"),
+        "keenable": ("keenable_search_web_pages", "keenable_fetch_page_content"),
+        "youcom": ("youdotcom_you-search", "youdotcom_you-extract"),
+    },
+    "opencode-v2": {
+        "auto": ("tools.websearch.search", "tools.websearch.fetch"),
+        "exa": ("tools.websearch.web_search_exa", "webfetch"),
+        "keenable": ("tools.keenable.search_web_pages", "tools.keenable.fetch_page_content"),
+        "youcom": ("tools.youdotcom.you-search", "tools.youdotcom.you-extract"),
+    },
+    "codex": {
+        "auto": ("mcp__websearch__search", "mcp__websearch__fetch"),
+        "exa": ("web_search", "web_fetch"),
+        "keenable": ("mcp__keenable__search_web_pages", "mcp__keenable__fetch_page_content"),
+        "youcom": ("mcp__youdotcom__you-search", "mcp__youdotcom__you-extract"),
+    },
+    "dsh": {
+        "auto": ("mcp__websearch__search", "mcp__websearch__fetch"),
+        "exa": ("web_search", "web_fetch"),
+        "keenable": ("mcp__keenable__search_web_pages", "mcp__keenable__fetch_page_content"),
+        "youcom": ("mcp__youdotcom__you-search", "mcp__youdotcom__you-extract"),
+    },
+    "pi": {
+        "auto": ("mcp__websearch__search", "mcp__websearch__fetch"),
+        "exa": ("mcp__websearch__web_search_exa", "mcp__websearch__web_fetch_exa"),
+        "keenable": ("mcp__keenable__search_web_pages", "mcp__keenable__fetch_page_content"),
+        "youcom": ("mcp__youdotcom__you-search", "mcp__youdotcom__you-extract"),
+    },
+}
+
+
+HOST_TASK_ROUTES: dict[str, dict[str, str]] = {
+    "opencode-v1": {
+        "github": "github_search_code",
+        "codebase": "codegraph_codegraph_explore",
+    },
+    "opencode-v2": {
+        "github": "tools.github.search_code",
+        "codebase": "tools.codegraph.codegraph_explore",
+    },
+    "codex": {
+        "github": "mcp__github__search_code",
+        "codebase": "mcp__codegraph__codegraph_explore",
+    },
+    "dsh": {
+        "github": "mcp__github__search_code",
+        "codebase": "mcp__codegraph__codegraph_explore",
+    },
+    "pi": {
+        "github": "mcp__github__search_code",
+        "codebase": "mcp__codegraph__codegraph_explore",
+    },
+}
+
+
+def _search_tool_instruction(provider: str, host: str = "opencode-v1") -> str:
+    """Return exactly one explicit host route; never detect a runtime host."""
+    if host not in HOSTS:
+        raise LayoutError(f"Unsupported prompt host: {host}")
+    search, fetch = HOST_WEB_ROUTES[host][provider]
     if provider == "auto":
         return (
-            "For web research, use only the local Search MCP Proxy. Search with "
-            "`websearch_search` (OpenCode 1.x), `tools.websearch.search` (OpenCode 2.x), "
-            "or `mcp__websearch__search` (Codex/DSH), then fetch promising sources with "
-            "the matching `websearch_fetch`, `tools.websearch.fetch`, or "
-            "`mcp__websearch__fetch` tool. The Proxy initially follows Exa → Keenable → "
-            "You.com. After a fallback-eligible Exa failure, later calls in the same Proxy "
-            "process use Keenable → You.com → Exa until the Proxy is recreated. It makes at "
-            "most one attempt per eligible position per call, advancing only after a "
-            "fallback-eligible failure at that position; do not perform provider fallback "
-            "yourself. Do not use direct Exa, direct Keenable, "
-            "or direct You.com tools. Do not use native web search/fetch tools: "
-            "`websearch_web_search_exa`, `webfetch`, `web_search`, or `web_fetch`."
+            f"For web research, use only the local Search MCP Proxy: search with `{search}`, "
+            f"then fetch selected sources with `{fetch}`. The Proxy owns Exa → Keenable → "
+            "You.com fallback (and Keenable → You.com → Exa after an eligible Exa failure) "
+            "with at most one attempt per eligible position. Do not perform fallback yourself "
+            "or use direct-provider/native web tools."
         )
-    if provider == "youcom":
-        return (
-            "For web research, use only You.com tools. Search with `youdotcom_you-search` "
-            "(OpenCode 1.x), `tools.youdotcom.you-search` (OpenCode 2.x), or "
-            "`mcp__youdotcom__you-search` (Codex/DSH), then fetch promising sources with "
-            "the matching `youdotcom_you-extract`, `tools.youdotcom.you-extract`, or "
-            "`mcp__youdotcom__you-extract` tool. Do not use Exa, Keenable, the "
-            "Search MCP Proxy, or native web search/fetch tools."
-        )
-    if provider == "keenable":
-        return (
-            "For web research, use only Keenable tools. Search with "
-            "`keenable_search_web_pages` (OpenCode 1.x), "
-            "`tools.keenable.search_web_pages` (OpenCode 2.x), or "
-            "`mcp__keenable__search_web_pages` (Codex/DSH), then fetch promising sources "
-            "with the matching `keenable_fetch_page_content`, "
-            "`tools.keenable.fetch_page_content`, or `mcp__keenable__fetch_page_content` "
-            "tool. Do not use Exa. Do not use native web search/fetch tools: "
-            "`websearch_web_search_exa`, `webfetch`, `web_search`, or `web_fetch`."
-        )
+    provider_name = {"exa": "Exa", "keenable": "Keenable", "youcom": "You.com"}[provider]
     return (
-        "For web research, use only Exa tools. Search with `websearch_web_search_exa` "
-        "(OpenCode 1.x), `tools.websearch.web_search_exa` (OpenCode 2.x), or `web_search` "
-        "(Codex/DSH), then fetch promising sources with `webfetch` (OpenCode) or "
-        "`web_fetch` (Codex/DSH). Do not use Keenable tools in any host form: "
-        "`keenable_search_web_pages`, `keenable_fetch_page_content`, "
-        "`tools.keenable.search_web_pages`, `tools.keenable.fetch_page_content`, "
-        "`mcp__keenable__search_web_pages`, or `mcp__keenable__fetch_page_content`."
+        f"For web research, use only {provider_name}: search with `{search}`, then fetch "
+        f"selected sources with `{fetch}`. Do not use another provider, the Search MCP Proxy, "
+        "or native web search/fetch tools."
     )
 
+
+def requires_currency(query: str) -> bool:
+    return triggers.requires_currency(query)
+
+
+def requires_landscape_discovery(query: str) -> bool:
+    return triggers.requires_landscape_discovery(query)
+
+
+def resolve_research_mode(query: str, requested: str = "auto") -> str:
+    if requested in RESEARCH_MODES:
+        return requested
+    if requested != "auto":
+        raise LayoutError(f"Unsupported research mode: {requested}")
+    return triggers.resolve_research_mode(query)
 
 def _research_plan(layout: ResearchLayout) -> dict[str, Any]:
     """Load the canonical plan that supplies fresh children with full context."""
@@ -1061,117 +1161,180 @@ def _reconcile_pending_gap_identities(
 
 
 def _subagent_dispatch(
-    task: dict[str, Any], layout: ResearchLayout, date_str: str, year_str: str,
-    plan: dict[str, Any],
+    tasks: list[dict[str, Any]], layout: ResearchLayout, date_str: str, year_str: str,
+    plan: dict[str, Any], lease: dict[str, Any],
 ) -> dict[str, Any]:
-    """Describe one host-neutral delegation and its complete child prompt."""
+    """Describe one child and its exact, independently completed assignments."""
     provider = _search_provider()
-    task_id = task["task_id"]
-    output_path = Path(task["output_path"])
-    validate_invocation = _deep_research_invocation(
-        layout, "validate", "--task-id", task_id, "--workspace", str(layout.workspace)
-    )
-    completion_invocation = _completion_invocation(layout, task_id)
-    field_ids = task.get("field_ids", [])
-    item_id = task.get("item_id", "")
-    items = plan.get("items", [])
-    if not isinstance(items, list):
-        items = []
-    item = next(
-        (candidate for candidate in items if isinstance(candidate, dict) and candidate.get("id") == item_id),
-        {"id": item_id},
-    )
-    plan_fields = plan.get("fields", [])
-    if not isinstance(plan_fields, list):
-        plan_fields = []
+    budgets = plan.get("config", {}).get("budgets")
+    query = str(plan.get("query", ""))
+    items = plan.get("items", []) if isinstance(plan.get("items", []), list) else []
+    plan_fields = plan.get("fields", []) if isinstance(plan.get("fields", []), list) else []
     fields_by_id = {
         field.get("id"): field for field in plan_fields
         if isinstance(field, dict) and isinstance(field.get("id"), str)
     }
-    fields = [fields_by_id.get(field_id, {"id": field_id}) for field_id in field_ids]
-    prompt = "\n".join([
-        f"Research {task_id}: {task.get('focus') or task.get('description') or task_id}",
-        "",
-        f"Research query: {plan.get('query', '')}",
-        f"Item details (complete JSON): {json.dumps(item, ensure_ascii=False)}",
-        f"Field definitions (complete JSON for every requested field): {json.dumps(fields, indent=2, ensure_ascii=False)}",
-        f"Plan path: {layout.plan_path}",
-        "The query, item details, and every requested field definition are embedded above. Read the absolute plan path only for additional context; field IDs are not self-describing.",
-        f"Current date: {date_str}. Include '{year_str}' in search queries and use current sources; do not rely on training data.",
-        f"Task type: {task.get('type', 'web')}",
-        f"Item ID: {item_id}",
-        f"Field IDs: {json.dumps(field_ids, ensure_ascii=False)}",
-        f"Run ID: {layout.run_id}",
-        f"Findings directory: {layout.findings_dir}",
-        f"Output path: {output_path}",
-        f"Shell-quoted output path: {task['output_path_quoted']}",
-        f"Shell: {shell_name()}",
-        "",
-        f"Use the research tools appropriate to the task type. {_search_tool_instruction(provider)} For GitHub or codebase tasks, use the corresponding repository or local-code tools. Read key sources, extract every requested field, cite original sources with publication dates when available, mark uncertainty explicitly, and perform targeted follow-up searches for missing or contradictory evidence.",
-        "Write one JSON object to the exact output path with this shape:",
-        json.dumps({
-            "type": task.get("type", "web"),
-            "task_id": task_id,
-            "item_id": task.get("item_id", ""),
-            "field_ids": field_ids,
-            "focus": task.get("focus", ""),
-            "iteration": task.get("iteration", 0),
-            "findings": [{
-                "source": "URL, repository, or file",
-                "title": "...",
-                "published_date": "YYYY-MM-DD or null",
-                "field_data": {field_id: "evidence" for field_id in field_ids},
-                "summary": "...",
-                "key_quotes": ["..."],
-                "relevance": "high|medium|low",
-                "uncertain": False,
-            }],
-            "gaps": ["..."],
-        }, indent=2, ensure_ascii=False),
-        "Create the parent directory if needed. Use the supplied absolute output path and shell-safe quoted value when writing through a shell.",
-        f"Validate the findings with: {validate_invocation}",
-        "If validation succeeds, complete this task's durable queue row before returning.",
-        f"Complete the validated task with: {completion_invocation}",
-        "Do not report success if validation or completion fails. Return a concise evidence summary to the parent agent only after both succeed. The parent will resume the orchestrator after all delegated children finish and complete their own tasks.",
-    ])
+    dispatch_id = lease["dispatch_id"]
+    task_ids = [task["task_id"] for task in tasks]
+    attempts = {record["task_id"]: record["attempt"] for record in lease["leases"]}
+
+    def build_prompt(host: str) -> str:
+        lines = [
+            f"Research assignments: {', '.join(task_ids)}",
+            "",
+            f"Research query: {query}",
+            f"Run ID: {layout.run_id}",
+            f"Dispatch ID: {dispatch_id}",
+            f"Plan path: {layout.plan_path}",
+            f"Current date: {date_str}.",
+            (
+                f"Currency matters for this query. Include '{year_str}' where useful and prefer current primary sources."
+                if requires_currency(query) else
+                "Do not add a current-year filter unless a source or the query itself requires it."
+            ),
+            f"Web route: {_search_tool_instruction(provider, host)}",
+        ]
+        task_types = {task.get("type", "web") for task in tasks}
+        if "github" in task_types:
+            lines.append(f"GitHub route: use `{HOST_TASK_ROUTES[host]['github']}` for repository evidence.")
+        if "codebase" in task_types:
+            lines.append(f"Local-code route: use `{HOST_TASK_ROUTES[host]['codebase']}` plus native search/read tools.")
+        if budgets:
+            lines.append(
+                "Hard per-task budgets (do not exceed): "
+                f"{budgets['max_search_calls']} searches, {budgets['max_fetch_calls']} fetches, "
+                f"{budgets['max_sources']} distinct sources, {budgets['max_seconds']} elapsed seconds. "
+                "Record actual usage in every output."
+            )
+        lines.append(
+            "Complete every assignment below. Use original sources, record publication dates when "
+            "available, and mark uncertainty. A successful output needs at least one source-backed "
+            "usable finding. If no usable evidence exists, use the explicit no_evidence outcome "
+            "with attempted_queries and a reason; never submit bare empty findings."
+        )
+        for task in tasks:
+            task_id = task["task_id"]
+            field_ids = task.get("field_ids", [])
+            item_id = task.get("item_id", "")
+            item = next(
+                (candidate for candidate in items if isinstance(candidate, dict) and candidate.get("id") == item_id),
+                {"id": item_id},
+            )
+            fields = [fields_by_id.get(field_id, {"id": field_id}) for field_id in field_ids]
+            completion = _deep_research_invocation(
+                layout, "complete", task_id, "--workspace", str(layout.workspace),
+                "--dispatch-id", dispatch_id,
+            )
+            schema = {
+                "type": task.get("type", "web"),
+                "task_id": task_id,
+                "item_id": item_id,
+                "field_ids": field_ids,
+                "focus": task.get("focus", ""),
+                "iteration": task.get("iteration", 0),
+                "findings": [{
+                    "source": "URL, repository, or file",
+                    "title": "...",
+                    "published_date": "YYYY-MM-DD or null",
+                    "field_data": {field_id: "evidence" for field_id in field_ids},
+                    "summary": "...",
+                    "key_quotes": ["..."],
+                    "relevance": "high|medium|low",
+                    "uncertain": False,
+                }],
+                "outcome": {"status": "completed"},
+                "gaps": [],
+            }
+            if budgets:
+                schema["usage"] = {
+                    "search_calls": 0,
+                    "fetch_calls": 0,
+                    "elapsed_seconds": 0,
+                }
+            lines.extend([
+                "",
+                f"## Assignment {task_id}",
+                f"Task type: {task.get('type', 'web')}",
+                f"Focus: {task.get('focus') or task.get('description') or task_id}",
+                f"Item details (complete JSON): {json.dumps(item, ensure_ascii=False)}",
+                f"Field definitions (complete JSON): {json.dumps(fields, ensure_ascii=False)}",
+                f"Output path: {task['output_path']}",
+                f"Shell-quoted output path: {task['output_path_quoted']}",
+                "Write one JSON object to that exact path with this shape:",
+                json.dumps(schema, indent=2, ensure_ascii=False),
+                f"Complete the validated task with: {completion}",
+            ])
+        lines.append(
+            "Do not report success unless every assigned output validates and its completion "
+            "command succeeds. Return a concise evidence/no_evidence summary to the parent."
+        )
+        return "\n".join(lines)
+
+    prompts = {host: build_prompt(host) for host in HOSTS}
+    primary = tasks[0]
     return {
         "action": "dispatch_subagent",
         "search_provider": provider,
-        "description": f"Research {task_id}",
-        "prompt": prompt,
-        "name": task_id,
+        "description": f"Research {', '.join(task_ids)}",
+        "prompt": prompts["opencode-v1"],
+        "prompts": prompts,
+        "web_routes": {
+            host: dict(zip(("search", "fetch"), HOST_WEB_ROUTES[host][provider]))
+            for host in HOSTS
+        },
+        "name": task_ids[0] if len(task_ids) == 1 else f"research-group-{task_ids[0]}",
+        "task_ids": task_ids,
+        "dispatch_id": dispatch_id,
+        "dispatched_at": lease["dispatched_at"],
+        "attempt": attempts[task_ids[0]],
+        "attempts": attempts,
+        "job_id": None,
         "cwd": str(layout.project_root),
     }
+
+
+def _awaiting_dispatches(
+    active: list[dict[str, Any]],
+    common: dict[str, Any],
+    tasks: list[dict[str, Any]] | None = None,
+) -> None:
+    metadata = {"task": tasks[0], "tasks": tasks} if tasks else {}
+    print(json.dumps({
+        "action": "awaiting_dispatches",
+        **common,
+        **metadata,
+        "leases": active,
+        "instruction": (
+            "Do not redispatch these leases. Inspect actual native outcomes; bind job IDs when supplied. "
+            "Use complete for validated evidence or requeue only with an explicit failed/interrupted/cancelled "
+            "native outcome. Inactivity is not an outcome."
+        ),
+    }, indent=2, ensure_ascii=True))
 
 
 def output_dispatch_instructions(
     tasks: list[dict[str, Any]], workspace: Path, layout: ResearchLayout
 ) -> None:
-    """Output structured, host-neutral instructions for native subagent dispatch."""
+    """Lease and output bounded, duplicate-safe host-neutral child dispatch."""
+    plan = _research_plan(layout)
+    batch_size = _research_batch_size(plan)
+    items_per_agent = _research_items_per_agent(plan)
     _reconcile_pending_gap_identities(tasks, layout)
-
-    # Reuse the completion command's canonical path validation.
     from deep_research import _findings_path
 
-    tasks_with_paths = []
-    for task in tasks:
-        output_path = _findings_path(layout, task["task_id"])
-        tasks_with_paths.append({
-            **task,
-            "output_path": str(output_path),
-            "output_path_quoted": command_arg(output_path),
-        })
+    tasks_with_paths = [{
+        **task,
+        "output_path": str(_findings_path(layout, task["task_id"])),
+        "output_path_quoted": command_arg(_findings_path(layout, task["task_id"])),
+    } for task in tasks]
     date_str = _current_date_string()
     year_str = _current_year()
-    plan = _research_plan(layout)
-    dispatches = [
-        _subagent_dispatch(task, layout, date_str, year_str, plan)
-        for task in tasks_with_paths
-    ]
+    mode = plan.get("config", {}).get("mode", "standard")
     common = {
         "search_provider": _search_provider(),
         "workspace": str(layout.workspace),
         "run_id": layout.run_id,
+        "mode": mode,
         "findings_dir": str(layout.findings_dir),
         "shell": shell_name(),
         "workspace_quoted": command_arg(layout.workspace),
@@ -1179,78 +1342,131 @@ def output_dispatch_instructions(
         "legacy_resume_command": legacy_resume_command(layout),
         "current_date": date_str,
     }
+    active = active_leases(layout, {task["task_id"] for task in tasks_with_paths})
+    if active:
+        _awaiting_dispatches(active, common, tasks_with_paths)
+        return
+
+    selected = tasks_with_paths[: batch_size * items_per_agent]
+    groups = [selected[index:index + items_per_agent] for index in range(0, len(selected), items_per_agent)]
+    leases = create_attempts(layout, groups)
+    dispatches = [
+        _subagent_dispatch(group, layout, date_str, year_str, plan, lease)
+        for group, lease in zip(groups, leases)
+    ]
+    common["budgets"] = plan.get("config", {}).get("budgets")
 
     if len(dispatches) == 1:
         print(json.dumps({
             "action": "dispatch_subagent",
             **common,
             **{key: value for key, value in dispatches[0].items() if key != "action"},
-            "task": tasks_with_paths[0],
+            "task": selected[0],
+            "tasks": selected,
             "instruction": (
-                "Translate dispatch_subagent into the current host's native asynchronous subagent mechanism. "
-                f"After the child finishes, validates its findings, and successfully completes its own queue task, resume with: {_resume_invocation(layout)}"
+                "Select prompts[<host>] for the current explicit host and translate this object into its native "
+                "asynchronous subagent mechanism. Bind any returned host job ID to dispatch_id. "
+                f"After authoritative settlement and validated completion, resume with: {_resume_invocation(layout)}"
             ),
         }, indent=2, ensure_ascii=True))
     else:
         print(json.dumps({
             "action": "dispatch_subagents_batch",
             **common,
-            "tasks": tasks_with_paths,
+            "tasks": selected,
             "dispatches": dispatches,
             "instruction": (
-                "Translate every dispatch_subagent entry into the current host's native asynchronous subagent mechanism and start independent entries concurrently. "
-                f"After all children finish, validate their findings, and successfully complete their own queue tasks, resume with: {_resume_invocation(layout)}"
+                "For each entry select prompts[<host>] and dispatch independent children concurrently with the "
+                "current host's native mechanism. Bind returned host job IDs to each dispatch_id. "
+                f"After all authoritative outcomes and validated completions, resume with: {_resume_invocation(layout)}"
             ),
         }, indent=2, ensure_ascii=True))
 
 
 def output_pre_research_instructions(
-    task_data: dict[str, Any], workspace: Path, layout: ResearchLayout
+    task_data: dict[str, Any], workspace: Path, layout: ResearchLayout,
+    mode: str = "standard", query: str = "",
 ) -> None:
-    """Output JSON instructions for the agent to do pre-research search."""
+    """Lease one landscape scan and emit exact per-host instructions."""
     provider = _search_provider()
     date_str = _current_date_string()
     year_str = _current_year()
-    # Reuse scan-complete's canonical path validation before emitting a dispatch.
     from pre_research import _pre_findings_path
 
     task_id = task_data.get("task_id")
     output_path = _pre_findings_path(layout, task_id)
-    completion_invocation = _completion_invocation(layout, task_id, pre=True)
-    print(json.dumps({
-        "action": "pre_research_search",
+    if mode not in MODE_BUDGETS:
+        raise LayoutError(f"Invalid discovery mode: {mode}")
+    common = {
         "search_provider": provider,
         "workspace": str(layout.workspace),
         "run_id": layout.run_id,
+        "mode": mode,
+        "budgets": MODE_BUDGETS[mode],
         "pre_findings_dir": str(layout.pre_findings_dir),
+        "resume_command": resume_command(layout),
+        "legacy_resume_command": legacy_resume_command(layout),
+        "current_date": date_str,
+    }
+    active = active_leases(layout, {task_id})
+    if active:
+        _awaiting_dispatches(active, common)
+        return
+    lease = create_attempts(layout, [[task_data]])[0]
+    record = lease["leases"][0]
+    completion_invocation = _deep_research_invocation(
+        layout, "scan-complete", task_id, "--workspace", str(layout.workspace),
+        "--dispatch-id", record["dispatch_id"],
+    )
+
+    currency_instruction = (
+        f"Include '{year_str}' or '{date_str}' where useful because currency matters."
+        if requires_currency(query)
+        else "Do not add a current-year filter unless a source or the query itself requires it."
+    )
+    budgets = MODE_BUDGETS[mode]
+
+    def instruction(host: str) -> str:
+        return (
+            f"Current date: {date_str}. {_search_tool_instruction(provider, host)} "
+            "Discover the requested landscape; do not broaden it into unrelated current-year research. "
+            f"{currency_instruction} Extract real candidates, vendors, and source URLs without relying on training data. "
+            f"Hard budgets: {budgets['max_search_calls']} searches, {budgets['max_fetch_calls']} fetches, "
+            f"{budgets['max_sources']} distinct sources, {budgets['max_seconds']} elapsed seconds; record usage. "
+            "Empty candidates/sources require an explicit no_evidence outcome with attempted_queries and a reason. "
+            f"Write findings to {command_arg(output_path)} using a {shell_name()} shell command. "
+            f"Complete the scan with: {completion_invocation}\n"
+            "scan-complete validates the canonical object before changing the queue. "
+            f"After it succeeds, resume with: {_resume_invocation(layout)}"
+        )
+
+    instructions = {host: instruction(host) for host in HOSTS}
+    print(json.dumps({
+        "action": "pre_research_search",
+        **common,
         "output_path": str(output_path),
         "output_path_quoted": command_arg(output_path),
         "shell": shell_name(),
         "workspace_quoted": command_arg(layout.workspace),
-        "resume_command": resume_command(layout),
-        "legacy_resume_command": legacy_resume_command(layout),
-        "current_date": date_str,
         "task": task_data,
-        "instruction": (
-            f"Current date: {date_str}. "
-            f"{_search_tool_instruction(provider)} "
-            "Search for the MOST RECENT information about the research topic. "
-            f"Include '{year_str}' or '{date_str}' in your search queries to get current results. "
-            "Do NOT rely on your training data - it may be outdated. "
-            "Extract key entities (models, frameworks, projects, etc.) with their latest versions, "
-            "vendors, and source URLs. "
-            f"Write findings to {command_arg(output_path)} using a {shell_name()} shell command. "
-            "The same value is available as output_path and output_path_quoted.\n"
-            f"Complete the scan with: {completion_invocation}\n"
-            "The scan-complete command validates the canonical pre-findings object before changing the queue. "
-            f"After scan-complete succeeds, resume with: {_resume_invocation(layout)}"
-        ),
+        "dispatch_id": record["dispatch_id"],
+        "dispatched_at": record["dispatched_at"],
+        "attempt": record["attempt"],
+        "job_id": None,
+        "instruction": instructions["opencode-v1"],
+        "instructions": instructions,
+        "web_routes": {
+            host: dict(zip(("search", "fetch"), HOST_WEB_ROUTES[host][provider]))
+            for host in HOSTS
+        },
         "output_schema": {
             "task_id": task_id,
             "focus": "...",
             "candidates": [{"name": "...", "vendor": "...", "note": "...", "source": "https://..."}],
             "sources": ["https://..."],
             "summary": "Brief overview of the current landscape",
+            "outcome": {"status": "completed"},
+            "usage": {"search_calls": 0, "fetch_calls": 0, "elapsed_seconds": 0},
         },
     }, indent=2, ensure_ascii=True))
 
@@ -1265,10 +1481,19 @@ def run_all(
     template: str,
     resume: bool = False,
     skip_pre_research: bool = False,
+    mode: str = "auto",
+    polish: bool = False,
+    discover: bool = False,
+    search_tools: str | None = None,
+    items_per_agent: int | None = None,
 ) -> int:
     """Return a nonzero status for checked helper and layout failures."""
     try:
-        return _run_all(query, workspace, template, resume, skip_pre_research)
+        return _run_all(
+            query, workspace, template, resume, skip_pre_research,
+            mode=mode, polish=polish, discover=discover,
+            search_tools=search_tools, items_per_agent=items_per_agent,
+        )
     except LayoutError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -1280,6 +1505,11 @@ def _run_all(
     template: str,
     resume: bool = False,
     skip_pre_research: bool = False,
+    mode: str = "auto",
+    polish: bool = False,
+    discover: bool = False,
+    search_tools: str | None = None,
+    items_per_agent: int | None = None,
 ) -> int:
     """Run the full research pipeline with pause/resume support."""
     layout = ResearchLayout.resolve(workspace)
@@ -1298,30 +1528,52 @@ def _run_all(
         )
         return 1
 
+    # Invalid resumed dispatch limits fail before checkpoint, plan, queue,
+    # lease, or recovery mutation, including when an active lease would wait.
+    if (
+        state is not None
+        and state.get("phase") not in {"pre_research", "planning"}
+        and layout.plan_path.exists()
+    ):
+        resumed_plan = _research_plan(layout)
+        _research_batch_size(resumed_plan)
+        _research_items_per_agent(resumed_plan)
+
+    reconcile_completion_state(layout)
+
     # Identity is validated before creating directories or mutating any state.
     layout.workspace.mkdir(parents=True, exist_ok=True)
 
-    # Phase 0: Pre-research (Landscape Scan)
-    if state is None and not skip_pre_research:
+    selected_mode = (
+        state.get("mode", "standard") if state is not None
+        else resolve_research_mode(query, mode)
+    )
+    if selected_mode not in RESEARCH_MODES:
+        raise LayoutError(f"Checkpoint has invalid research mode: {selected_mode}")
+    discovery_required = bool(
+        discover or (
+            not skip_pre_research
+            and selected_mode != "quick"
+            and requires_landscape_discovery(query or (state or {}).get("query", ""))
+        )
+    )
+    if state is None:
         state = {
-            "phase": "pre_research",
+            "phase": "pre_research" if discovery_required else "planning",
             "loop": 0,
             "query": query,
             "template": template,
             "workspace": str(layout.workspace),
             "run_id": layout.run_id,
-            "started_at": now(),
-        }
-        save_state(layout, state)
-
-    if state is None and skip_pre_research:
-        state = {
-            "phase": "planning",
-            "loop": 0,
-            "query": query,
-            "template": template,
-            "workspace": str(layout.workspace),
-            "run_id": layout.run_id,
+            "mode": selected_mode,
+            "discovery_required": discovery_required,
+            "polish": bool(polish),
+            "plan_config": {
+                key: value for key, value in (
+                    ("search_tools", search_tools),
+                    ("items_per_agent", items_per_agent),
+                ) if value is not None
+            },
             "started_at": now(),
         }
         save_state(layout, state)
@@ -1340,20 +1592,29 @@ def _run_all(
         from pre_research import initialization_required
 
         if initialization_required(layout, state.get("query", query) or query):
-            pre_research_init(workspace, state.get("query", query) or query, layout)
+            pre_research_init(
+                workspace, state.get("query", query) or query, layout,
+                mode=selected_mode,
+            )
             print("Phase 0: Pre-research (landscape scan) initialized.")
         pre_task = pre_research_next(workspace, layout)
         if pre_task:
-            output_pre_research_instructions(pre_task, workspace, layout)
+            output_pre_research_instructions(
+                pre_task, workspace, layout, mode=selected_mode,
+                query=state.get("query", query) or query,
+            )
             return 0  # Pause - agent needs to do search
 
-        # No more pending tasks, try to complete any in-progress
-        # and evaluate
+        # No pending row is not completion evidence while a native lease is active.
+        require_no_active_leases(layout)
         eval_result = pre_research_evaluate(workspace, layout)
         if eval_result.get("should_continue"):
             pre_task = pre_research_next(workspace, layout)
             if pre_task:
-                output_pre_research_instructions(pre_task, workspace, layout)
+                output_pre_research_instructions(
+                pre_task, workspace, layout, mode=selected_mode,
+                query=state.get("query", query) or query,
+            )
                 return 0
             raise LayoutError(
                 "Pre-research evaluation requested continuation, but the durable "
@@ -1374,10 +1635,18 @@ def _run_all(
         plan_cmd = [
             "--query", state.get("query", query) or query,
             "--template", plan_template,
+            "--mode", selected_mode,
             "--output", str(layout.plan_path),
         ]
         if pre_research_path.exists():
             plan_cmd.extend(["--pre-research", str(pre_research_path)])
+        plan_handoff = state.get("plan_config", {})
+        if not isinstance(plan_handoff, dict):
+            raise LayoutError("Checkpoint plan_config must be an object")
+        if plan_handoff.get("search_tools") is not None:
+            plan_cmd.extend(["--search-tools", str(plan_handoff["search_tools"])])
+        if plan_handoff.get("items_per_agent") is not None:
+            plan_cmd.extend(["--items-per-agent", str(plan_handoff["items_per_agent"])])
         rc = run_script("plan.py", plan_cmd)
         if rc != 0:
             return rc
@@ -1391,15 +1660,16 @@ def _run_all(
     # Phase 2: Dispatch / Research (batch-aware)
     if state["phase"] == "dispatch":
         plan = json.loads(layout.plan_path.read_text(encoding="utf-8"))
-        batch_size = _research_batch_size(plan)
+        _research_batch_size(plan)
 
         if pending_tasks is None:
             # Planning can enter dispatch during this same invocation.
             pending_tasks = get_pending_tasks(layout)
         if pending_tasks:
-            output_dispatch_instructions(pending_tasks[:batch_size], workspace, layout)
+            output_dispatch_instructions(pending_tasks, workspace, layout)
             return 0  # Pause - agent needs to dispatch subagents
 
+        require_no_active_leases(layout)
         state["phase"] = "gap_analysis"
         save_state(layout, state)
 
@@ -1469,12 +1739,30 @@ def _run_all(
         ])
         if rc != 0:
             return rc
+        state["phase"] = "auditing"
+        save_state(layout, state)
+
+    # Phase 5: Deterministic evidence audit (must precede synthesis)
+    if state["phase"] == "auditing":
+        print("Phase 5: Auditing evidence before synthesis...")
+        layout.artifacts_dir.mkdir(parents=True, exist_ok=True)
+        audit_args = [
+            "--plan", str(layout.plan_path),
+            "--findings-dir", str(layout.findings_dir),
+            "--semantic-review", str(layout.semantic_review_path),
+            "--run-id", layout.run_id,
+            "--output", str(layout.audit_path),
+        ]
+        rc = run_script("audit.py", audit_args)
+        if rc != 0:
+            return rc
         state["phase"] = "reporting"
         save_state(layout, state)
 
-    # Phase 5: Report
+    # Phase 6: Report synthesis
     if state["phase"] == "reporting":
-        print("Phase 5: Generating report...")
+        print("Phase 6: Generating cited report...")
+        require_no_active_leases(layout)
         rc = run_script("synthesize.py", [
             "--plan", str(layout.plan_path),
             "--findings-dir", str(layout.findings_dir),
@@ -1482,62 +1770,55 @@ def _run_all(
         ])
         if rc != 0:
             return rc
-        state["phase"] = "polishing"
+        state["phase"] = "polishing" if state.get("polish") else "final_validation"
         save_state(layout, state)
 
-    # Phase 5b: Polish (LLM-powered, pauses for agent)
+    # Optional narrative polish; never masquerade as an evidence audit checkpoint.
     if state["phase"] == "polishing":
-        print("Phase 5b: Preparing report for LLM polishing...")
+        print("Optional pause: Preparing report for narrative polishing...")
         report_path = layout.report_path
         layout.artifacts_dir.mkdir(parents=True, exist_ok=True)
         raw_path = layout.raw_report_path
-
         if report_path.exists():
             import shutil
             shutil.copy2(report_path, raw_path)
 
-        plan: dict[str, Any] = {}
-        plan_path = layout.plan_path
-        if plan_path.exists():
-            plan = json.loads(plan_path.read_text(encoding="utf-8"))
-
+        plan = _research_plan(layout)
         plan_context = {
             "query": plan.get("query", ""),
             "context": plan.get("context", ""),
             "objectives": plan.get("objectives", []),
             "language": plan.get("config", {}).get("language", "auto"),
-            "items": [i.get("name", i.get("id", "")) for i in plan.get("items", [])],
-            "fields": [f.get("name", f.get("id", "")) for f in plan.get("fields", [])],
+            "items": [item.get("name", item.get("id", "")) for item in plan.get("items", [])],
+            "fields": [field.get("name", field.get("id", "")) for field in plan.get("fields", [])],
         }
-
-        polish_prompt = SKILL_DIR / "prompts" / "polish_report.md"
-
+        state["phase"] = "final_validation"
+        save_state(layout, state)
         print(json.dumps({
             "action": "polish_report",
             "raw_report": str(raw_path),
             "output": str(report_path),
+            "manifest": str(layout.report_manifest_path),
             "plan_context": plan_context,
-            "prompt_file": str(polish_prompt),
+            "prompt_file": str(SKILL_DIR / "prompts" / "polish_report.md"),
             "instruction": (
-                f"Read the raw report at {raw_path} and the plan context above. "
-                "Rewrite the report into a polished, coherent narrative following "
-                f"the polish prompt file. Save the polished version to {report_path} "
-                "(overwrite). Keep SVG charts and source citations intact. "
-                f"After polishing, run: {_resume_invocation(layout)}"
+                "Polish without adding claims. Preserve every [S#] inline citation and Sources definition, "
+                "every required section, and every SVG chart block exactly. The parent model owns semantic "
+                f"conflict/independence/gap review. After polishing, run: {_resume_invocation(layout)}"
             ),
         }, indent=2, ensure_ascii=False))
-        state["phase"] = "auditing"
-        save_state(layout, state)
-        return 0  # Pause - agent needs to polish
+        return 0
 
-    # Phase 6: Audit
-    if state["phase"] == "auditing":
-        print("Phase 6: Running integrity audit...")
-        layout.artifacts_dir.mkdir(parents=True, exist_ok=True)
+    # Phase 7: Final post-polish narrative audit
+    if state["phase"] == "final_validation":
+        print("Phase 7: Validating final citations, sections, charts, and checkpoint...")
         rc = run_script("audit.py", [
             "--plan", str(layout.plan_path),
             "--findings-dir", str(layout.findings_dir),
-            "--output", str(layout.audit_path),
+            "--report", str(layout.report_path),
+            "--manifest", str(layout.report_manifest_path),
+            "--checkpoint", str(layout.orchestration_state_path),
+            "--output", str(layout.final_audit_path),
         ])
         if rc != 0:
             return rc
@@ -1547,6 +1828,7 @@ def _run_all(
     # Phase 7: Package
     if state["phase"] == "packaging":
         print("Phase 7: Generating artifact package...")
+        require_no_active_leases(layout)
         rc = run_script("package.py", ["--workspace", str(layout.workspace)])
         if rc != 0:
             return rc
@@ -1574,18 +1856,23 @@ def get_status(workspace: Path) -> dict[str, Any]:
     report_exists = layout.report_path.exists()
     pre_research_exists = layout.pre_research_path.exists()
     audit_exists = layout.audit_path.exists()
+    final_audit_exists = layout.final_audit_path.exists()
     package_exists = layout.package_path.exists()
 
     return {
         "phase": state.get("phase", "unknown"),
+        "mode": state.get("mode", "standard"),
         "loop": state.get("loop", 0),
         "query": state.get("query", ""),
+        "active_leases": len(active_leases(layout)),
         "started_at": state.get("started_at", ""),
         "files": {
             "pre_research": pre_research_exists,
             "plan": plan_exists,
             "report": report_exists,
             "audit": audit_exists,
+            "final_audit": final_audit_exists,
+            "report_manifest": layout.report_manifest_path.exists(),
             "package": package_exists,
         },
         "next_action": _recommend_next_action(state.get("phase", "unknown")),
@@ -1601,7 +1888,8 @@ def _recommend_next_action(phase: str) -> str:
         "merging": "Run: run-all --resume (will merge automatically)",
         "reporting": "Run: run-all --resume (will generate report automatically)",
         "polishing": "Polish the report (read report_raw.md, rewrite, save to report.md), then run: run-all --resume",
-        "auditing": "Run: run-all --resume (will audit automatically)",
+        "auditing": "Run: run-all --resume (will audit evidence automatically)",
+        "final_validation": "Run: run-all --resume (will validate the final narrative)",
         "packaging": "Run: run-all --resume (will package automatically)",
         "done": "Research complete. No further action needed.",
         "not_started": "Run: run-all --query '...' --workspace ...",
@@ -1618,12 +1906,19 @@ def main() -> int:
     # run-all
     run_parser = subparsers.add_parser("run-all", help="Run the full research pipeline")
     run_parser.add_argument("--query", "-q", help="Research query (required for first run)")
-    run_parser.add_argument("--template", "-t", default="survey",
-                          choices=["comparison", "survey", "technical", "custom"])
+    run_parser.add_argument("--template", "-t", default=None,
+                          choices=["comparison", "survey", "technical", "custom"],
+                          help="Report template (new run only)")
     run_parser.add_argument("--workspace", "-w", required=True, help="Workspace directory")
     run_parser.add_argument("--resume", action="store_true", help="Resume from last checkpoint")
     run_parser.add_argument("--skip-pre-research", action="store_true",
-                          help="Skip pre-research landscape scan phase")
+                          help="Skip landscape discovery even when currency requires it")
+    run_parser.add_argument("--discover", action="store_true", help="Force landscape discovery")
+    run_parser.add_argument("--mode", choices=["auto", *RESEARCH_MODES], default=None,
+                            help="Bounded operation mode (new run only)")
+    run_parser.add_argument("--search-tools", help="Comma-separated source selections (new run only)")
+    run_parser.add_argument("--items-per-agent", type=int, help="Assignments per child (new run only)")
+    run_parser.add_argument("--polish", action="store_true", help="Pause for optional narrative polishing (new run only)")
 
     # status
     status_parser = subparsers.add_parser("status", help="Check orchestration status")
@@ -1633,12 +1928,40 @@ def main() -> int:
 
     if args.command == "run-all":
         workspace = Path(args.workspace)
-        if not args.resume and not args.query:
-            print("Error: --query is required for first run (or use --resume)", file=sys.stderr)
-            return 1
+        new_run_values = {
+            "--query": args.query,
+            "--template": args.template,
+            "--mode": args.mode,
+            "--search-tools": args.search_tools,
+            "--items-per-agent": args.items_per_agent,
+        }
+        if args.resume:
+            conflicts = [name for name, value in new_run_values.items() if value is not None]
+            conflicts.extend(
+                name for name, enabled in (
+                    ("--discover", args.discover),
+                    ("--skip-pre-research", args.skip_pre_research),
+                    ("--polish", args.polish),
+                ) if enabled
+            )
+            if conflicts:
+                print(
+                    "Error: new-run-only flags cannot be used with --resume: "
+                    + ", ".join(conflicts), file=sys.stderr,
+                )
+                return 1
+        else:
+            if not args.query:
+                print("Error: --query is required for first run (or use --resume)", file=sys.stderr)
+                return 1
+            if args.discover and args.skip_pre_research:
+                print("Error: --discover and --skip-pre-research are mutually exclusive", file=sys.stderr)
+                return 1
         return run_all(
-            args.query or "", workspace, args.template,
+            args.query or "", workspace, args.template or "survey",
             resume=args.resume, skip_pre_research=args.skip_pre_research,
+            mode=args.mode or "auto", polish=args.polish, discover=args.discover,
+            search_tools=args.search_tools, items_per_agent=args.items_per_agent,
         )
 
     if args.command == "status":

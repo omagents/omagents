@@ -1,126 +1,86 @@
 ---
 name: privilege-escalation
-description: "Run commands that need root from non-interactive agent shells. Trigger when sudo fails, hangs, times out, is denied, or reports no TTY or askpass, and for privileged work like system package installs, /etc or /usr edits, system services, mounts, and kernel modules. Provides a probe-first chain through sudo -n, pkexec, run0, and doas."
+description: "Use when classifying privileged-command failures in non-interactive shells; only terminal/authentication mechanics permit an approved fallback, and host permission denial is terminal."
 ---
 
-# Privilege Escalation for Agent Shells
+# Privileged Commands in Agent Shells
 
-Agent shells have no TTY. A bare `sudo` command blocks on a password prompt that
-no one can type; it stalls until the tool timeout, and on OpenCode 2.3.1+ the
-timed-out command moves to the background instead of being killed, leaving the
-blocked process lingering there — and some hosts deny `sudo` patterns outright
-before the command even runs. When a command needs
-root, pick an escalation tool that works without a terminal instead of dying on
-bare `sudo`.
+Privilege mechanisms do not grant authority. The user and host must approve the **exact privileged operation**—executable, arguments, paths, and effects—before it runs. A fallback may change only how that same operation authenticates; it must never broaden, rewrite, or substitute the operation.
 
-## When to Use
+## Decision boundary
 
-- The command needs root: system package installs, writes to `/etc` or `/usr`,
-  system `systemctl` units, mounts, user/group management, privileged
-  `journalctl` reads.
-- `sudo` already failed with "a terminal is required", "no askpass program",
-  or "sudo: a password is required", or the command timed out.
-- The host's permission rules denied the `sudo` pattern.
+1. **Host permission denial is terminal.** If the host/tool permission system denies a command or elevation pattern, stop. Do not retry unchanged, spell it differently, switch from sudo to pkexec/run0/doas, or wrap it in another command. Report the denial and ask the user to approve the exact operation or run it themselves.
+2. **Authorization denial is also terminal.** “Not in sudoers”, “not authorized”, a rejected Polkit action, or a dismissed authentication prompt is not a TTY problem. Do not try another mechanism to get around it.
+3. If `command -v sudo` establishes that sudo itself is absent, continue directly to the pkexec availability check without running or classifying a sudo probe. Otherwise, consider a fallback from the initial sudo probe only for a diagnosed terminal/authentication-mechanics failure: no TTY, no askpass program, or a password-required non-interactive sudo failure. This permits checking whether the next mechanism exists; it does not permit cycling onward after an installed pkexec/run0 mechanism cannot authenticate. Keep the approved argv and targets exactly unchanged.
+4. Obtain explicit approval before high-impact operations (destructive deletion, filesystem/mount changes, account or authorization policy changes, system service changes, or similarly consequential effects) and before any mechanism that may display a GUI authentication prompt. State the exact command and impact. Approval of one operation is not standing approval for later ones.
 
-## Probe First, Then Escalate
+`sudo -n true` is only a non-interactive authentication probe. It does **not** show that the target command is authorized, safe, covered by sudoers, or approved by the user/host. Never use its success to justify a different command.
 
-Work down this chain in order:
+Mechanism absence and authentication-channel failure are different outcomes. Only an absent mechanism permits advancing to the next mechanism within the pkexec/run0/doas portion of the fallback chain. An unavailable, refused, dismissed, or unauthorized authentication channel is terminal once pkexec or run0 has been selected: stop and give the user the exact argv for manual execution. A missing binary is evidence of absence; an installed mechanism that cannot obtain authentication is not evidence that the next mechanism may be tried.
 
-```
-Does the command elevate itself (sudo, pkexec, run0, doas, su, mount, …)?
-  → Run it as-is. Never wrap a self-elevating command.
-Else does `sudo -n true` succeed (passwordless, cached, or askpass configured)?
-  → Run `sudo -n <command>`.
-Else does `command -v pkexec` find pkexec?
-  → Run `pkexec --disable-internal-agent <absolute-path> <args…>`.
-Else does `command -v run0` find run0 (systemd 256+)?
-  → Run `run0 <command>`.
-Else does `command -v doas` find doas?
-  → Run `doas -n <command>`.
+## Approved-operation fallback chain
+
+Resolve the target executable to an absolute path and preserve each argument as a separate argv element. Then, only while the decision boundary permits fallback:
+
+```text
+Is sudo absent? (Check with command -v sudo before running any sudo probe.)
+  → Continue to the pkexec availability check.
+Else does sudo -n true succeed?
+  → Run sudo -n <command>.
+Else was the failure diagnosed terminal/authentication mechanics?
+  → Continue to the pkexec availability check.
 Else
-  → Print the exact command for the user to run manually. Stop.
+  → Stop. Host, authorization, and authentication-channel denials are terminal.
+Is pkexec absent?
+  → Continue to the run0 availability check.
+Else
+  → Run pkexec --disable-internal-agent <absolute-executable> <args…> only when GUI
+    prompting is explicitly approved and a desktop agent is available. If that channel
+    is unavailable or authentication is refused/dismissed, stop; do not try run0/doas.
+Is run0 absent? (Reach this check only when pkexec is absent.)
+  → Continue to the doas availability check.
+Else
+  → Run run0 <absolute-executable> <args…> only when GUI prompting is explicitly
+    approved. An unavailable or refused authentication channel is terminal; do not try doas.
+Is doas absent?
+  → Give the user the exact argv to run manually. Stop.
+Else
+  → Run doas -n <command>. If its non-interactive authentication fails, stop for manual handoff.
 ```
 
-`sudo -n` fails fast instead of hanging: it never prompts, so it is a safe
-probe even when passwordless sudo is not configured. Check which tools exist
-with `command -v pkexec; command -v run0; command -v doas` before committing to
-one.
+Here `<command>` means the already-approved absolute executable plus its unchanged argument vector—not a shell string. Check availability with `command -v sudo`, `command -v pkexec`, `command -v run0`, and `command -v doas`; never infer availability from the OS alone.
 
 ## pkexec Rules
 
-`pkexec` escalates through Polkit, which shows a GUI password dialog the human
-at the machine can approve — no terminal required. To use it correctly:
-
-- **Pin the exact executable with an absolute path.** pkexec resets the child
-  to a minimal safe environment whose `PATH` differs from yours, and the
-  Polkit approval dialog shows the fully resolved program — so make the
-  target unambiguous: resolve it first with `command -v pacman`, then run
-  `pkexec /usr/bin/pacman -Syu`.
-- **Pipes and redirections run as the calling user, not root.**
-  `pkexec echo 'value' > /etc/example.conf` fails or writes a user-owned file.
-  Write root files with `tee`:
-
-  ```bash
-  printf '%s\n' 'net.ipv4.ip_forward = 1' | pkexec tee /etc/sysctl.d/99-forward.conf
-  ```
-
-- **Compound commands** (pipes, redirections, `&&`) run as one root shell:
-
-  ```bash
-  pkexec sh -c 'cp /etc/hosts /etc/hosts.bak && printf "%s\n" "10.0.0.5 host" >> /etc/hosts'
-  ```
-
-- **Always pass `--disable-internal-agent`.** Without a polkit agent,
-  pkexec registers its own textual agent that prompts on the controlling
-  TTY — so in a shell that happens to inherit a TTY, plain `pkexec …` can
-  block on a password prompt, the exact hang this skill exists to avoid.
-  With the flag, pkexec either prompts through the desktop's GUI polkit
-  agent or fails immediately. If a pkexec invocation ever visibly waits
-  for input, abandon it rather than letting it stall until the timeout —
-  newer OpenCode hosts keep timed-out commands running in the background.
-- A polkit authentication agent must be running for the GUI prompt to
-  appear, which is typical on desktop sessions. Headless servers and plain
-  SSH sessions usually have none — pkexec fails there; fall through to
-  `run0`, `doas`, or the manual step.
-- GUI applications are not launchable under pkexec (`DISPLAY` and `XAUTHORITY`
-  are dropped); it is for commands, not desktop apps.
+`pkexec --disable-internal-agent` avoids its terminal agent but may use a desktop GUI agent, so it requires the GUI approval above. Pin the approved executable's absolute path and pass each argument separately. If pkexec is present but its GUI agent or authentication channel is unavailable, or authentication is refused/dismissed, stop; never proceed from pkexec to run0 (or doas) to seek a different prompt. Advancing to run0 is permitted only when `command -v pkexec` established that pkexec itself is absent.
 
 ## run0 and doas
 
-- `run0` is systemd's replacement for `sudo` (systemd 256+). It authenticates
-  through the same Polkit machinery as pkexec but keeps a saner environment
-  and resolves the command by name, so no absolute-path pinning is needed.
-  Use it when `sudo -n` fails but a polkit agent exists.
-- `doas` is the OpenBSD-style alternative, configured in `/etc/doas.conf`.
-  `doas -n` is its non-interactive form.
+`run0` can also authenticate through Polkit and needs the same GUI approval. Run `doas -n <command>` only through the approved branch above; like `sudo -n`, it fails rather than prompting.
+
+## argv, redirection, and files
+
+Prefer one absolute executable with an argv array. **Do not use root `sh -c`, `bash -c`, `eval`, or a compound shell script** to recreate pipes, redirection, `&&`, variable expansion, or globbing. Those forms hide the real operation and make approval ambiguous.
+
+Shell pipes and redirections outside the elevated argv still run as the calling user. Split the workflow into explicit steps and elevate only the operation that needs root. For example, after approval of that exact write:
+
+```bash
+printf '%s\n' 'net.ipv4.ip_forward = 1' | pkexec --disable-internal-agent /usr/bin/tee /etc/sysctl.d/99-forward.conf
+```
+
+Here `printf` runs as the user and only `/usr/bin/tee` receives the approved elevated argv. For more involved input, create and inspect an unprivileged temporary file first, then request approval for one exact `install` or `cp` argv. Never widen a file-write approval into a root shell.
 
 ## Never
 
-- **Never bare interactive `sudo`** in an agent shell — it blocks on a prompt
-  until the tool timeout and then lingers as a background task on newer
-  OpenCode hosts instead of dying. If `sudo -n` fails, move down the chain.
-- **Never pipe or embed a password**: `echo '<password>' | sudo -S …` leaks the
-  secret into logs and history. If the user offers a password, refuse it and
-  use a tool with a proper prompt instead.
-- **Never edit sudoers or add NOPASSWD policy** just to unblock an agent — a
-  permanent security weakening is not a fix for a convenience problem.
-- **Never double-wrap**: `sudo pkexec …`, `pkexec sudo …`, or `run0 doas …`
-  stack prompts and fail.
-- **Never run destructive root commands** (`rm -rf`-class) without quoting the
-  exact command to the user first and getting confirmation.
+- Never launch or retry an unchanged bare interactive `sudo` command from a non-interactive shell; convert only the already-approved operation to `sudo -n`, or stop.
+- Never pipe, embed, request, or log a password. A supplied password is not authorization to bypass the host.
+- Never edit sudoers, Polkit rules, doas configuration, or add NOPASSWD to make an agent command work.
+- Never double-wrap mechanisms (`sudo pkexec …`, `pkexec sudo …`, `run0 doas …`).
+- Never launch a GUI application through an elevation mechanism without explicit approval for that exact application and action. `pkexec` commonly drops GUI session variables; do not work around that by forwarding credentials or session secrets.
+- Never retry in a loop or convert an authorization/permission denial into a different mechanism.
 
-## Platform Notes
+## Platform and manual handoff
 
-- **macOS**: only `sudo` exists. If `sudo -n` fails, hand the command to the
-  user.
-- **Windows**: no pkexec, run0, or doas. Privileged commands need an elevated
-  shell the agent cannot open — always hand the command to the user.
-- **Linux without a desktop session**: pkexec and run0 usually cannot prompt.
-  Fall through to the manual step rather than looping.
+On macOS, a failed non-interactive sudo normally means manual handoff. On Windows, request an elevated shell from the user rather than inventing a Unix fallback. On headless Linux, do not assume a Polkit GUI agent exists.
 
-## When Every Tool Fails
-
-Print the exact command — absolute path, full arguments — for the user to run
-in their own terminal, then stop. Do not retry escalation attempts in a loop:
-each one either fails immediately (already probed) or hangs (already the
-failure mode this skill avoids).
+If no approved non-interactive route works, print the absolute executable and every argument exactly for the user to run in their own terminal, then stop.

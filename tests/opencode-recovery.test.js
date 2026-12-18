@@ -8,7 +8,7 @@ import { importModule } from "./import-module.js"
 const ROOT = path.resolve(import.meta.dirname, "..")
 const PARALLEL_PATH = path.join(ROOT, "packages", "opencode", "src", "parallel.js")
 const SENTINEL = "SENTINEL: omagents-job-board-v1"
-const BOOTSTRAP = "<EXTREMELY_IMPORTANT>\nYou have superpowers."
+const BOOTSTRAP = "<OmAgents_Skill_Routing>"
 
 function boardPart(message) {
   return message.content.find(

@@ -1,132 +1,44 @@
 ---
 name: tech-debt-audit
-description: "Systematically audit a codebase for technical debt using a durable loop workflow. Each audit category is scanned, findings collected, and recorded before moving to the next. Trigger when the user says 'tech debt audit', 'audit code', 'code health check'."
+description: "Read-only technical-debt assessment using independent collectors and versioned findings.json evidence for refactor, cleanup, or dead-code planning. Trigger for 'tech debt audit', 'audit code', or 'code health check'."
 ---
 
-# Tech Debt Audit (Loop Engine)
+# Tech Debt Audit
 
-Systematically scan a codebase for technical debt using a durable task queue. Each audit category is scanned independently, findings are collected, and a prioritized report is generated.
+Assess without fixing. Source edits, dependency updates, formatting, automatic issue creation, and external writes are outside this mode. The durable deliverable is validated `findings.json` with collector provenance; the other maintenance modes can consume its findings after applying their own evidence and approval gates.
 
-## When to Use
+## Collector rules
 
-- User says "tech debt audit", "audit code", "code health check"
-- Before a major refactoring
-- Sprint planning for debt paydown
-- Periodic code health assessment
+- Run independent collectors in parallel only when that adds value, such as dependency metadata alongside source inspection. A small single-category audit stays inline; no subagent fan-out by default.
+- TODO/FIXME findings need exact locations, context, and an actionable consequence. Use history only as supporting evidence.
+- Duplication requires matching normalized AST/token blocks with exact locations and sizes. Never invent a repeated-pattern metric from a search phrase.
+- Complexity requires a parser or project tool that reports a real metric and symbol location. Declaration counts and nearby-line searches are not complexity measurements.
+- Dependency findings need actual tool output, current/requested versions, and security/support evidence where claimed. Do not install or update anything.
+- Test coverage comes only from executed tests or a coverage tool. Source/test filename comparisons and declaration counts do not establish missing tests; when no executed evidence exists, report `coverage-not-measured`, not a coverage percentage or a missing-test count.
+- Collector failure or an unavailable tool is explicit `failed`/`not-available`, never zero findings or silent success.
 
-## Audit Categories (Reference)
+## Lifecycle
 
-| Category | What to scan | Severity calibration |
-|----------|-------------|---------------------|
-| TODO/FIXME | `grep -rn "TODO\|FIXME\|HACK\|XXX"` | Critical if security/data, High if blocking, Medium otherwise |
-| Code duplication | Similar function signatures, copy-pasted blocks | High if > 20 lines duplicated, Medium otherwise |
-| Complex functions | > 50 lines, > 4 nesting, > 5 params | High if > 100 lines, Medium if > 50 |
-| Outdated dependencies | `npm outdated` / `pip list --outdated` | High if security patch available, Low otherwise |
-| Missing tests | Source files without test files | High for core modules, Low for utilities |
-| Inconsistent patterns | Mixed naming, import styles, error handling | Low unless widespread |
+1. **Inspect read-only.** Define scope and select only useful collectors. Record exact argv and unique stdout/stderr log paths for every CLI collector; host search/read tools may supply leads but cannot become same-operation verified collector evidence.
+2. **Execute collectors, not fixes.** Gather independent evidence concurrently where safe, before typing findings from it. Keep reads within the approved scope and do not run commands that mutate lockfiles, sources, services, or remote systems. Retain each log's SHA-256 and record collector failure or unavailability instead of inventing successful evidence.
+3. **Produce typed findings and the exact plan input.** Use `schemaVersion: 1`, `kind: "code-maintenance-findings"`, `mode: "tech-debt-audit"`, `findings`, a non-empty `collectors` array, no `executionCommands`, and ordered read-only `commands` for final checks. Each collector has `id`, `required`, `status` (`completed`, `failed`, or `not-available`), exact `argv`, and `detail` when not completed. A completed collector also retains `logs: {stdout, stderr, stdoutSha256, stderrSha256}` with unique paths relative to the findings document. Each finding has `id`, `type`, `path`, `summary`, non-empty `evidence`, a proposed `action`, `changeClass`, and complete `risk`. Use critical severity only for demonstrated security/data impact; do not manufacture an overall health score.
+4. **Validate and plan.**
 
-## Loop Workflow
+   ```bash
+   node "<omagents-core>/skills/_shared/scripts/code_maintenance_runner.js" validate .omagents/code-maintenance/findings.json
+   node "<omagents-core>/skills/_shared/scripts/code_maintenance_runner.js" plan .omagents/code-maintenance/findings.json .omagents/code-maintenance/plan.json
+   ```
 
-### Phase 1: Build Task Queue
+   Audit plan entries are always `report-only`. The plan retains every required collector ID, exact argv, declared status, and log/hash evidence; rebuilding rejects swapped commands or missing evidence. Declarative statuses and review/approval labels are not independently authenticated.
+5. **Run collectors, checks, and recording in one trusted operation.**
 
-Initialize the loop with one task per audit category:
+   ```bash
+   node "<omagents-core>/skills/_shared/scripts/code_maintenance_runner.js" run-and-record .omagents/code-maintenance/plan.json .omagents/code-maintenance/verification-<attempt>.json .omagents/code-maintenance/result-<attempt>.json
+   ```
 
-```bash
-loop_engine.py init tech-debt-audit '[
-  {"category": "todo-fixme", "description": "Scan for TODO/FIXME/HACK comments"},
-  {"category": "duplication", "description": "Find duplicated code blocks"},
-  {"category": "complexity", "description": "Identify complex functions"},
-  {"category": "dependencies", "description": "Check for outdated dependencies"},
-  {"category": "missing-tests", "description": "Find source files without tests"},
-  {"category": "inconsistencies", "description": "Detect inconsistent patterns"}
-]'
-```
+   The runner rebuilds the plan, preallocates fresh unique logs, reexecutes each exact collector argv before the ordered checks, and requires fresh stdout/stderr hashes to match the retained collector evidence. Every required collector must be declared and actually completed with matching evidence; failed, unavailable, unrun, swapped, or missing-log collectors make the audit `partial` or otherwise non-successful, never `verified`. Any project artifact mutation by an audit fails. Final disk state is re-snapshotted immediately before recording. Use a new no-clobber destination per attempt. Offline `record-result` intake remains `self-reported` at best and cannot verify hand-written JSON.
 
-### Phase 2: Execute Loop
+   Root-wide observation is mandatory with only `.git`, `node_modules`, and exact predetermined evidence files ignored. Logs, final bytes, symlink targets, and supported file identities are validated. Every leader close triggers bounded process-tree inspection and graceful/forced cleanup before snapshots; surviving descendants and deadline failures are non-success, and This version cannot produce verified results on Windows: every executed command fails closed because reliable post-leader tree-lifetime proof is unavailable.
+6. **Report and hand off.** Prioritize by demonstrated impact and confidence, with paths/lines and remediation hypotheses clearly labeled as proposals. Label an audit partial whenever any required collector is incomplete. Observed checks and hashes are not semantic proof; without OS confinement they describe observed artifacts only, not every process, network, remote, or filesystem side effect. To feed another mode, copy selected findings, change `mode`, revalidate, and gather any additional required evidence. Dead-code handoff still needs all four reachability dimensions, and audit findings never become automatic edits.
 
-Repeat until `next` returns `null`:
-
-**Step 1: Get next task**
-```bash
-loop_engine.py next tech-debt-audit
-```
-
-If output is `null`, go to Phase 3.
-
-**Step 2: Scan for the category**
-
-Execute the appropriate scan:
-
-```bash
-# TODO/FIXME
-grep -rn "TODO\|FIXME\|HACK\|XXX\|WORKAROUND" --include="*.py" --include="*.ts" --include="*.js" --include="*.go" --include="*.rs" --include="*.java"
-
-# Complex functions (Python example)
-grep -n "def " --include="*.py" -A 50 | head -100
-
-# Outdated dependencies
-npm outdated 2>/dev/null || pip list --outdated 2>/dev/null || true
-
-# Missing tests
-glob "**/*.{py,ts,js}"
-# Compare source files with test file patterns
-```
-
-**Step 3: Collect findings**
-
-For each finding, record:
-- File path and line number
-- What was found
-- Severity (Critical/High/Medium/Low)
-- Age (use `git blame` for TODOs)
-
-**Step 4: Record result**
-
-```bash
-loop_engine.py complete tech-debt-audit <id> "Found 12 TODOs (2 High, 7 Medium, 3 Low), 3 FIXMEs (1 Critical)"
-```
-
-If the scan fails:
-```bash
-loop_engine.py fail tech-debt-audit <id> "Could not run npm outdated: package.json not found"
-```
-
-### Phase 3: Report
-
-```bash
-loop_engine.py summary tech-debt-audit
-```
-
-Generate a consolidated report:
-
-```
-## Tech Debt Audit Report
-
-**Overall Health:** [Good/Fair/Poor/Critical]
-
-| Category | Findings | Severity |
-|----------|----------|----------|
-| TODO/FIXME | 15 items | 1 Critical, 2 High, 12 Medium |
-| Code Duplication | 5 blocks | 2 High, 3 Medium |
-| Complex Functions | 8 functions | 3 High, 5 Medium |
-| Outdated Dependencies | 4 packages | 1 High, 3 Low |
-| Missing Tests | 12 files | 5 High, 7 Low |
-| Inconsistent Patterns | 3 issues | 3 Low |
-
-### Prioritized Action Items
-
-1. [CRITICAL] Fix race condition in src/cache.py:15 (FIXME, 3 months old)
-2. [HIGH] Add rate limiting in src/auth.py:42 (TODO, 6 months old)
-3. [HIGH] Add tests for 5 core modules
-4. [MEDIUM] Refactor 3 functions over 100 lines
-5. [LOW] Update 3 outdated dependencies
-```
-
-## Rules
-
-- **Don't fix anything during the audit** - this is assessment only
-- **Use git blame** to age TODOs and understand context
-- **Be specific** - "refactor auth module" is not actionable; "split authenticate() into 3 functions" is
-- **Include file paths and line numbers** for every finding
-- **If a category has no findings**, mark complete with "no issues found"
-- **Prioritize by risk** - security/data issues are always Critical
+Small audits do not initialize `loop_engine`. Large read-only scans should checkpoint collector outputs and findings rather than create an execution queue. A follow-up mutation campaign is appropriate only when its own `plan.campaign.required` is true and the work is genuinely large and multi-target.

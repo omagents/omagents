@@ -10,12 +10,27 @@ import argparse
 import json
 import re
 import sys
+import uuid
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from evidence import (
+    evidence_fingerprint,
+    load_findings,
+    require_fresh_evidence_audit,
+)
 from layout import ResearchLayout
+from leases import (
+    _atomic_write as atomic_write_json,
+    _atomic_write_bytes,
+    _restore_file,
+    reconcile_completion_state,
+    require_no_active_leases,
+)
+from plan import validate_plan_identities
+from validate import _source_reference, _usable_value
 
 try:
     from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -53,28 +68,6 @@ def load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def load_findings(findings_dir: Path) -> list[dict[str, Any]]:
-    """Load all findings JSON files from a directory."""
-    if not findings_dir.exists():
-        return []
-
-    findings: list[dict[str, Any]] = []
-    for path in sorted(findings_dir.glob("*.json")):
-        if path.name.endswith("_merged.json") or path.name == "merged.json":
-            continue
-        try:
-            data = load_json(path)
-        except json.JSONDecodeError:
-            continue
-
-        if isinstance(data, dict):
-            findings.append(data)
-        elif isinstance(data, list):
-            findings.extend(data)
-
-    return findings
-
-
 def load_gap_report(workspace: Path) -> dict[str, Any] | None:
     layout = ResearchLayout.resolve(workspace)
     candidates = [layout.gap_path]
@@ -89,40 +82,62 @@ def load_gap_report(workspace: Path) -> dict[str, Any] | None:
     return None
 
 
-def collect_sources(findings: list[dict[str, Any]]) -> dict[str, list[str]]:
-    """Collect web URLs, GitHub repos, and code files from findings."""
-    web_urls: list[str] = []
-    github_repos: list[str] = []
-    code_files: list[str] = []
-
+def build_citation_index(
+    findings: list[dict[str, Any]],
+    plan: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, str]], dict[tuple[str, int], str]]:
+    """Assign stable IDs only to evidence that can actually be rendered."""
+    entries: list[dict[str, str]] = []
+    by_source: dict[str, str] = {}
+    by_entry: dict[tuple[str, int], str] = {}
+    field_ids = {
+        field.get("id") for field in (plan or {}).get("fields", [])
+        if isinstance(field, dict)
+    }
+    item_ids = {
+        item.get("id") for item in (plan or {}).get("items", [])
+        if isinstance(item, dict)
+    }
     for finding in findings:
-        ftype = finding.get("type", "web")
-        for item in finding.get("findings", []):
-            if ftype == "web":
-                url = item.get("source")
-                if url and url not in web_urls:
-                    web_urls.append(url)
-            elif ftype == "github":
-                repo = item.get("repo")
-                url = item.get("url")
-                if repo and repo not in github_repos:
-                    github_repos.append(repo)
-                if not repo and url and url not in web_urls:
-                    web_urls.append(url)
-            elif ftype == "codebase":
-                file_path = item.get("file")
-                if file_path and file_path not in code_files:
-                    code_files.append(file_path)
+        task_id = str(finding.get("task_id", "unknown"))
+        source_type = str(finding.get("type", "web"))
+        for index, entry in enumerate(finding.get("findings", [])):
+            if not isinstance(entry, dict) or entry.get("uncertain") is True:
+                continue
+            if plan is not None:
+                if finding.get("item_id") not in item_ids:
+                    continue
+                field_data = entry.get("field_data", {})
+                if not isinstance(field_data, dict) or not any(
+                    field_id in field_ids and _usable_value(value)
+                    for field_id, value in field_data.items()
+                ):
+                    continue
+            source = _source_reference(entry, source_type)
+            if not source:
+                continue
+            citation_id = by_source.get(source)
+            if citation_id is None:
+                citation_id = f"S{len(entries) + 1}"
+                by_source[source] = citation_id
+                entries.append({"id": citation_id, "source": source, "type": source_type})
+            by_entry[(task_id, index)] = citation_id
+    return entries, by_entry
 
+
+def collect_sources(findings: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Retain the legacy source-list helper for standalone consumers."""
+    citations, _ = build_citation_index(findings)
     return {
-        "web": web_urls,
-        "github": github_repos,
-        "codebase": code_files,
+        source_type: [entry["source"] for entry in citations if entry["type"] == source_type]
+        for source_type in ("web", "github", "codebase")
     }
 
 
 def build_item_field_data(
-    plan: dict[str, Any], findings: list[dict[str, Any]]
+    plan: dict[str, Any],
+    findings: list[dict[str, Any]],
+    citation_entries: dict[tuple[str, int], str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Build data[item_id][field_id] from raw findings."""
     field_ids = {f["id"] for f in plan.get("fields", [])}
@@ -135,30 +150,39 @@ def build_item_field_data(
         if item_id not in data:
             data[item_id] = {}
 
-        for entry in finding.get("findings", []):
+        for entry_index, entry in enumerate(finding.get("findings", [])):
+            if entry.get("uncertain") is True:
+                continue
             field_data = entry.get("field_data", {})
             if not isinstance(field_data, dict):
                 continue
 
             relevance = entry.get("relevance", "medium")
-            source = entry.get("source") or entry.get("url") or entry.get("file") or "unknown"
+            source = _source_reference(entry, finding.get("type")) or "unknown"
 
             for fid, value in field_data.items():
-                if fid not in field_ids:
-                    continue
-                if not value or (isinstance(value, str) and "[uncertain]" in value):
+                if fid not in field_ids or not _usable_value(value):
                     continue
 
                 cell = data[item_id].setdefault(
                     fid,
                     {
                         "values": [],
+                        "statements": [],
                         "sources": [],
                         "relevance_scores": [],
                         "conflicts": [],
                     },
                 )
                 cell["values"].append(value)
+                citation_id = (citation_entries or {}).get(
+                    (str(finding.get("task_id", "unknown")), entry_index)
+                )
+                cell["statements"].append({
+                    "value": value,
+                    "source": source,
+                    "citation_id": citation_id,
+                })
                 if source not in cell["sources"]:
                     cell["sources"].append(source)
                 cell["relevance_scores"].append(relevance)
@@ -171,12 +195,11 @@ def assess_confidence(
     relevance_scores: list[str],
     config: dict[str, Any] | None = None,
 ) -> str:
-    """Assess confidence based on sources, relevance, and cross-source agreement.
+    """Compute a mechanical evidence-strength label, not semantic independence.
 
-    Dimensions:
-    - Source count: more independent sources = higher confidence
-    - Relevance: higher average relevance = higher confidence
-    - Cross-source agreement: multiple sources with consistent data = bonus
+    Source counts use distinct references only. Relevance labels come from the
+    evidence writer. No conflict, agreement, or source independence is inferred;
+    the legacy ``cross_source_bonus`` weight is only a multi-source count bonus.
     """
     cfg = config or {}
     weights = cfg.get("confidence_weights", {})
@@ -219,10 +242,12 @@ def assess_confidence(
 
 
 def build_enriched_items(
-    plan: dict[str, Any], findings: list[dict[str, Any]]
+    plan: dict[str, Any],
+    findings: list[dict[str, Any]],
+    citation_entries: dict[tuple[str, int], str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build a list of items enriched with field data."""
-    raw = build_item_field_data(plan, findings)
+    """Build items while preserving every statement's source identity."""
+    raw = build_item_field_data(plan, findings, citation_entries)
     fields = {f["id"]: f for f in plan.get("fields", [])}
     config = plan.get("config", {})
 
@@ -233,29 +258,32 @@ def build_enriched_items(
 
         enriched_fields: dict[str, Any] = {}
         for fid, field in fields.items():
-            cell = item_data.get(fid, {"values": [], "sources": [], "relevance_scores": [], "conflicts": []})
+            cell = item_data.get(fid, {"values": [], "statements": [], "sources": [], "relevance_scores": [], "conflicts": []})
             values = cell.get("values", [])
             sources = cell.get("sources", [])
             relevance_scores = cell.get("relevance_scores", [])
 
-            # Merge all unique values into a single coherent text
-            unique_values: list[str] = []
-            seen: set[str] = set()
-            for v in values:
-                vs = str(v).strip()
-                if vs and vs not in seen:
-                    seen.add(vs)
-                    unique_values.append(vs)
-
-            if unique_values:
-                primary = max(unique_values, key=len)
-                others = [v for v in unique_values if v != primary]
-                if others:
-                    value = primary + "\n\n**Supplemental**:\n" + "\n".join(f"- {v}" for v in others)
-                else:
-                    value = primary
-            else:
-                value = "_No data_"
+            statements: list[str] = []
+            statement_records: list[dict[str, Any]] = []
+            citation_ids: list[str] = []
+            seen: set[tuple[str, str]] = set()
+            for statement in cell.get("statements", []):
+                text = str(statement["value"]).strip()
+                citation_id = statement.get("citation_id")
+                key = (text, citation_id or statement.get("source", ""))
+                if not text or key in seen:
+                    continue
+                seen.add(key)
+                rendered = f"{text} [{citation_id}]" if citation_id else text
+                statements.append(rendered)
+                statement_records.append({
+                    "text": text,
+                    "rendered": rendered,
+                    "citation_ids": [citation_id] if citation_id else [],
+                })
+                if citation_id and citation_id not in citation_ids:
+                    citation_ids.append(citation_id)
+            value = "\n\n".join(statements) if statements else "_No source-backed data; see gaps/outcomes._"
 
             # Short value for comparison table (word-aware truncation, single line)
             short_value = str(value).replace("\n", " ").replace("\r", "")
@@ -276,6 +304,8 @@ def build_enriched_items(
                 "short_value": short_value,
                 "confidence": assess_confidence(sources, relevance_scores, config),
                 "sources": sources,
+                "citation_ids": citation_ids,
+                "statement_records": statement_records,
                 "conflicts": [],
                 "covered": len(values) > 0,
             }
@@ -304,12 +334,11 @@ def calculate_coverage(plan: dict[str, Any], enriched_items: list[dict[str, Any]
     return covered / total if total > 0 else 1.0
 
 
-def build_sources_context(sources: dict[str, list[str]]) -> dict[str, Any]:
-    """Wrap source lists for the template."""
+def build_sources_context(citations: list[dict[str, str]]) -> dict[str, Any]:
+    """Group stable citation records for report source definitions."""
     return {
-        "web": sources["web"],
-        "github": sources["github"],
-        "codebase": sources["codebase"],
+        source_type: [entry for entry in citations if entry["type"] == source_type]
+        for source_type in ("web", "github", "codebase")
     }
 
 
@@ -339,32 +368,40 @@ def generate_cross_cutting_insights(findings: list[dict[str, Any]]) -> dict[str,
                 words[word.lower()] += 1
         keywords = [word for word, _ in words.most_common(10)]
 
-    total = sum(relevance_counts.values())
-    high_pct = (relevance_counts.get("high", 0) / total * 100) if total else 0
-
     return {
         "source_distribution": dict(source_type_counts),
         "relevance_distribution": dict(relevance_counts),
         "keywords": keywords,
-        "consensus": high_pct >= 50,
-        "high_relevance_pct": high_pct,
     }
 
 
-def generate_report(
+def _render_report(
     plan: dict[str, Any],
     findings: list[dict[str, Any]],
     output_path: Path,
+    evidence_audit_fingerprint: dict[str, Any],
+    manifest_path: Path,
 ) -> str:
-    """Generate a Markdown report from a plan and findings."""
+    """Render report and manifest into caller-selected staging paths."""
     template_name = plan.get("template", "survey")
     template_path = TEMPLATES_DIR / f"{template_name}.md.tmpl"
     if not template_path.exists():
         template_path = TEMPLATES_DIR / "survey.md.tmpl"
 
-    enriched_items = build_enriched_items(plan, findings)
+    layout = ResearchLayout.resolve(output_path.parent)
+    if evidence_audit_fingerprint is None:
+        if layout.legacy:
+            evidence_audit_fingerprint = evidence_fingerprint(
+                layout.plan_path, layout.findings_dir, run_id=layout.run_id
+            )
+        else:
+            evidence_audit_fingerprint = require_fresh_evidence_audit(
+                layout.audit_path, layout.plan_path, layout.findings_dir,
+                run_id=layout.run_id,
+            )
+    citations, citation_entries = build_citation_index(findings, plan)
+    enriched_items = build_enriched_items(plan, findings, citation_entries)
     coverage = calculate_coverage(plan, enriched_items)
-    sources = collect_sources(findings)
     insights = generate_cross_cutting_insights(findings)
     gaps_report = load_gap_report(output_path.parent)
 
@@ -394,7 +431,7 @@ def generate_report(
         )
     if source_donut:
         svg_charts["source_donut"] = source_donut(
-            len(sources["web"]), len(sources["github"]), len(sources["codebase"])
+            *(sum(entry["type"] == source_type for entry in citations) for source_type in ("web", "github", "codebase"))
         )
     if confidence_bars:
         svg_charts["confidence_bars"] = confidence_bars(confidence_counts)
@@ -409,8 +446,6 @@ def generate_report(
 
     # Load audit report if it exists (try canonical path first, then legacy root)
     audit_report: dict[str, Any] | None = None
-    workspace = output_path.parent
-    layout = ResearchLayout.resolve(workspace)
     audit_candidates = [layout.audit_path]
     if layout.legacy:
         audit_candidates.append(layout.storage_dir / "audit_report.json")
@@ -436,12 +471,17 @@ def generate_report(
         "items": enriched_items,
         "fields": plan.get("fields", []),
         "coverage": coverage,
-        "sources": build_sources_context(sources),
+        "sources": build_sources_context(citations),
+        "citations": citations,
         "insights": insights,
         "gaps": gaps_report.get("gaps", []) if gaps_report else [],
         "total_findings": sum(len(f.get("findings", [])) for f in findings),
         "svg": svg_charts,
         "audit": audit_report,
+        "semantic_review": (
+            audit_report.get("semantic_review", {}).get("content")
+            if audit_report else None
+        ),
         "report_date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         "report_date_human": datetime.now(timezone.utc).strftime("%B %Y"),
     }
@@ -450,12 +490,139 @@ def generate_report(
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(report, encoding="utf-8")
+    detailed_heading = (
+        "## Architecture and Implementation"
+        if template_name == "technical" else "## Detailed Findings"
+    )
+    rendered_items = []
+    field_citations = []
+    statement_citations = []
+    for item_index, item in enumerate(enriched_items, 1):
+        rendered_items.append({
+            "item_id": item["id"],
+            "item_index": item_index,
+            "item_heading": f"### {item_index}. {item['name']}",
+        })
+        for field_index, field in enumerate(plan.get("fields", []), 1):
+            field_data = item["fields"][field["id"]]
+            field_citations.append({
+                "item_id": item["id"],
+                "field_id": field["id"],
+                "item_index": item_index,
+                "field_index": field_index,
+                "item_heading": f"### {item_index}. {item['name']}",
+                "field_heading": f"#### {field['name']}",
+                "citation_ids": list(field_data["citation_ids"]),
+            })
+            for statement_index, statement in enumerate(field_data["statement_records"], 1):
+                statement_citations.append({
+                    "statement_id": f"{item['id']}/{field['id']}/{statement_index}",
+                    "statement_index": statement_index,
+                    "item_id": item["id"],
+                    "field_id": field["id"],
+                    "text": statement["text"],
+                    "rendered": statement["rendered"],
+                    "citation_ids": list(statement["citation_ids"]),
+                })
+    manifest = {
+        "version": 2,
+        "run_id": layout.run_id,
+        "project_root": str(layout.project_root),
+        "evidence_fingerprint": evidence_audit_fingerprint,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "required_sections": [
+            "## Executive Summary",
+            detailed_heading,
+            "## Cross-Cutting Insights",
+            "## Open Questions / Gaps",
+            "## Sources",
+        ],
+        "chart_blocks": [block for block in svg_charts.values() if block],
+        "citation_ids": [entry["id"] for entry in citations],
+        "citations": citations,
+        "rendered_items": rendered_items,
+        "field_citations": field_citations,
+        "statement_citations": statement_citations,
+        "evidence_count": len(statement_citations),
+    }
+    atomic_write_json(manifest_path, manifest)
+    return report
 
-    # Log provenance
-    if log_event:
-        log_event(output_path.parent, "report_generated",
-                  output=str(output_path.name), template=template_name)
 
+def _staging_path(path: Path) -> Path:
+    return path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+
+
+def _discard_staging(*paths: Path) -> None:
+    for path in paths:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _commit_output_pair(
+    output_path: Path,
+    manifest_path: Path,
+    staged_report: Path,
+    staged_manifest: Path,
+) -> None:
+    original_report = output_path.read_bytes() if output_path.exists() else None
+    original_manifest = manifest_path.read_bytes() if manifest_path.exists() else None
+    try:
+        _atomic_write_bytes(output_path, staged_report.read_bytes())
+        _atomic_write_bytes(manifest_path, staged_manifest.read_bytes())
+    except Exception:
+        try:
+            _restore_file(output_path, original_report)
+            _restore_file(manifest_path, original_manifest)
+        except Exception as rollback_error:
+            raise ValueError(f"Report commit failed and rollback failed: {rollback_error}") from rollback_error
+        raise
+
+
+def generate_report(
+    plan: dict[str, Any],
+    findings: list[dict[str, Any]],
+    output_path: Path,
+    evidence_audit_fingerprint: dict[str, Any] | None = None,
+    manifest_path: Path | None = None,
+    log_provenance: bool = True,
+) -> str:
+    """Generate and transactionally promote a report with its exact manifest."""
+    layout = ResearchLayout.resolve(output_path.parent)
+    if evidence_audit_fingerprint is None:
+        if layout.legacy:
+            evidence_audit_fingerprint = evidence_fingerprint(
+                layout.plan_path, layout.findings_dir, run_id=layout.run_id
+            )
+        else:
+            evidence_audit_fingerprint = require_fresh_evidence_audit(
+                layout.audit_path, layout.plan_path, layout.findings_dir,
+                run_id=layout.run_id,
+            )
+    actual_manifest_path = manifest_path or layout.report_manifest_path
+    staged_report = _staging_path(output_path)
+    staged_manifest = _staging_path(actual_manifest_path)
+    try:
+        report = _render_report(
+            plan, findings, staged_report, evidence_audit_fingerprint, staged_manifest
+        )
+        if not layout.legacy:
+            require_fresh_evidence_audit(
+                layout.audit_path, layout.plan_path, layout.findings_dir,
+                run_id=layout.run_id,
+            )
+        _commit_output_pair(
+            output_path, actual_manifest_path, staged_report, staged_manifest
+        )
+    finally:
+        _discard_staging(staged_report, staged_manifest)
+    if log_event and log_provenance:
+        log_event(
+            output_path.parent, "report_generated",
+            output=str(output_path.name), template=plan.get("template", "survey"),
+        )
     return report
 
 
@@ -478,13 +645,39 @@ def main() -> None:
     if not isinstance(plan, dict) or plan.get("version") != 2:
         print("Error: plan.json must be v2 schema", file=sys.stderr)
         sys.exit(1)
+    validate_plan_identities(plan)
+    layout = ResearchLayout.resolve(output_path.parent)
+    reconcile_completion_state(layout)
+    require_no_active_leases(layout)
+    fingerprint = require_fresh_evidence_audit(
+        layout.audit_path, plan_path, findings_dir, run_id=layout.run_id
+    )
 
     findings = load_findings(findings_dir)
 
     if not findings:
         print(f"Warning: no findings found in {findings_dir}", file=sys.stderr)
 
-    generate_report(plan, findings, output_path)
+    staged_report = _staging_path(output_path)
+    staged_manifest = _staging_path(layout.report_manifest_path)
+    try:
+        generate_report(
+            plan, findings, staged_report, fingerprint,
+            manifest_path=staged_manifest, log_provenance=False,
+        )
+        require_fresh_evidence_audit(
+            layout.audit_path, plan_path, findings_dir, run_id=layout.run_id
+        )
+        _commit_output_pair(
+            output_path, layout.report_manifest_path, staged_report, staged_manifest
+        )
+    finally:
+        _discard_staging(staged_report, staged_manifest)
+    if log_event:
+        log_event(
+            output_path.parent, "report_generated",
+            output=str(output_path.name), template=plan.get("template", "survey"),
+        )
     print(f"Report written to {output_path}")
 
 

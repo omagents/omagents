@@ -19,6 +19,7 @@ const SERVER_EXPOSURE = {
 const SERVER_DESCRIPTIONS = {
   websearch:
     "OmAgents Search Proxy: generic search and single-URL fetch with automatic Exa, Keenable, and You.com fallback.",
+  exa: "Exa web search and page content extraction through the direct Exa MCP endpoint.",
   agentmemory: "Persistent agent memory tools. Load its tools before use.",
   codegraph: "Code knowledge graph: symbols, call paths, and blast radius.",
   context7: "Current library and framework documentation.",
@@ -51,12 +52,17 @@ export function toPiMcpConfig(definition) {
 export function registerPiMcp(pi, { env = process.env, core } = {}) {
   if (typeof pi?.registerMcpServer !== "function") return []
   const servers = core.resolveMcpServers({ env })
+  const provider = env.OMAGENTS_SEARCH_PROVIDER || "auto"
   const names = []
 
   for (const [name, definition] of Object.entries(servers)) {
     const config = toPiMcpConfig(definition)
     if (SERVER_EXPOSURE[name]) config.exposure = SERVER_EXPOSURE[name]
-    if (SERVER_DESCRIPTIONS[name]) config.description = SERVER_DESCRIPTIONS[name]
+    const description =
+      name === "websearch" && provider === "exa"
+        ? SERVER_DESCRIPTIONS.exa
+        : SERVER_DESCRIPTIONS[name]
+    if (description) config.description = description
     pi.registerMcpServer(name, config)
     names.push(name)
   }

@@ -31,10 +31,11 @@ omagents/
 │   ├── core/                       # @omagents/core; automatic shared dependency
 │   │   ├── src/                    # Job Board, storage, MCP, skills, asset paths
 │   │   ├── hooks/                  # Shared Python environment management
-│   │   ├── skills/                 # 19 OmAgents skills and shared scripts
+│   │   ├── skills/                 # 16 OmAgents skills and shared scripts
 │   │   │   └── deep-research/
 │   │   │       ├── scripts/
 │   │   │       └── templates/      # Jinja2 templates; never a root templates/
+│   │   ├── skill-overrides/            # Core-owned guided using-superpowers replacement
 │   │   └── mcp-servers/base.json
 │   ├── opencode/                   # @omagents/omagents
 │   │   ├── src/index.js            # Dual OpenCode V1/V2 plugin entry
@@ -65,7 +66,7 @@ There is no root-level `templates/` directory. The canonical template path is `p
 
 ### Core
 
-`@omagents/core` owns host-neutral execution and notification state, durable storage, skill discovery/rendering, MCP resolution, Python environments, and research assets. It must not import OpenCode, Codex, DSH, Pi, Cordis, React, or host SDK packages. Core is an automatic dependency, not a separate user plugin.
+`@omagents/core` owns host-neutral execution and notification state, durable storage, discovery/rendering for the final 16 OmAgents + 15 Superpowers = 31 skill catalog, MCP resolution, Python environments, and research assets. It must not import OpenCode, Codex, DSH, Pi, Cordis, React, or host SDK packages. Core is an automatic dependency, not a separate user plugin. Native background execution, Board tools, and LSP/codegraph are capabilities rather than model-invocable catalog skills. Deterministic diagnostics use the standalone `omagents-doctor`, `omagents-codex-doctor`, `omagents-dsh-doctor`, and `omagents-pi-doctor` doctor/health CLIs (read-only and offline by default, with structured `--json` output); guided routing leaves direct native tool use as the default.
 
 ### OpenCode
 
@@ -83,7 +84,7 @@ Local cancellation stops the current turn while descendants continue unless sepa
 
 ### Pi
 
-`@omagents/omagents-pi` is a real Pi package (`pi.extensions`) that receives the Pi API object from the host and never imports Pi host packages. It registers all 34 Core-rendered skills through a versioned lazy catalog (`resources_discover`), Core MCP servers through `pi.registerMcpServer()`, PATH and first-use Python provisioning, and a compact resident routing contract. `subagent` starts a real `pi --mode json -p --no-session` child, persists the Board at `<config-dir>/omagents/job-board.json`, and exposes `parallel_status`, `cancel_task`, and `/ps`. Pi has no acknowledgement boundary, so terminal outcomes stay `injected` and are never promoted to `acknowledged`.
+`@omagents/omagents-pi` is a real Pi package (`pi.extensions`) that receives the Pi API object from the host and never imports Pi host packages. It registers all 31 Core-rendered skills through a versioned lazy catalog (`resources_discover`), Core MCP servers through `pi.registerMcpServer()`, PATH and first-use Python provisioning, and a compact resident routing contract. `subagent` starts a real `pi --mode json -p --no-session` child, persists the Board at `<config-dir>/omagents/job-board.json`, and exposes `parallel_status`, `cancel_task`, and `/ps`. Pi has no acknowledgement boundary, so terminal outcomes stay `injected` and are never promoted to `acknowledged`.
 
 ## Tests and Verification
 

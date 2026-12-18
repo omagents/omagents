@@ -22,7 +22,7 @@ function definitionNamed(name: string) {
   return definition
 }
 
-test("DSH exposes all 34 bundled skills through lazy providers with absolute resources", async (t) => {
+test("DSH exposes all 31 bundled skills through lazy providers with absolute resources", async (t) => {
   const root = new Context()
   await root.plugin(SkillRegistry)
   t.after(() => root.fiber.dispose())
@@ -38,10 +38,10 @@ test("DSH exposes all 34 bundled skills through lazy providers with absolute res
   const dispose = registerDshSkills(root, health)
   const definitions = listSkillDefinitions({ host: "dsh" })
   const listed = await root.skills.list()
-  assert.equal(definitions.length, 34)
-  assert.equal(listed.length, 34)
-  assert.equal(new Set(listed.map((skill) => skill.name)).size, 34)
-  assert.equal(listed.filter((skill) => skill.source === "omagents").length, 19)
+  assert.equal(definitions.length, 31)
+  assert.equal(listed.length, 31)
+  assert.equal(new Set(listed.map((skill) => skill.name)).size, 31)
+  assert.equal(listed.filter((skill) => skill.source === "omagents").length, 16)
   assert.equal(listed.filter((skill) => skill.source === "superpowers").length, 15)
 
   for (const summary of listed) {
@@ -64,10 +64,10 @@ test("DSH exposes all 34 bundled skills through lazy providers with absolute res
     assert.equal(summary.resourceBase.path, definition.directory)
   }
 
-  const parallel = await root.skills.get("parallel-execution")
-  assert.ok(parallel)
-  assert.doesNotMatch(parallel.content, /background:\s*true/)
-  assert.match(parallel.content, /native DSH subagents/)
+  const nativeWorkflow = await root.skills.get("deep-research")
+  assert.ok(nativeWorkflow)
+  assert.doesNotMatch(nativeWorkflow.content, /background:\s*true/)
+  assert.match(nativeWorkflow.content, /native DSH/)
 
   const brainstorming = await root.skills.get("brainstorming")
   const writingPlans = await root.skills.get("writing-plans")
@@ -87,7 +87,7 @@ test("DSH exposes all 34 bundled skills through lazy providers with absolute res
   dispose()
   dispose()
   assert.equal((await root.skills.list()).length, 0)
-  assert.equal(await root.skills.get("parallel-execution"), undefined)
+  assert.equal(await root.skills.get("deep-research"), undefined)
   assert.equal(health.skills.status, "ready")
   assert.equal(health.host.status, "ready")
 })
@@ -118,7 +118,7 @@ test("DSH providers list metadata without rendering bodies", async () => {
 
   const omagents = await providers.get("omagents")!.list({})
   const candidates = Array.isArray(omagents) ? omagents : omagents.candidates
-  assert.equal(candidates.length, 19)
+  assert.equal(candidates.length, 16)
   for (const candidate of candidates) {
     const value = candidate as {
       content?: unknown
@@ -139,12 +139,12 @@ test("DSH providers list metadata without rendering bodies", async () => {
   }
 
   const candidate = candidates.find(
-    (entry) => (entry as { name: string }).name === "parallel-execution"
+    (entry) => (entry as { name: string }).name === "deep-research"
   )
   assert.ok(candidate)
   const loaded = await providers.get("omagents")!.get(candidate, {})
   assert.ok(loaded)
-  assert.match(loaded.content, /native DSH subagents/)
+  assert.match(loaded.content, /native DSH/)
 
   dispose()
   dispose()
@@ -164,15 +164,15 @@ test("real DSH skill discovery is invalidated by the composed disposer", async (
 
   const dispose = registerDshSkills(root, health)
   const listed = await root.skills.list()
-  assert.equal(listed.length, 34)
-  const parallel = await root.skills.get("parallel-execution")
-  assert.ok(parallel)
-  assert.doesNotMatch(parallel.content, /background:\s*true/)
-  assert.ok(isAbsolute(parallel.resourceBase?.path ?? ""))
+  assert.equal(listed.length, 31)
+  const nativeWorkflow = await root.skills.get("deep-research")
+  assert.ok(nativeWorkflow)
+  assert.doesNotMatch(nativeWorkflow.content, /background:\s*true/)
+  assert.ok(isAbsolute(nativeWorkflow.resourceBase?.path ?? ""))
 
   dispose()
   assert.equal((await root.skills.list()).length, 0)
-  assert.equal(await root.skills.get("parallel-execution"), undefined)
+  assert.equal(await root.skills.get("deep-research"), undefined)
   assert.ok(changes > 0, "teardown must invalidate skill discovery")
 })
 
@@ -180,10 +180,10 @@ test("one unreadable skill degrades only skills health and keeps the rest", asyn
   const root = new Context()
   await root.plugin(SkillRegistry)
   t.after(() => root.fiber.dispose())
-  const doctor = definitionNamed("doctor")
+  const refactor = definitionNamed("refactor")
   const original = nodeFs.readFileSync
   t.mock.method(nodeFs, "readFileSync", function (file, ...args) {
-    if (file === doctor.path) throw new Error("unreadable doctor skill")
+    if (file === refactor.path) throw new Error("unreadable refactor skill")
     return original.call(this, file, ...args)
   })
   const health = healthyRecords()
@@ -191,10 +191,10 @@ test("one unreadable skill degrades only skills health and keeps the rest", asyn
   registerDshSkills(root, health)
   const listed = await root.skills.list()
 
-  assert.equal(listed.length, 33)
-  assert.equal(listed.some((skill) => skill.name === "doctor"), false)
+  assert.equal(listed.length, 30)
+  assert.equal(listed.some((skill) => skill.name === "refactor"), false)
   assert.equal(health.skills.status, "degraded")
-  assert.match(health.skills.diagnostics[0].message, /doctor/)
+  assert.match(health.skills.diagnostics[0].message, /refactor/)
   assert.equal(health.host.status, "ready")
   assert.equal(health.persistence.status, "ready")
   assert.equal(health.mcp.status, "ready")
@@ -208,7 +208,7 @@ test("a render failure returns undefined for one skill and leaves the others loa
   const health = healthyRecords()
 
   const dispose = registerDshSkills(root, health)
-  assert.equal((await root.skills.list()).length, 34)
+  assert.equal((await root.skills.list()).length, 31)
 
   const deepResearch = definitionNamed("deep-research")
   const original = nodeFs.readFileSync
@@ -218,7 +218,7 @@ test("a render failure returns undefined for one skill and leaves the others loa
   })
 
   assert.equal(await root.skills.get("deep-research"), undefined)
-  assert.ok(await root.skills.get("doctor"))
+  assert.ok(await root.skills.get("refactor"))
   assert.equal(health.skills.status, "degraded")
   assert.match(health.skills.diagnostics[0].message, /deep-research/)
   assert.equal(health.host.status, "ready")
@@ -267,7 +267,7 @@ test("DSH provider rank preserves runtime-level duplicate precedence", async (t)
     async list() {
       return [
         {
-          name: "doctor",
+          name: "refactor",
           description: "lower-priority duplicate",
           source: "bundled",
           provider: "bundled-override",
@@ -282,7 +282,7 @@ test("DSH provider rank preserves runtime-level duplicate precedence", async (t)
     },
   }))
   assert.equal(
-    (await root.skills.list()).find((skill) => skill.name === "doctor")?.provider,
+    (await root.skills.list()).find((skill) => skill.name === "refactor")?.provider,
     "omagents"
   )
 
@@ -291,7 +291,7 @@ test("DSH provider rank preserves runtime-level duplicate precedence", async (t)
     async list() {
       return [
         {
-          name: "doctor",
+          name: "refactor",
           description: "higher-priority duplicate",
           source: "project-dsh",
           provider: "project-override",
@@ -306,14 +306,14 @@ test("DSH provider rank preserves runtime-level duplicate precedence", async (t)
     },
   }))
   assert.equal(
-    (await root.skills.list()).find((skill) => skill.name === "doctor")?.provider,
+    (await root.skills.list()).find((skill) => skill.name === "refactor")?.provider,
     "project-override"
   )
 
   disposeProject()
   disposeBundled()
   assert.equal(
-    (await root.skills.list()).find((skill) => skill.name === "doctor")?.provider,
+    (await root.skills.list()).find((skill) => skill.name === "refactor")?.provider,
     "omagents"
   )
   dispose()

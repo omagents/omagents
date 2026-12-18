@@ -66,11 +66,16 @@ test("the bare root Loader row declares the Web Client and built public exports"
     types: "./dist/host/typert.d.ts",
     default: "./dist/host/typert.js",
   })
+  assert.deepEqual(pkg.exports["./doctor"], {
+    types: "./bin/doctor.d.ts",
+    default: "./bin/doctor.js",
+  })
   const patch = yamlLoad(await readFile(resolve(packageDir, "cordis.patch.yml"), "utf8"))
   assert.deepEqual(patch, [
     { insert: [{ id: "omagents", name: "@omagents/omagents-dsh" }] },
   ])
-  assert.deepEqual(pkg.files, ["dist/", "cordis.patch.yml"])
+  assert.deepEqual(pkg.files, ["dist/", "bin/", "cordis.patch.yml"])
+  assert.deepEqual(pkg.bin, { "omagents-dsh-doctor": "bin/doctor.js" })
   assert.equal(pkg.scripts.prepare, undefined)
 })
 
@@ -265,6 +270,8 @@ test("packed package contains built Host, Typert, Client, declarations, and no T
   const [result] = JSON.parse(stdout)
   const paths = result.files.map((file) => file.path)
   for (const required of [
+    "bin/doctor.js",
+    "bin/doctor.d.ts",
     "dist/client.js",
     "dist/client.js.map",
     "dist/client/index.d.ts",
@@ -281,7 +288,8 @@ test("packed package contains built Host, Typert, Client, declarations, and no T
       path === "package.json" ||
         path === "README.md" ||
         path === "cordis.patch.yml" ||
-        path.startsWith("dist/"),
+        path.startsWith("dist/") ||
+        path.startsWith("bin/"),
       `unexpected publish path: ${path}`
     )
     assert.doesNotMatch(path, /(^|\/)(?:src|test|tests)(?:\/|$)|tsconfig|tsdown|\.tsx$/)

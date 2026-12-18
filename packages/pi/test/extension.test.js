@@ -3,6 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
+import { pathToFileURL } from "node:url"
 
 import * as core from "@omagents/core"
 
@@ -125,6 +126,69 @@ test("the extension wires MCP, lazy skills, the contract, and first-session Pyth
   })
   assert.equal(injected.messages.length, 2)
   assert.match(injected.messages[0].content[0].text, /omagents:pi-routing-contract/)
+})
+
+test("co-installed upstream and OmAgents contracts compose safely in either order", async (t) => {
+  const superpowersDir = core.getCorePaths().superpowersDir
+  assert.ok(superpowersDir, "the pinned upstream extension must be available")
+  const upstreamPath = path.join(superpowersDir, ".pi", "extensions", "superpowers.ts")
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-upstream-"))
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }))
+  const fixtureExtension = path.join(fixture, ".pi", "extensions", "superpowers.ts")
+  fs.mkdirSync(path.dirname(fixtureExtension), { recursive: true })
+  fs.copyFileSync(upstreamPath, fixtureExtension)
+  fs.cpSync(
+    path.join(superpowersDir, "skills", "using-superpowers"),
+    path.join(fixture, "skills", "using-superpowers"),
+    { recursive: true }
+  )
+  // Node cannot strip TypeScript directly beneath node_modules. Loading the
+  // unmodified pinned source from this isolated package layout exercises the
+  // real upstream handler without requiring a Pi runtime or transpiler.
+  const { default: upstreamExtension } = await import(pathToFileURL(fixtureExtension).href)
+  const upstreamHandlers = new Map()
+  upstreamExtension({
+    on(event, handler) {
+      upstreamHandlers.set(event, handler)
+    },
+  })
+  const upstream = upstreamHandlers.get("context")
+  assert.equal(typeof upstream, "function")
+
+  const { pi } = setupExtension(t)
+  const omagents = pi.handlers.get("context")
+  for (const [label, handlers] of [
+    ["upstream first", [upstream, omagents]],
+    ["OmAgents first", [omagents, upstream]],
+  ]) {
+    const summary = {
+      role: "compactionSummary",
+      content: [{ type: "text", text: "summary" }],
+    }
+    const request = { role: "user", content: [{ type: "text", text: "keep this request" }] }
+    let messages = [summary, request]
+    for (const handler of handlers) {
+      const result = await handler({ messages }, {})
+      messages = result?.messages ?? messages
+    }
+
+    const text = messages
+      .map((message) =>
+        typeof message.content === "string"
+          ? message.content
+          : message.content.map((part) => part.text ?? "").join("\n")
+      )
+      .join("\n")
+    assert.equal(messages.length, 3, label)
+    assert.equal(messages[0], summary, `${label}: compaction summary stays first`)
+    assert.ok(
+      messages[1].content[0].text.includes(core.SKILL_ROUTING_POLICY),
+      `${label}: the compact policy follows the summary`
+    )
+    assert.equal(messages[2], request, `${label}: non-upstream content is preserved`)
+    assert.equal(text.split(core.SKILL_ROUTING_POLICY).length - 1, 1, label)
+    assert.doesNotMatch(text, /You have superpowers\.|<EXTREMELY_IMPORTANT>/, label)
+  }
 })
 
 test("an invalid search provider degrades MCP only, never the session", async (t) => {
@@ -411,7 +475,7 @@ test("Core stays the only rendering source; the extension imports no Pi packages
   const source = fs.readFileSync(new URL("../src/extension.js", import.meta.url), "utf8")
   assert.doesNotMatch(source, /@earendil-works/)
   assert.match(source, /from "@omagents\/core"/)
-  assert.ok(core.listSkillDefinitions({ host: "pi" }).length >= 34)
+  assert.equal(core.listSkillDefinitions({ host: "pi" }).length, 31)
 })
 
 test("resources_discover skips a skill already provided by a user-level Pi skill", async (t) => {
@@ -445,11 +509,11 @@ test("resources_discover respects project skills only in a trusted project", asy
   const project = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-"))
   t.after(() => fs.rmSync(project, { recursive: true, force: true }))
   fs.mkdirSync(path.join(project, ".git"), { recursive: true })
-  const skillDir = path.join(project, ".pi", "skills", "doctor")
+  const skillDir = path.join(project, ".pi", "skills", "refactor")
   fs.mkdirSync(skillDir, { recursive: true })
   fs.writeFileSync(
     path.join(skillDir, "SKILL.md"),
-    "---\nname: doctor\ndescription: Project doctor skill.\n---\n"
+    "---\nname: refactor\ndescription: Project refactor skill.\n---\n"
   )
 
   const { pi } = setupExtension(t)
@@ -458,13 +522,13 @@ test("resources_discover respects project skills only in a trusted project", asy
     { cwd: project, reason: "startup" },
     untrustedCtx
   )
-  assert.equal(fs.existsSync(path.join(untrusted.skillPaths[0], "doctor", "SKILL.md")), true)
+  assert.equal(fs.existsSync(path.join(untrusted.skillPaths[0], "refactor", "SKILL.md")), true)
 
   const trustedCtx = makeCtx("s2", { cwd: project, isProjectTrusted: () => true })
   const trusted = await pi.handlers.get("resources_discover")(
     { cwd: project, reason: "startup" },
     trustedCtx
   )
-  assert.equal(fs.existsSync(path.join(trusted.skillPaths[0], "doctor")), false)
+  assert.equal(fs.existsSync(path.join(trusted.skillPaths[0], "refactor")), false)
   assert.equal(fs.existsSync(path.join(trusted.skillPaths[0], "brainstorming", "SKILL.md")), true)
 })

@@ -20,7 +20,7 @@ and `packages/core/AGENTS.md` first.
 `src/extension.js` default-exports `function omagentsPiExtension(pi, options)`. The
 `pi` package manifest points at it through `pi.extensions`.
 
-- `resources_discover` materializes every rendered skill under
+- `resources_discover` materializes all 31 rendered skills (16 OmAgents + 15 Superpowers) under
   `<config-dir>/omagents/skills/<core-version>/` and returns absolute `skillPaths`.
   The cache is derived state: safe to delete, rebuilt on demand, never committed.
   `discoverPiSkillNames()` scans higher-priority Pi skill locations (`<config-dir>/skills`,
@@ -35,9 +35,12 @@ and `packages/core/AGENTS.md` first.
 - PATH injection happens once per process and is deduplicated. Python base
   provisioning starts on `session_start`, is never awaited, and never blocks the
   session; only `jinja2` is automatic.
-- `context` injects the compact contract once and one complete block per new terminal
-  outcome. If the messages already carry another Superpowers Pi bootstrap marker, the
-  OmAgents contract is skipped rather than duplicated. The Board note is attached as
+- `context` injects the compact guided-routing contract once and one complete block per new
+  terminal outcome. Direct native tool use remains the default; no methodology or dedicated
+  routing skill is mandatory. Deterministic diagnostics use the standalone `omagents-pi-doctor` doctor/health CLI,
+  not a model-invocable skill. It is read-only and offline by default and `--json` emits
+  structured health. If the messages already carry
+  another Superpowers Pi bootstrap marker, the OmAgents contract is skipped rather than duplicated. The Board note is attached as
   the first content part of the final user turn (or appended as its own final message
   when the last turn is a tool result), never before the conversation, so a Board
   update leaves every earlier message byte-identical and the provider's cached history

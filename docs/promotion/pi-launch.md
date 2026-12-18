@@ -15,7 +15,7 @@ catalog; Pi keeps its own skills, MCP, and TUI semantics.
 **Lead with:** a real `pi` child process, a Job Board that survives restarts, and
 `interrupted` instead of fake success.
 
-**Do not lead with:** "34 skills" alone. Skill packs are crowded; the durable
+**Do not lead with:** "31 skills" alone. Skill packs are crowded; the durable
 background lane is the sharper reason to install.
 
 ## Assets
@@ -28,9 +28,9 @@ background lane is the sharper reason to install.
 | Video poster     | `docs/assets/pi/pi-demo-poster.png`                     | README video link preview                           |
 | Sources          | `docs/assets/pi/cover.html`, `docs/assets/pi/demo.html` | Re-render with `node docs/assets/pi/render.mjs`     |
 
-The demo is a real transcript from Pi 1.10.0 with `glm-flash`: install, 34
-materialized skills, a background subagent running `sleep 25; echo demo complete`,
-`/ps` while running, and `/ps` after completion. No staged Job Board data.
+The demo is a real transcript from Pi 1.10.0 with `glm-flash`: install, a
+background subagent running `sleep 25; echo demo complete`, `/ps` while running,
+and `/ps` after completion. No staged Job Board data.
 
 ## Copy
 
@@ -56,7 +56,7 @@ channel. Disclose that you maintain it, attach the GIF, and lead with the proble
 ```text
 Hey — I maintain OmAgents, a Pi package for background subagents.
 
-The pitch: `subagent` starts a real `pi` child process and returns a Job Board ID immediately. `/ps` shows the board, `cancel_task` cancels, and restarting Pi marks unfinished jobs `interrupted` instead of pretending they succeeded. It also brings 34 lazy skills, the shared MCP catalog, and a Python base.
+The pitch: `subagent` starts a real `pi` child process and returns a Job Board ID immediately. `/ps` shows the board, `cancel_task` cancels, and restarting Pi marks unfinished jobs `interrupted` instead of pretending they succeeded. It also brings 31 lazy skills, the shared MCP catalog, and a Python base.
 
 Install: npx @omagents/omagents-pi
 Package page: https://pi.dev/packages/@omagents/omagents-pi
@@ -75,7 +75,7 @@ I'd love feedback on the Job Board semantics and anything that feels un-Pi-like.
 - **Real background `pi` children:** `subagent` starts an independent Pi child session and returns a Job Board ID immediately.
 - **Durable Job Board:** `/ps`, `parallel_status`, and `cancel_task` read and update `<config-dir>/omagents/job-board.json`.
 - **Honest recovery:** restarting Pi marks unfinished jobs `interrupted`; outcomes stay `injected` because Pi has no acknowledgement boundary.
-- **Batteries included:** 34 lazy skills (19 OmAgents + 15 pinned Superpowers), the shared MCP catalog, PATH setup, and a first-use Python base.
+- **Batteries included:** 34 lazy skills (19 OmAgents + 15 pinned Superpowers), the shared MCP catalog, PATH setup, and a nonblocking first-session Python base.
 - **New in this release:** Pi gallery cover/video metadata (`pi.image`, `pi.video`), refreshed Pi README, and Pi-specific discovery keywords.
 
 Install:
@@ -106,7 +106,7 @@ How it works:
 - `subagent` spawns a real `pi` child session with its own context and returns a Job Board ID immediately.
 - `/ps` is a human view; `parallel_status` is the authoritative read; `cancel_task` sends SIGTERM and escalates to SIGKILL after five seconds.
 - Jobs persist to job-board.json. Restarting Pi marks unfinished jobs `interrupted` — it never guesses success or reattaches to a dead process.
-- One install also adds 34 skills (19 OmAgents + 15 Superpowers), the shared MCP catalog, PATH setup, and a first-use Python base.
+- One install also adds 31 skills (16 OmAgents + 15 Superpowers), the shared MCP catalog, PATH setup, and a nonblocking first-session Python base.
 
 It is MIT, open source, and has no telemetry. The demo is a real Pi 1.10.0 session.
 
@@ -140,7 +140,7 @@ Pi 很轻，但长任务只能开一堆终端或 tmux。OmAgents for Pi 给 Pi �
 - `subagent` 启动真实的 `pi` 子进程，立刻返回 Job Board ID
 - `/ps`、`parallel_status`、`cancel_task` 查看/取消任务
 - 任务落盘到 `job-board.json`；重启 Pi 后未完成的任务标记为 `interrupted`，不会假装成功
-- 一次安装附带 34 个懒加载 skills、MCP 目录、PATH 和 Python 环境
+- 一次安装附带 31 个懒加载 skills、MCP 目录、PATH 和 Python 环境
 
 一条命令：`npx @omagents/omagents-pi`
 包页：https://pi.dev/packages/@omagents/omagents-pi
@@ -154,7 +154,7 @@ Pi 很轻，但长任务只能开一堆终端或 tmux。OmAgents for Pi 给 Pi �
 1. **Repository discovery metadata**
    ```bash
    gh repo edit omagents/omagents \
-     --description "Agent toolkit for OpenCode, Codex, Pi, and DeepSeek Harness: 34 skills, MCP, durable background subagents" \
+     --description "Agent toolkit for OpenCode, Codex, Pi, and DeepSeek Harness: 31 skills, MCP, durable background subagents" \
      --add-topic pi \
      --add-topic pi-package \
      --add-topic pi-coding-agent \

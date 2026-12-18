@@ -6,12 +6,15 @@ import { test } from "node:test"
 const ROOT = path.resolve(import.meta.dirname, "..")
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
 
-test("Pi package declares one extension, one CLI, and an exact Core dependency", () => {
+test("Pi package declares one extension, installer, doctor, and an exact Core dependency", () => {
   assert.equal(pkg.name, "@omagents/omagents-pi")
   assert.equal(pkg.type, "module")
   assert.equal(pkg.main, "src/extension.js")
   assert.deepEqual(pkg.pi.extensions, ["./src/extension.js"])
-  assert.deepEqual(pkg.bin, { "omagents-pi": "bin/install.js" })
+  assert.deepEqual(pkg.bin, {
+    "omagents-pi": "bin/install.js",
+    "omagents-pi-doctor": "bin/doctor.js",
+  })
   assert.ok(
     pkg.keywords.includes("pi-package"),
     "Pi gallery discovery needs the pi-package keyword"

@@ -81,7 +81,19 @@ def finding_for(task: dict, relevance: str = "high") -> dict:
             }
         ],
         "gaps": [],
+        "usage": {"search_calls": 1, "fetch_calls": 1, "elapsed_seconds": 1},
     }
+
+
+def no_evidence_for(task: dict) -> dict:
+    evidence = finding_for(task)
+    evidence["findings"] = []
+    evidence["outcome"] = {
+        "status": "no_evidence",
+        "attempted_queries": ["targeted missing-field query"],
+        "reason": "No source supplied the requested field",
+    }
+    return evidence
 
 
 def canonical_gap(task_id: str, field_id: str, round_number: int = 1) -> dict:
@@ -456,8 +468,10 @@ class ScheduledRoundTest(unittest.TestCase):
                         repeated_refresh.assert_not_called()
                         self.assertEqual(fixture.queue_path.read_bytes(), queue_bytes)
                         self.assertEqual(fixture.layout.plan_path.read_bytes(), plan_bytes)
+                        repeated_envelope = dispatch_from(repeated_out)
+                        self.assertEqual(repeated_envelope["action"], "awaiting_dispatches")
                         self.assertEqual(
-                            {task["task_id"] for task in envelope_tasks(dispatch_from(repeated_out))},
+                            {lease["task_id"] for lease in repeated_envelope["leases"]},
                             {task["id"] for task in expected},
                         )
                         final_plan = fixture.read_plan()
@@ -932,6 +946,12 @@ class ScheduledRoundBatchSizeTest(unittest.TestCase):
         )
         self.assert_pending_schedule(fixture, tasks)
 
+        # Model the old writer's queue commit together with its canonical
+        # evidence so digest reconciliation has a real last-good payload.
+        fixture.layout.findings_dir.mkdir(parents=True, exist_ok=True)
+        (fixture.layout.findings_dir / f"{tasks[0]['id']}.json").write_text(
+            json.dumps({"task_id": tasks[0]["id"], "findings": []}), encoding="utf-8"
+        )
         run_loop(
             fixture.project,
             "complete",
@@ -974,7 +994,9 @@ class GapRoundIntegrationTest(unittest.TestCase):
             )
         return result
 
-    def complete_envelope(self, envelope: dict, relevance: str = "high") -> list[str]:
+    def complete_envelope(
+        self, envelope: dict, relevance: str = "high", no_evidence: bool = False
+    ) -> list[str]:
         completed = []
         tasks = envelope_tasks(envelope)
         dispatches = envelope_dispatches(envelope)
@@ -984,9 +1006,8 @@ class GapRoundIntegrationTest(unittest.TestCase):
             )
             output = Path(task["output_path"])
             output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_text(
-                json.dumps(finding_for(task, relevance)), encoding="utf-8"
-            )
+            evidence = no_evidence_for(task) if no_evidence else finding_for(task, relevance)
+            output.write_text(json.dumps(evidence), encoding="utf-8")
             command = embedded_completion(dispatch)
             if os.name == "nt":
                 cmd = ["powershell.exe", "-NoProfile", "-Command", command]
@@ -1024,6 +1045,7 @@ class GapRoundIntegrationTest(unittest.TestCase):
                 "--workspace",
                 str(workspace),
                 "--skip-pre-research",
+                "--polish",
             ).stdout
         )
         run_dir = Path(envelope_tasks(first)[0]["output_path"]).parent.parent
@@ -1062,7 +1084,8 @@ class GapRoundIntegrationTest(unittest.TestCase):
             previous = seen_paths.setdefault(task["task_id"], task["output_path"])
             self.assertEqual(previous, task["output_path"])
 
-        # One field is resolved; the other remains genuinely low-confidence.
+        # One field is resolved; the other records explicit no_evidence and
+        # remains uncovered for the deterministic second-round retry.
         for task in envelope_tasks(round_one):
             dispatch = next(
                 item
@@ -1070,10 +1093,9 @@ class GapRoundIntegrationTest(unittest.TestCase):
                 if item["name"] == task["task_id"]
             )
             output = Path(task["output_path"])
-            relevance = "low" if task["field_ids"] == ["field-gap-2"] else "high"
-            output.write_text(
-                json.dumps(finding_for(task, relevance)), encoding="utf-8"
-            )
+            unresolved = task["field_ids"] == ["field-gap-2"]
+            evidence = no_evidence_for(task) if unresolved else finding_for(task, "high")
+            output.write_text(json.dumps(evidence), encoding="utf-8")
             command = embedded_completion(dispatch)
             cmd = (
                 ["powershell.exe", "-NoProfile", "-Command", command]
@@ -1113,7 +1135,7 @@ class GapRoundIntegrationTest(unittest.TestCase):
         self.assertTrue(round_one_ids.issubset(plan_ids))
         self.assertTrue(round_two_ids.issubset(plan_ids))
 
-        self.complete_envelope(round_two, relevance="low")
+        self.complete_envelope(round_two, no_evidence=True)
         stopped = self.resume(workspace)
         self.assertEqual(stopped["action"], "polish_report", stopped)
 
@@ -1151,7 +1173,7 @@ class GapRoundIntegrationTest(unittest.TestCase):
         checkpoint = json.loads(
             (run_dir / "state" / "orchestration_state.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(checkpoint["phase"], "auditing")
+        self.assertEqual(checkpoint["phase"], "final_validation")
         all_paths = list(seen_paths.values())
         self.assertEqual(len(all_paths), len(set(all_paths)))
 

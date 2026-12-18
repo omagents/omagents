@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
-import { spawn as spawnProcess } from "node:child_process"
+import { spawn as spawnProcess, spawnSync } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 
@@ -12,6 +15,16 @@ import {
 } from "../src/runner.js"
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/fake-pi-child.mjs", import.meta.url))
+const ROOT = path.resolve(import.meta.dirname, "..", "..", "..")
+const DEEP_RESEARCH = path.join(
+  ROOT,
+  "packages",
+  "core",
+  "skills",
+  "deep-research",
+  "scripts",
+  "deep_research.py"
+)
 
 function startFixture(mode, { killTimeoutMs, taskTimeoutMs, spawn } = {}) {
   const children = []
@@ -165,6 +178,45 @@ test("buildChildArgs passes JSON mode, model, thinking, and the prompt last", ()
     "--model",
     "p/m:low",
   ])
+})
+
+test("an explicit-provider research prompt reaches the Pi runner byte-for-byte", (t) => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-research-runner-"))
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }))
+  const workspace = path.join(project, "topic")
+  const python =
+    process.env.OMAGENTS_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3")
+  const result = spawnSync(
+    python,
+    [
+      DEEP_RESEARCH,
+      "run-all",
+      "--query",
+      "Stable protocol architecture",
+      "--workspace",
+      workspace,
+      "--skip-pre-research",
+      "--mode",
+      "quick",
+    ],
+    {
+      cwd: project,
+      encoding: "utf8",
+      env: { ...process.env, OMAGENTS_SEARCH_PROVIDER: "exa", PYTHONIOENCODING: "utf8" },
+    }
+  )
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  const actionAt = result.stdout.lastIndexOf('{\n  "action"')
+  assert.ok(actionAt >= 0, result.stdout)
+  const dispatch = JSON.parse(result.stdout.slice(actionAt))
+  const prompt = dispatch.prompts.pi
+  assert.match(prompt, /mcp__websearch__web_search_exa/)
+  assert.match(prompt, /mcp__websearch__web_fetch_exa/)
+  assert.doesNotMatch(prompt, /automatic fallback|Proxy owns|Keenable → You\.com/)
+
+  const args = buildChildArgs({ prompt })
+  assert.equal(args.at(-1), prompt)
+  assert.equal(args.filter((value) => value === prompt).length, 1)
 })
 
 test("resolvePiInvocation prefers a real script and rejects Bun virtual paths", () => {

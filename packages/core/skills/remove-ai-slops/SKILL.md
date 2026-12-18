@@ -1,110 +1,43 @@
 ---
 name: remove-ai-slops
-description: "Clean up AI-generated code artifacts using a durable loop workflow. Trigger when the user says 'clean AI code', 'remove slops', 'remove AI artifacts', or notices low-quality AI-generated code. Processes files one by one with verification."
+description: "Evidence-based cleanup that separates deterministic autofixes, model-proposed edits, and manual-only behavior risk. Trigger for 'clean AI code', 'remove slops', or reviewing low-quality generated code without deleting user work on authorship alone."
 ---
 
-# Remove AI Slops (Loop Engine)
+# Remove AI Slops
 
-Clean up common AI-generated code artifacts using a durable task queue. Each file is processed, verified, and marked complete before moving to the next.
+Remove concrete defects or redundancy, not merely code that looks AI-generated. Authorship, style dislike, or a declaration-only heuristic is never sufficient evidence. Preserve copyright/license headers, comments explaining why, domain terminology, and every pre-existing user change.
 
-## When to Use
+## Cleanup classes
 
-- User says "clean AI code", "remove slops", "remove AI artifacts"
-- After a large AI-generated change that needs cleanup
-- Before code review or commit
+| `changeClass` | Appropriate findings | Execution boundary |
+|---|---|---|
+| `deterministic-autofix` | Parser/linter-proven unused imports or exact mechanical formatting with a known fix | May be `ready` only with low, preserved, local risk |
+| `model-proposed` | Redundant narration, misleading names, needless wrappers, or error-handling simplification | Always inspect semantics and diff; never auto-apply |
+| `manual-only` | Public API changes, dynamic behavior, uncertain types, or anything not proven behavior-preserving | Do not edit through this mode |
 
-## What to Remove (Reference)
+## Lifecycle
 
-| Pattern | Example | Action |
-|---------|---------|--------|
-| Redundant comments | `# Set counter to zero` before `counter = 0` | Remove |
-| Obvious docstrings | `"""Get the name."""` on `def get_name(self)` | Remove |
-| Unused imports | `import os` never referenced | Remove |
-| Over-engineered abstractions | Single-use factory with one product | Inline |
-| Verbose naming | `user_account_configuration_settings` | Shorten to `config` |
-| Redundant type checking | `isinstance` check when type hints exist | Remove |
-| Boilerplate error handling | `try/except: raise` that adds nothing | Remove |
+1. **Inspect.** Read the whole affected unit and its callers. Find a concrete pattern and its observable effect; do not queue files just because they were generated recently.
+2. **Type findings and the exact run.** Use the versioned envelope `schemaVersion: 1`, `kind: "code-maintenance-findings"`, `mode: "remove-ai-slops"`. Every finding has `id`, `type`, `path`, `summary`, non-empty typed `evidence`, `action`, `changeClass`, and the complete `risk` object. Evidence containing only `ai-generated`, `authorship`, or `model-origin` is rejected. Put ordered `{findingId, name, argv}` mutations in `executionCommands` and ordered `{name, argv}` checks in `commands`; these exact arrays become part of the rebuilt plan. An intentional no-op has no executions and source-level `noOp: true`.
+3. **Plan and approve.**
 
-Keep comments that explain **why**, not **what**.
+   ```bash
+   node "<omagents-core>/skills/_shared/scripts/code_maintenance_runner.js" validate .omagents/code-maintenance/findings.json
+   node "<omagents-core>/skills/_shared/scripts/code_maintenance_runner.js" plan .omagents/code-maintenance/findings.json .omagents/code-maintenance/plan.json
+   ```
 
-## Loop Workflow
+   Only safe deterministic findings become auto-executable. Review `model-proposed` edits before applying them. Risky local removals require explicit user approval before rerunning `plan` with `--approve <finding-id>`; approval still does not make them automatic. Approval/review declarations are not independently authenticated by the runner. Behavior risk is manual-only. Approved external writes are manual-only too and require separate external evidence, never a verified project-scoped result.
+4. **Execute minimally and record in the same operation.** Prepare exact argv for only supported hunks and bind every execution to its finding ID. Do not rename public APIs, remove defensive checks, inline abstractions, or delete comments based on taste. Keep a small independent batch coherent and review its diff; the runner never generates source edits.
 
-### Phase 1: Build Task Queue
+   ```bash
+   node "<omagents-core>/skills/_shared/scripts/code_maintenance_runner.js" run-and-record .omagents/code-maintenance/plan.json .omagents/code-maintenance/verification-<batch>-<attempt>.json .omagents/code-maintenance/result-<batch>-<attempt>.json
+   ```
 
-Scan the codebase for files to process:
+   `run-and-record` rebuilds the plan before running, rejects fabricated/reordered commands, preallocates all unique logs, executes the exact plan order with `shell:false`, and re-snapshots final disk state immediately before recording. Use a new no-clobber destination per attempt. The trusted CLI does not accept replacement commands, executed IDs, no-op claims, or reduced artifact scopes. `record-result` is only schema-checked offline intake and returns `self-reported` at best, never `verified`.
 
-```bash
-# Find all source files in the changed area (adjust extensions as needed)
-glob "**/*.{py,ts,js,go,rs,java}"
-```
+   Root-wide and per-finding target coverage is mandatory. The only ignores are `.git`, `node_modules`, and exact predetermined evidence files. Final bytes, symlink targets, supported identity/inode/link-count data, and unexpected root changes are checked. No-op executions, unreported alias mutations, and unapproved external targets fail. Every leader close triggers bounded descendant inspection and graceful/forced cleanup before snapshots; deadline failure is non-success, and This version cannot produce verified results on Windows: every executed command fails closed because reliable post-leader tree-lifetime proof is unavailable. Preserve failed logs and restore only this operation's hunks.
+5. **Report accurately.** List concrete fixes, reviewed non-changes, verification actually run, and any manual-only findings. Observed checks are not semantic behavior proof; lint alone does not prove behavior, so run relevant behavioral checks or report the gap. Without OS confinement this evidence covers observed artifacts only, not proof of all process, filesystem, network, or remote side effects. Never claim generated-looking code was deleted merely because it was generated.
 
-Initialize the loop:
+## Durable campaigns only when large
 
-```bash
-loop_engine.py init remove-ai-slops '[
-  {"file": "src/auth.py", "description": "Clean AI slops in auth module"},
-  {"file": "src/cache.py", "description": "Clean AI slops in cache module"},
-  {"file": "src/utils.ts", "description": "Clean AI slops in utils"}
-]'
-```
-
-### Phase 2: Execute Loop
-
-Repeat until `next` returns `null`:
-
-**Step 1: Get next task**
-```bash
-loop_engine.py next remove-ai-slops
-```
-
-If output is `null`, go to Phase 3.
-
-**Step 2: Read the file and identify slops**
-
-Read the file, scan for the 7 patterns listed above. For each found slop, note the line number and what to change.
-
-**Step 3: Apply fixes**
-
-Edit the file to remove the identified slops.
-
-**Step 4: Verify**
-```bash
-# Run linter (adjust for project)
-ruff check <file>          # Python
-npx eslint <file>          # JS/TS
-
-# Run tests if available
-npm test 2>/dev/null || pytest tests/ 2>/dev/null || true
-```
-
-**Step 5: Record result**
-
-If verification passes:
-```bash
-loop_engine.py complete remove-ai-slops <id> "Removed N slops: 2 comments, 1 unused import"
-```
-
-If verification fails (tests broke):
-```bash
-loop_engine.py fail remove-ai-slops <id> "Test failure in test_auth.py"
-```
-
-The engine will allow up to 3 retries before marking the task as blocked.
-
-### Phase 3: Report
-
-```bash
-loop_engine.py summary remove-ai-slops
-```
-
-Present the summary to the user. For any blocked tasks, show the error and suggest manual review.
-
-## Rules
-
-- **One file per task** - don't batch multiple files
-- **Always verify after cleaning** - lint or test must pass
-- **Don't remove comments that explain business logic**
-- **Don't rename public API functions** without checking all callers
-- **Show diffs for large changes** before applying
-- **Preserve copyright/license headers**
-- **If a file has no slops**, mark complete with result "no slops found"
+Do not initialize `loop_engine` for a small file or a few findings. If `plan.campaign.required` is true, initialize `remove-ai-slops` with one task per coherent batch, then use one trusted run per batch and attach its result evidence. Avoid per-file full-suite loops and overlapping subagent edits; independent read-only classification is the only default parallel work.

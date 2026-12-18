@@ -811,7 +811,7 @@ test("DSH skill overrides never add an OpenCode background launch argument", () 
       else if (entry.name.endsWith(".dsh.md")) overrides.push(entryPath)
     }
   }
-  assert.ok(overrides.length >= 5)
+  assert.equal(overrides.length, 2)
   for (const override of overrides) {
     const source = fs.readFileSync(override, "utf8")
     assert.doesNotMatch(source, /subagent\([^\n)]*\bbackground\s*:/i, override)

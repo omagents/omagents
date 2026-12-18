@@ -10,7 +10,7 @@ OmAgents for [OpenCode](https://opencode.ai) wraps OpenCode's own background exe
 durable Job Board, `/ps`, and `parallel_status`, so you can see what is still running, what
 finished, and what actually happened. It never replaces native subagent execution: OpenCode V1
 keeps `task(background: true)`, and OpenCode V2 keeps native `subagent(...)`. One install also adds
-34 skills, the shared MCP catalog, and the automatic Search Proxy.
+31 skills, the shared MCP catalog, and the automatic Search Proxy.
 
 ![OmAgents for OpenCode — a durable Job Board for background subagents](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/opencode/opencode-package-cover.png)
 
@@ -82,9 +82,10 @@ the durable layer without changing how OpenCode executes:
 
 ## What it adds
 
-- **34 skills**: 19 OmAgents and 15 pinned Superpowers skills. V2 renders and registers from
-  Core for the explicit OpenCode host; V1 keeps upstream Superpowers bootstrap and receives the
-  same documentation-path preference through its system prompt.
+- **31 skills**: 16 OmAgents and 15 pinned Superpowers skills. V2 renders and registers from
+  Core for the explicit OpenCode host. Both generations use Core's compact guided routing rather
+  than the legacy full-body resident bootstrap, while direct native tool use remains the default;
+  V1 also receives the documentation-path preference through its system prompt.
 - **Parallel Job Board**: durable records, live status injection, completion notices, restart
   reconciliation, `/ps`, `parallel_status`, and idempotent `cancel_task`.
 - **MCP catalog**: Context7, codegraph, agentmemory, GitHub (or grep.app without a token), and
@@ -125,6 +126,7 @@ fails to load. Remove the plugin entry from `opencode.json` and restart to unins
 | A job stays `running` after restart | Reconciliation reads authoritative execution state; a job with no provable outcome remains active rather than claiming success. Inspect `parallel_status` details. |
 | Cancellation stays `cancelling` | Wait for host settlement. Local descendants continue unless cancelled separately. |
 | Wrong websearch tool is chosen | Keep the installer's `"websearch": false` default, or set it yourself, and restart. `--keep-websearch` intentionally keeps OpenCode's built-in tool. |
+| Installation or MCP diagnostics are needed | Run `omagents-doctor` (add `--json` for structured health output). The standalone doctor/health CLI is read-only and offline by default; no model-invocable diagnostic skill is required. |
 | Python-backed skill cannot run | Verify Python 3.11+ on PATH and follow the `agents-python-tools` skill. Only `jinja2` is automatic; optional tools are installed on demand. |
 
 ## Development and Verification

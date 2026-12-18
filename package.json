@@ -2,7 +2,7 @@
   "name": "@omagents/omagents",
   "version": "0.21.3",
   "private": true,
-  "description": "Multi-host agent toolkit: OpenCode, Codex, DeepSeek Harness, and Pi with 34 skills, MCP, and durable background subagents",
+  "description": "Multi-host agent toolkit: OpenCode, Codex, DeepSeek Harness, and Pi with 31 skills, MCP, and durable background subagents",
   "type": "module",
   "workspaces": [
     "packages/*"

@@ -38,6 +38,25 @@ const AGENT_GUIDES = [
   "packages/pi/AGENTS.md",
 ]
 const YOUCOM_OFFICIAL_DOCS = "https://you.com/docs/agents/mcp-server#choose-your-setup"
+const FINAL_OMAGENTS_SKILLS = [
+  "deep-research",
+  "privilege-escalation",
+  "agents-python-tools",
+  "markitdown-converter",
+  "officecli",
+  "playwright-web-scraping",
+  "init-deep",
+  "remove-ai-slops",
+  "remove-deadcode",
+  "github-triage",
+  "tech-debt-audit",
+  "ast-grep",
+  "work-with-pr",
+  "pre-publish-review",
+  "hyperplan",
+  "refactor",
+]
+const RETIRED_SKILL_CATALOG_REFERENCES = ["`parallel-execution`", "`doctor`", "`lsp-guide`"]
 
 function read(relativePath) {
   const filePath = path.join(ROOT, relativePath)
@@ -83,8 +102,8 @@ test("every README language has a complete host and shared-Core support matrix",
       "OpenCode 2.x",
       "Codex",
       "DeepSeek Harness",
-      "34",
-      "19",
+      "31",
+      "16",
       "15",
       "parallel_status",
       "cancel_task",
@@ -94,6 +113,69 @@ test("every README language has a complete host and shared-Core support matrix",
       "job-board.json",
     ]) {
       assert.ok(text.includes(required), `${file} support matrix omits ${required}`)
+    }
+  }
+})
+
+test("current documentation uses the final 16/31 catalog and native diagnostic replacements", () => {
+  for (const file of READMES) {
+    const text = read(file)
+    for (const id of FINAL_OMAGENTS_SKILLS) {
+      assert.ok(text.includes(`\`${id}\``), `${file} omits final skill ${id}`)
+    }
+    for (const stale of RETIRED_SKILL_CATALOG_REFERENCES) {
+      assert.ok(!text.includes(stale), `${file} retains retired catalog reference ${stale}`)
+    }
+    for (const required of [
+      "31",
+      "16",
+      "15",
+      "doctor/health CLI",
+      "codegraph",
+      "omagents-doctor",
+      "omagents-codex-doctor",
+      "omagents-dsh-doctor",
+      "omagents-pi-doctor",
+      "--json",
+      "--runtime-health <path>",
+      "plan.campaign.required",
+    ]) {
+      assert.ok(
+        text.includes(required),
+        `${file} omits final catalog/diagnostic marker ${required}`
+      )
+    }
+  }
+
+  const hostDiagnostics = {
+    "packages/opencode/README.md": "omagents-doctor",
+    "packages/codex/README.md": "omagents-codex-doctor",
+    "packages/dsh/README.md": "omagents-dsh-doctor",
+    "packages/pi/README.md": "omagents-pi-doctor",
+  }
+  for (const [file, executable] of Object.entries(hostDiagnostics)) {
+    const text = read(file)
+    for (const required of ["31 skills", "16 OmAgents", "doctor/health CLI", executable]) {
+      assert.ok(text.includes(required), `${file} omits ${required}`)
+    }
+  }
+
+  const currentRootGuide = read("AGENTS.md").split("## Version History")[0]
+  for (const required of [
+    "### OmAgents Skills (16)",
+    "16 OmAgents + 15 Superpowers = 31 skills",
+    "standalone doctor/health CLI",
+    "direct native tool use remains the default",
+    "code_maintenance_runner.js",
+    "verification-runner.js",
+    "plan.campaign.required",
+  ]) {
+    assert.ok(currentRootGuide.includes(required), `AGENTS.md omits ${required}`)
+  }
+  for (const file of [...AGENT_GUIDES, "CONTRIBUTING.md"]) {
+    const text = file === "AGENTS.md" ? currentRootGuide : read(file)
+    for (const stale of RETIRED_SKILL_CATALOG_REFERENCES) {
+      assert.ok(!text.includes(stale), `${file} retains retired catalog reference ${stale}`)
     }
   }
 })
@@ -756,7 +838,7 @@ const README_REDUCED_V2_CONTRACT = {
     clauses: [
       "확인되지 않은 결과는 여러 기본 컨텍스트에서 반복될 수 있습니다",
       "실제로 누락된 결과/오류가 나중에 보완되면 이미 확인된 후에도 알림이 다시 열립니다",
-      "충돌 등 전달 결과가 불확실한 경우 중복이 발생할 수 있습니다",
+      "비정상 종료 등 전달 결과가 불확실한 경우 중복이 발생할 수 있습니다",
       "모델이 내용을 이해했음이나 exactly-once(정확히 한 번) 전달을 증명하지 않습니다",
       "`parallel_status`는 보존된 모든 레코드에 대한 권위 있는 완전한 읽기",
     ],
@@ -1169,7 +1251,7 @@ test("DSH documentation covers installation, native UI, cancellation, recovery, 
   )
   for (const required of [
     "dsh plugin --profile web add @omagents/omagents-dsh",
-    "34 skills",
+    "31 skills",
     "current turn",
     "descendants continue",
     "External one-shot",

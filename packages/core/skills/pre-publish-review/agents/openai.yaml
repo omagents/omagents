@@ -1,4 +1,4 @@
 interface:
   display_name: "Pre-Publish Review"
-  short_description: "Pre-publish release gate checklist"
-  default_prompt: "Use $pre-publish-review to verify everything is ready before publishing."
+  short_description: "Run declared release gates without publishing"
+  default_prompt: "Use $pre-publish-review to run this project's declared release gate and inspect a side-effect-free publication plan. Do not publish without separate explicit authorization."

@@ -525,6 +525,7 @@ export async function prepareCleanRoom({ pack = false, echo = true } = {}) {
     profileDirectory,
     installedRoots,
     clientArtifact,
+    nodeExecPath: process.execPath,
     prepareScriptsRun: hostInstall.prepareScriptsRun + dshInstall.prepareScriptsRun,
     offlineCacheReused: cache.reused,
     packed,
@@ -554,6 +555,9 @@ export function readCleanRoom({ current = true } = {}) {
     }
     if (summary.lockfileSha256 !== computeLockfileFingerprint()) {
       throw new Error("package-lock.json changed since the clean-room install")
+    }
+    if (summary.nodeExecPath !== process.execPath) {
+      throw new Error("The Node.js runtime changed since the clean-room install")
     }
   }
   return summary

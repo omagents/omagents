@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -58,8 +59,11 @@ def _plan_objects(
             _fail(result, f"Plan {key}[{index}] must be an object")
             continue
         row_id = row.get("id")
-        if not isinstance(row_id, str) or not row_id:
-            _fail(result, f"Plan {key}[{index}].id must be a non-empty string")
+        if not isinstance(row_id, str) or not row_id.strip():
+            _fail(result, f"Plan {key}[{index}].id must be a nonblank string")
+            continue
+        if row_id in objects:
+            _fail(result, f"Plan {key}[{index}].id duplicates {row_id!r}")
             continue
         objects[row_id] = row
     return objects
@@ -86,6 +90,63 @@ def _selected_task(
         _fail(result, f"Selected task_id '{task_id}' is ambiguous in the plan")
         return None
     return matches[0]
+
+
+def _usable_value(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        stripped = value.strip()
+        return bool(stripped) and "[uncertain]" not in stripped
+    if isinstance(value, (list, dict, tuple, set)):
+        return bool(value)
+    return True
+
+
+def _source_reference(finding: dict[str, Any], source_type: str | None = None) -> str:
+    if source_type == "github":
+        keys = ("repo", "source", "url", "file")
+    elif source_type == "codebase":
+        keys = ("file", "source", "url", "repo")
+    else:
+        keys = ("source", "url", "file", "repo")
+    for key in keys:
+        value = finding.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _validate_usage(
+    findings: dict[str, Any], plan: dict[str, Any], result: dict[str, Any]
+) -> None:
+    budgets = plan.get("config", {}).get("budgets")
+    if budgets is None:
+        return
+    usage = findings.get("usage")
+    if not isinstance(usage, dict):
+        _fail(result, "'usage' is required by this plan's hard-budget schema")
+        return
+    limits = {
+        "search_calls": budgets.get("max_search_calls"),
+        "fetch_calls": budgets.get("max_fetch_calls"),
+        "elapsed_seconds": budgets.get("max_seconds"),
+    }
+    for key, limit in limits.items():
+        value = usage.get(key)
+        if type(value) not in {int, float}:
+            _fail(result, f"usage.{key} must be a finite non-negative number")
+            continue
+        # Never coerce an integer to float: arbitrary-precision counts must fail
+        # against their integer budget instead of overflowing math.isfinite().
+        if (type(value) is float and not math.isfinite(value)) or value < 0:
+            _fail(result, f"usage.{key} must be a finite non-negative number")
+            continue
+        if key in {"search_calls", "fetch_calls"} and type(value) is not int:
+            _fail(result, f"usage.{key} must be an integer call count")
+            continue
+        if type(limit) is int and value > limit:
+            _fail(result, f"usage.{key}={value} exceeds the {limit} hard budget")
 
 
 def validate_findings(
@@ -133,7 +194,7 @@ def validate_findings(
     raw_field_ids = findings.get("field_ids")
     field_ids: list[str] = []
     field_ids_valid = isinstance(raw_field_ids, list) and all(
-        isinstance(field_id, str) and bool(field_id) for field_id in raw_field_ids
+        isinstance(field_id, str) and bool(field_id.strip()) for field_id in raw_field_ids
     )
     if not field_ids_valid:
         _fail(result, "'field_ids' must be a list of non-empty strings")
@@ -169,7 +230,7 @@ def validate_findings(
                     )
                 expected_fields = selected.get("field_ids", [])
                 if not isinstance(expected_fields, list) or any(
-                    not isinstance(field_id, str) or not field_id
+                    not isinstance(field_id, str) or not field_id.strip()
                     for field_id in expected_fields
                 ):
                     _fail(
@@ -189,27 +250,69 @@ def validate_findings(
         _fail(result, "'findings' must be a list")
         return result
 
+    outcome = findings.get("outcome")
+    outcome_status = "completed"
+    if outcome is not None:
+        if not isinstance(outcome, dict) or outcome.get("status") not in {
+            "completed",
+            "no_evidence",
+        }:
+            _fail(result, "'outcome.status' must be completed or no_evidence")
+        else:
+            outcome_status = outcome["status"]
+    result["outcome"] = outcome_status
+    if outcome_status == "no_evidence":
+        reason = outcome.get("reason") if isinstance(outcome, dict) else None
+        queries = outcome.get("attempted_queries") if isinstance(outcome, dict) else None
+        if not isinstance(reason, str) or not reason.strip():
+            _fail(result, "no_evidence requires a non-empty reason")
+        if (
+            not isinstance(queries, list)
+            or not queries
+            or any(not isinstance(query, str) or not query.strip() for query in queries)
+        ):
+            _fail(result, "no_evidence requires non-empty attempted_queries")
+        if findings_list:
+            _fail(result, "no_evidence cannot be combined with finding entries")
+
     allowed_field_data = selected_fields if selected_fields is not None else field_ids
+    covered_fields: set[str] = set()
+    sources: set[str] = set()
+    usable_findings = 0
     for index, finding in enumerate(findings_list):
         if not isinstance(finding, dict):
             _fail(result, f"findings[{index}] must be an object")
             continue
 
-        if not finding.get("source") and not finding.get("url") and not finding.get("file"):
-            result["warnings"].append(
-                f"findings[{index}] missing source/url/file reference"
-            )
+        source = _source_reference(finding, findings_type)
+        if not source:
+            _fail(result, f"findings[{index}] requires a source/url/file/repo reference")
+        else:
+            sources.add(source)
 
         field_data = finding.get("field_data", {})
         if not isinstance(field_data, dict):
             _fail(result, f"findings[{index}].field_data must be an object")
-        elif task_id is not None:
-            for field_id in field_data:
-                if field_id not in allowed_field_data:
-                    _fail(
-                        result,
-                        f"findings[{index}].field_data key {field_id!r} is not requested by selected task {task_id!r}",
-                    )
+            field_data = {}
+        for field_id in field_data:
+            if not isinstance(field_id, str) or not field_id.strip():
+                _fail(result, f"findings[{index}].field_data keys must be nonblank strings")
+            elif task_id is not None and field_id not in allowed_field_data:
+                _fail(
+                    result,
+                    f"findings[{index}].field_data key {field_id!r} is not requested by selected task {task_id!r}",
+                )
+
+        uncertain = finding.get("uncertain", False)
+        if type(uncertain) is not bool:
+            _fail(result, f"findings[{index}].uncertain must be a boolean")
+        entry_usable = False
+        for field_id, value in field_data.items():
+            if uncertain is not True and field_id in allowed_field_data and _usable_value(value):
+                covered_fields.add(field_id)
+                entry_usable = True
+        if source and entry_usable:
+            usable_findings += 1
 
         relevance = finding.get("relevance")
         if relevance is not None and not isinstance(relevance, str):
@@ -219,27 +322,29 @@ def validate_findings(
                 f"findings[{index}] has invalid relevance {relevance!r}. Use high/medium/low."
             )
 
-    covered_fields: set[str] = set()
-    for finding in findings_list:
-        if not isinstance(finding, dict):
-            continue
-        field_data = finding.get("field_data", {})
-        if isinstance(field_data, dict):
-            for field_id, value in field_data.items():
-                if value and not (isinstance(value, str) and "[uncertain]" in value):
-                    covered_fields.add(field_id)
+    if outcome_status == "completed" and usable_findings < 1:
+        _fail(
+            result,
+            "A completed task requires at least one source-backed usable finding "
+            "or an explicit no_evidence outcome",
+        )
+    result["usable_findings"] = usable_findings
+    result["source_count"] = len(sources)
+    budgets = plan.get("config", {}).get("budgets", {})
+    max_sources = budgets.get("max_sources")
+    if type(max_sources) is int and len(sources) > max_sources:
+        _fail(result, f"Source count {len(sources)} exceeds the {max_sources} hard budget")
+    _validate_usage(findings, plan, result)
 
     result["coverage"] = {
         field_id: ("covered" if field_id in covered_fields else "missing")
         for field_id in field_ids
     }
-
     missing = set(field_ids) - covered_fields
     if missing:
         result["warnings"].append(
             f"Fields with no non-uncertain coverage: {sorted(missing)}"
         )
-
     return result
 
 

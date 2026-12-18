@@ -70,6 +70,12 @@ class PreResearchHandoffRecoveryTest(unittest.TestCase):
                     "candidates": [],
                     "sources": [],
                     "summary": "",
+                    "outcome": {
+                        "status": "no_evidence",
+                        "attempted_queries": ["landscape query"],
+                        "reason": "No relevant landscape evidence was available",
+                    },
+                    "usage": {"search_calls": 1, "fetch_calls": 0, "elapsed_seconds": 1},
                 }
             ),
             encoding="utf-8",
@@ -113,9 +119,10 @@ class PreResearchHandoffRecoveryTest(unittest.TestCase):
 
         second, _ = self.resume()
         self.assertEqual(second["task"]["task_id"], "pre-2")
-        # Repeating a pending dispatch is idempotent and cannot finalize/reset.
+        # Repeating resume waits on the existing lease instead of redispatching.
         second_again, second_again_result = self.resume()
-        self.assertEqual(second_again["task"]["task_id"], "pre-2")
+        self.assertEqual(second_again["action"], "awaiting_dispatches")
+        self.assertEqual(second_again["leases"][0]["task_id"], "pre-2")
         self.assertTrue(layout.loop_state_path(pre=True).is_file())
         self.assertNotIn("Phase 0: Pre-research complete", second_again_result.stdout)
         self.assertNotIn("dispatch_subagents_batch", second_again_result.stdout)
@@ -159,19 +166,18 @@ class PreResearchHandoffRecoveryTest(unittest.TestCase):
             ],
         )
 
-        # A repeated resume must redispatch only the existing pre-3, never add a
-        # conflicting definition, reset the queue, or enter the main workflow.
+        # A repeated resume waits on pre-3 and never adds, resets, or advances.
         queue_before = layout.loop_state_path(pre=True).read_bytes()
         third_again, third_again_result = self.resume()
-        self.assertEqual(third_again["action"], "pre_research_search")
-        self.assertEqual(third_again["task"]["task_id"], "pre-3")
+        self.assertEqual(third_again["action"], "awaiting_dispatches")
+        self.assertEqual(third_again["leases"][0]["task_id"], "pre-3")
         self.assertEqual(layout.loop_state_path(pre=True).read_bytes(), queue_before)
         self.assertNotIn("Phase 0: Pre-research complete", third_again_result.stdout)
         self.assertNotIn("dispatch_subagents_batch", third_again_result.stdout)
 
         # Empty evidence remains insufficient, but the existing max_pre_loops=2
         # stopping rule permits finalization after pre-3, not before it.
-        self.complete_scan(third_again)
+        self.complete_scan(third)
         main, main_result = self.resume()
         self.assertIn(main["action"], {"dispatch_subagent", "dispatch_subagents_batch"})
         self.assertIn("Phase 0: Pre-research complete", main_result.stdout)
@@ -187,6 +193,7 @@ class PreResearchHandoffRecoveryTest(unittest.TestCase):
             "Pre handoff recovery",
             "--workspace",
             str(self.workspace),
+            "--discover",
         )
         return action_from(result.stdout), result
 

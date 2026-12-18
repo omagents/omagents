@@ -14,7 +14,7 @@ Core must remain host-neutral. Do not import OpenCode, Codex, DSH, Pi, Cordis, R
 - You.com resolution and adaptation: optional `YDC_API_KEY` selects keyed `https://api.you.com/mcp` with `Authorization: Bearer <YDC_API_KEY>` or keyless `https://api.you.com/mcp/free` without an Authorization header or OAuth flow, but never selects a provider. The [official You.com MCP documentation](https://you.com/docs/agents/mcp-server#choose-your-setup) advertises 100 queries/day for keyless use; this does not imply anonymous traffic or no provider logging. `you-search` forwards `query` and maps `maxResults` to `count`; `you-extract` receives only `url`. Unsupported `objective` and `maxCharacters` are omitted only for the You.com attempt without query rewriting or local truncation.
 - `src/paths.js`: packaged asset resolution through `import.meta.url`, never cwd, including `searchProxyDir` and `searchProxyEntry`. Superpowers resolution explicitly prefers the real workspace/app-hoisted installation, falls back to Core's bundled nested dependency, and remains stable across prepack materialization/postpack cleanup.
 - `hooks/`: persistent Python base and on-demand project overlay management.
-- `skills/`: 19 OmAgents skills, shared scripts, and research assets; pinned Superpowers supplies 15 process skills.
+- `skills/`: 16 OmAgents skills, shared scripts, and research assets; pinned Superpowers supplies 15 process skills, for 31 total.
 
 Execution and notification state are separate. Terminal states never regress, `interrupted` is not success, and cancellation admission alone is not `cancelled`. Consumers share one Board; do not create a second task database.
 
@@ -39,11 +39,15 @@ Core contains no OpenCode host-port implementation or SDK dependency. No release
 
 ## Skills and Assets
 
-`SKILL.md` is the fallback and `SKILL.<host>.md` is a complete override, not a runtime search-and-replace fragment. Do not add runtime host detection. Preserve native host delegation forms and the pinned Superpowers commit.
+The final catalog contains 16 OmAgents + 15 Superpowers = 31 skills. Native background execution, `/ps`, `parallel_status`, `cancel_task`, LSP, and codegraph are not skill-catalog entries. Deterministic diagnostics use the standalone doctor/health CLIs (`omagents-doctor`, `omagents-codex-doctor`, `omagents-dsh-doctor`, and `omagents-pi-doctor`) and native health records, not a model-invocable skill. They are read-only and offline by default, `--json` emits structured health, and DSH accepts exported native health through `--runtime-health <path>`. Guided routing must preserve direct native tool use as the default rather than imposing a methodology.
+
+`SKILL.md` is the fallback and `SKILL.<host>.md` is a complete override, not a runtime search-and-replace fragment. Do not add runtime host detection. `skill-overrides/` contains Core-owned full-content replacements selected outside the upstream source tree, currently the compact guided `using-superpowers` override; it is not a 17th OmAgents skill. Preserve native host delegation forms and the pinned Superpowers commit.
 
 For Superpowers sources only, rendering replaces every bounded `docs/superpowers` documentation root with `docs`, preserving arbitrary following directories and leaving similar names such as `docs/superpowers-archive` unchanged. OpenCode V2, Codex, and DSH consume this Core rendering; the OpenCode V1 adapter supplies the equivalent system-prompt preference because it reads the upstream skill files directly. Existing project documents are never migrated automatically. Every rendered Superpowers skill also carries an appended documentation-path note (the `SUPERPOWERS_DOCS_PATH_NOTE` text, which deliberately avoids the legacy root literal): a legacy pre-flattening documentation tree in a user project is read-only history — new documents always go under the flattened `docs/` paths, and existing documents are never migrated, moved, or deleted.
 
 Jinja2 templates live only under `packages/core/skills/deep-research/templates/`. There is no root `templates/` directory. Deep-research internal state and public deliverables must remain separated through `skills/deep-research/scripts/layout.py`.
+
+Code-maintenance skills share typed findings and fail-closed verification through `skills/_shared/scripts/code_maintenance_runner.js` and `verification-runner.js`. Small bounded tasks stay direct. `refactor`, `remove-ai-slops`, and `remove-deadcode` use `loop_engine.py` only for genuinely large campaigns when the validated plan sets `plan.campaign.required`; `tech-debt-audit` stays read-only, and classification, release checks, and plan reviews do not gain default retry queues.
 
 Only `jinja2` is automatically provisioned. Optional Python tools install on demand. Use the `agents-python-tools` skill for environment selection, paths, and CLI details rather than duplicating the full Python guide here. Never auto-delete the base or project environment.
 

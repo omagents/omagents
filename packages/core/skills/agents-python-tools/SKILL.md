@@ -1,84 +1,50 @@
 ---
 name: agents-python-tools
-description: "Route agent Python tooling to a dedicated venv at ~/.venvs/omagents, separate from any project's Python environment. Use whenever the agent needs to install or run a Python tool/library to complete a task — e.g. openpyxl to generate Excel, pdf2md/pdfplumber to convert PDFs to Markdown, Pillow to generate images, qrcode, reportlab, or any pip-installable utility. Also use when deciding where a Python dependency belongs or when installing the current project's own dependencies into its OmAgents project overlay."
+description: "Use when choosing between the persistent OmAgents base Python environment for agent-only tools and the isolated project overlay for project-declared dependencies."
 ---
 
-# Agent Python Tools
+# Agent Python Environments
 
-Use a persistent base for agent tools and an isolated project overlay for project dependencies:
-
-| Purpose | Venv location | Used by |
+| Dependency role | Environment | Management CLI |
 |---|---|---|
-| Agent tools (openpyxl, Pillow, pdfplumber, reportlab, qrcode, ...) | `~/.venvs/omagents` | Agent, for any task |
-| Current project's declared dependencies | `<project-root>/.omagents/venv` | Project / developer |
+| Tool used by the agent to complete a task | `~/.venvs/omagents` (persistent base) | `base-venv.js` |
+| Dependency declared or required by the current project | `<project-root>/.omagents/venv` (project overlay) | `project-venv.js` |
 
-## Rule: Agent tools go in ~/.venvs/omagents
+If both roles apply, manage both environments independently. Project build, test, release, and CI configuration must still declare the project's complete dependencies. Never install agent-only tools into system Python, a project environment, or `pipx`; never treat the base as a source of undeclared project dependencies.
 
-Install every Python tool the agent itself needs into the persistent base. Never install these into a project venv or system Python. Existing base environments are reused, never automatically deleted.
+## Base environment
 
-Create base only if its interpreter is missing:
+Use the deterministic CLI; it wraps `ensureBaseEnvironment`, creates a missing base, reuses a healthy one, and installs only missing core packages. Do not manually construct or reconstruct the venv.
 
 ```bash
-python3 -m venv ~/.venvs/omagents
+# Create or reuse the base; print status and its absolute interpreter
+node <omagents-core>/hooks/base-venv.js ensure
+
+# Print only the absolute base interpreter (safe for command substitution)
+node <omagents-core>/hooks/base-venv.js python
+
+# Install an agent-only tool, then run with the base interpreter
+node <omagents-core>/hooks/base-venv.js pip -- install <agent-tool>
+node <omagents-core>/hooks/base-venv.js run -- -c "import <agent_tool>"
+node <omagents-core>/hooks/base-venv.js run -- script.py
 ```
 
-Check before installing, then use base Python explicitly:
+The CLI uses the absolute base interpreter and removes inherited `OMAGENTS_PROJECT_ONLY`; base `pip` and `run` therefore never operate in project-only mode. Use `<base-venv>/bin/<script>` on macOS/Linux or `<base-venv>/Scripts/<script>.exe` on Windows for base console scripts. Prefer the CLI or `<python>` over an activated environment.
+
+Only `jinja2` is provisioned automatically. Other agent tools are installed on-demand after their import/probe fails. The base persists across sessions; do not delete or recreate a broken environment automatically—report the failure and repair it only with explicit confirmation.
+
+## Project overlay
+
+Create the overlay only when a project dependency is needed. An existing project `.venv` is left untouched.
 
 ```bash
-~/.venvs/omagents/bin/python -c "import openpyxl; ..."
-~/.venvs/omagents/bin/python -m pip install <package>
-```
-
-Use the absolute base interpreter or base console script so an active project venv cannot redirect the command. Do not install agent tools into a project venv, system Python, or `pipx`.
-
-## Rule: Project dependencies go in .omagents/venv
-
-Create the project environment only when a project dependency is needed. An existing project `.venv` is left untouched.
-
-The CLI is at `<omagents-core>/hooks/project-venv.js`. Resolve `<omagents-core>` through the active host's packaged Core resources; in a source checkout it is `packages/core`:
-
-```bash
-# Create or reuse the project environment and base overlay
 node <omagents-core>/hooks/project-venv.js ensure --root <project-root>
-
-# Install project-declared dependencies locally
+node <omagents-core>/hooks/project-venv.js python --root <project-root>
 node <omagents-core>/hooks/project-venv.js pip --root <project-root> -- install -r requirements.txt
 node <omagents-core>/hooks/project-venv.js pip --root <project-root> -- install -e .
-
-# Run with project packages first, then base tool packages
 node <omagents-core>/hooks/project-venv.js run --root <project-root> -- script.py
 ```
 
-Project dependencies declared in `pyproject.toml`, `requirements.txt`, or equivalent files must be installed locally **even when base already contains the same package**. Base is only a tool overlay, not a source of undeclared project dependencies.
+**Do not run pip directly in a project overlay.** `project-venv.js pip` sets `OMAGENTS_PROJECT_ONLY=1`, disabling base imports so pip installs every declared dependency locally even when base already contains it. Normal `project-venv.js run` removes that variable and enables base imports with project packages taking precedence.
 
-**Do not run pip directly in a project overlay.** `project-venv.js pip` sets `OMAGENTS_PROJECT_ONLY=1`, which disables the base overlay so pip cannot mistake base packages for project-local installations. Normal `run` removes that variable and enables base imports.
-
-The overlay shares Python imports, not console scripts. Invoke base tools from base `bin/Scripts`; project packages always override same-named base packages.
-
-## How to decide which environment to use
-
-1. Needed for the project to build/run/test or declared by the project → project `.omagents/venv` via `project-venv.js pip`.
-2. Used by the agent to scrape, convert, or generate an artifact → base.
-3. Both roles apply → manage both environments independently; the project dependency remains local.
-4. Project build, test, release, and CI configuration must still declare its complete dependencies.
-
-## Cross-Platform Paths
-
-| OS | Base Python | Project Python | Console scripts |
-|---|---|---|---|
-| macOS / Linux | `~/.venvs/omagents/bin/python` | `.omagents/venv/bin/python` | `bin/<script>` |
-| Windows | `~/.venvs/omagents/Scripts/python.exe` | `.omagents/venv/Scripts/python.exe` | `Scripts/<script>.exe` |
-
-Use `<python> -m pip` rather than a pip launcher. Node CLI commands work unchanged on all platforms; only direct interpreter paths differ.
-
-## Keeping environments healthy
-
-- Check base packages: `~/.venvs/omagents/bin/python -m pip list`.
-- If a tool is missing, install only that tool; base persists across sessions.
-- If base or project Python is broken, do not auto-delete it. Report the problem and repair explicitly.
-- Project and base Python `majorMinor` must match, especially for native extensions.
-- If a system dependency is missing, use the platform package manager; do not fall back to system Python.
-
-## Package provisioning
-
-The plugin auto-installs `jinja2` on first session (used by deep-research report templates). Other tools (markitdown, playwright, Office libraries, etc.) are installed on-demand by their respective skills when first needed. They are not eagerly pre-installed.
+The overlay shares Python imports, not console scripts. Project and base Python `majorMinor` versions must match, especially for native extensions. Neither environment is automatically deleted.

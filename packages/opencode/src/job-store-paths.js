@@ -13,3 +13,17 @@ export function getJobStorePath() {
 export function getTuiStatePath() {
   return path.join(getStorageDirectory(), "tui-state.json")
 }
+
+export function getRenderedSkillsDirectory(coreVersion, storageDirectory = getStorageDirectory()) {
+  if (
+    typeof coreVersion !== "string" ||
+    coreVersion.length === 0 ||
+    coreVersion === "." ||
+    coreVersion === ".." ||
+    coreVersion.includes("/") ||
+    coreVersion.includes("\\")
+  ) {
+    throw new TypeError("A single path-safe Core version is required")
+  }
+  return path.join(storageDirectory, "rendered-skills", coreVersion)
+}

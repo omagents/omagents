@@ -140,7 +140,7 @@ test("skills directory exists in Core", () => {
 test("skill discovery and rendering support exactly the five explicit hosts", () => {
   for (const host of HOSTS) {
     const definitions = listSkillDefinitions({ host })
-    assert.ok(definitions.some((skill) => skill.name === "parallel-execution"))
+    assert.ok(definitions.some((skill) => skill.name === "deep-research"))
     assert.ok(definitions.some((skill) => skill.name === "brainstorming"))
     assert.equal(renderSkillForHost(definitions[0], host).host, host)
   }
@@ -151,7 +151,7 @@ test("skill discovery and rendering support exactly the five explicit hosts", ()
 
 test("shared skills fall back to SKILL.md and host overrides replace the full content", () => {
   const definition = listSkillDefinitions({ host: "dsh" }).find(
-    (skill) => skill.name === "parallel-execution"
+    (skill) => skill.name === "deep-research"
   )
   const sharedPath = path.join(definition.directory, "SKILL.md")
   const overridePath = path.join(definition.directory, "SKILL.dsh.md")
@@ -161,22 +161,15 @@ test("shared skills fall back to SKILL.md and host overrides replace the full co
   assert.equal(shared.path, sharedPath)
   assert.equal(shared.content, fs.readFileSync(sharedPath, "utf8"))
   assert.equal(overridden.path, overridePath)
-  assert.equal(overridden.content, fs.readFileSync(overridePath, "utf8"))
   assert.notEqual(overridden.content, shared.content)
+  assert.ok(overridden.body.trimStart().startsWith("# DSH Deep Research"))
   assert.ok(!overridden.body.startsWith("---"), "rendering also exposes a frontmatter-free body")
 })
 
-test("DSH parallel skill never contains the OpenCode background argument", () => {
-  const definition = listSkillDefinitions({ host: "dsh" }).find(
-    (skill) => skill.name === "parallel-execution"
-  )
-  assert.doesNotMatch(renderSkillForHost(definition, "dsh").content, /background:\s*true/)
-})
-
-test("DSH discovers all 34 skills and renders every skill without wrong-host control flow", () => {
+test("DSH discovers all 31 skills and renders every skill without wrong-host control flow", () => {
   const definitions = listSkillDefinitions({ host: "dsh" })
-  assert.equal(definitions.length, 34)
-  assert.equal(definitions.filter((skill) => skill.source === "omagents").length, 19)
+  assert.equal(definitions.length, 31)
+  assert.equal(definitions.filter((skill) => skill.source === "omagents").length, 16)
   assert.equal(definitions.filter((skill) => skill.source === "superpowers").length, 15)
 
   for (const definition of definitions) {
@@ -238,7 +231,7 @@ test("privilege-escalation skill renders host-neutral guidance for every host", 
 test("material Pi workflows use full overrides and Pi-native tool mappings", () => {
   const definitions = listSkillDefinitions({ host: "pi" })
   const byName = Object.fromEntries(definitions.map((definition) => [definition.name, definition]))
-  for (const name of ["parallel-execution", "deep-research", "hyperplan", "doctor", "lsp-guide"]) {
+  for (const name of ["deep-research", "hyperplan"]) {
     const definition = byName[name]
     assert.ok(definition, `missing ${name}`)
     assert.equal(
@@ -247,14 +240,6 @@ test("material Pi workflows use full overrides and Pi-native tool mappings", () 
       `${name} must use a full Pi override`
     )
   }
-
-  const parallel = renderSkillForHost(byName["parallel-execution"], "pi").content
-  assert.match(parallel, /parallel_status/)
-  assert.match(parallel, /cancel_task/)
-  assert.match(parallel, /`\/ps`/)
-  assert.match(parallel, /injected/)
-  assert.match(parallel, /never marks an outcome `acknowledged`/)
-  assert.doesNotMatch(parallel, /\bTask\b|background:\s*true/)
 
   const research = renderSkillForHost(byName["deep-research"], "pi").content
   assert.match(research, /dispatch_subagent/)
@@ -271,29 +256,16 @@ test("material Pi workflows use full overrides and Pi-native tool mappings", () 
   assert.doesNotMatch(normalizePath(research), /tools\.websearch\./)
 
   const hyperplan = renderSkillForHost(byName.hyperplan, "pi").content
-  assert.equal(
-    (hyperplan.match(/description:\s*["'](?:Security|Architecture|Edge cases) critic/g) || [])
-      .length,
-    3
-  )
-  assert.match(hyperplan, /cwd:/)
-  assert.match(hyperplan, /loop_engine\.py/)
-
-  const doctor = renderSkillForHost(byName.doctor, "pi").content
-  assert.match(doctor, /@omagents\/omagents-pi/)
-  assert.match(doctor, /pi --version/)
-  assert.match(doctor, /pi mcp list/)
-  assert.match(doctor, /34/)
-  assert.doesNotMatch(doctor, /DSH/)
-
-  const lsp = renderSkillForHost(byName["lsp-guide"], "pi").content
-  assert.match(lsp, /no native LSP/i)
-  assert.doesNotMatch(lsp, /\bglob\b|opencode\.json|EXPERIMENTAL_LSP/)
+  assert.match(hyperplan, /risk map/i)
+  assert.match(hyperplan, /0-3 useful reviewers/)
+  assert.match(hyperplan, /sha256/)
+  assert.match(hyperplan, /`subagent`/)
+  assert.doesNotMatch(hyperplan, /loop_engine\.py|\.omagents\/loops/)
 })
 
 test("material DSH workflows use full overrides and native tool mappings", () => {
   const definitions = listSkillDefinitions({ host: "dsh" })
-  for (const name of ["parallel-execution", "deep-research", "hyperplan", "doctor", "lsp-guide"]) {
+  for (const name of ["deep-research", "hyperplan"]) {
     const definition = definitions.find((skill) => skill.name === name)
     assert.ok(definition, `missing ${name}`)
     assert.equal(
@@ -305,7 +277,7 @@ test("material DSH workflows use full overrides and native tool mappings", () =>
 
   const byName = Object.fromEntries(definitions.map((definition) => [definition.name, definition]))
   const research = renderSkillForHost(byName["deep-research"], "dsh").content
-  assert.match(research, /`subagent`/)
+  assert.match(research, /`subagent\(/)
   assert.match(research, /dispatch_subagent/)
   assert.match(research, /web_search/)
   assert.match(research, /web_fetch/)
@@ -320,42 +292,17 @@ test("material DSH workflows use full overrides and native tool mappings", () =>
   )
 
   const hyperplan = renderSkillForHost(byName.hyperplan, "dsh").content
-  assert.equal(
-    (hyperplan.match(/description:\s*["'](?:Security|Architecture|Edge cases) critic/g) || [])
-      .length,
-    3
-  )
+  assert.match(hyperplan, /risk map/i)
+  assert.match(hyperplan, /0-3 useful reviewers/)
+  assert.match(hyperplan, /sha256/)
   assert.match(hyperplan, /cancel_task/)
-  assert.match(hyperplan, /loop_engine\.py/)
-
-  const doctor = renderSkillForHost(byName.doctor, "dsh").content
-  assert.match(doctor, /@omagents\/omagents-dsh/)
-  assert.match(doctor, /34/)
-  assert.match(doctor, /native `subagent`|native DSH `subagent`/)
-  const normalizeDoctorPath = (value) => value.replaceAll("\\", "/")
-  assert.ok(
-    normalizeDoctorPath(doctor).includes(
-      normalizeDoctorPath(
-        path.join(CORE_PATHS.root, "skills", "deep-research", "scripts", "deep_research.py")
-      )
-    ),
-    "doctor must diagnose the deep-research package, not its own scripts directory"
-  )
-  assert.ok(
-    !normalizeDoctorPath(doctor).includes(
-      normalizeDoctorPath(path.join(byName.doctor.directory, "scripts", "deep_research.py"))
-    )
-  )
-
-  const lsp = renderSkillForHost(byName["lsp-guide"], "dsh").content
-  assert.match(lsp, /mcp__codegraph__codegraph_explore/)
-  assert.doesNotMatch(lsp, /opencode\.json|EXPERIMENTAL_LSP/)
+  assert.doesNotMatch(hyperplan, /loop_engine\.py|\.omagents\/loops/)
 
   const office = renderSkillForHost(byName.officecli, "dsh").content
-  assert.match(office, /`skill` once/)
-  assert.ok(office.includes("`officecli load_skill <name>`"))
-  assert.ok(office.includes("`officecli load_skill pitch-deck`"))
-  assert.doesNotMatch(office, /officecli\s+skill(?:\s|$)/)
+  assert.match(office, /officecli help <format> <element> --json/)
+  assert.match(office, /stable ID/)
+  assert.match(office, /officecli validate <file>/)
+  assert.doesNotMatch(office, /load_skill|officecli\s+skill(?:\s|$)/)
 })
 
 test("DSH resolves bare Superpowers packaged scripts with normalized absolute paths and exact arguments", () => {
@@ -402,7 +349,6 @@ test("OpenCode and Codex keep their own native subagent rendering", () => {
   const definitions = listSkillDefinitions({ host: "opencode-v2" })
   const research = definitions.find((skill) => skill.name === "deep-research")
   const hyperplan = definitions.find((skill) => skill.name === "hyperplan")
-  const parallel = definitions.find((skill) => skill.name === "parallel-execution")
 
   const v1Research = renderSkillForHost(research, "opencode-v1").content
   assert.match(v1Research, /task\(background:\s*true\)/)
@@ -416,9 +362,6 @@ test("OpenCode and Codex keep their own native subagent rendering", () => {
   const v2Hyperplan = renderSkillForHost(hyperplan, "opencode-v2").content
   assert.match(v2Hyperplan, /subagent\(agent="general",/)
   assert.doesNotMatch(v2Hyperplan, /\btask\s*\(|background\s*[:=]\s*true/)
-  const v2Parallel = renderSkillForHost(parallel, "opencode-v2").content
-  assert.match(v2Parallel, /subagents always run in the background/)
-  assert.doesNotMatch(v2Parallel, /auto-enabled|background\s*[:=]\s*true/)
   const codexHyperplan = renderSkillForHost(hyperplan, "codex").content
   assert.match(codexHyperplan, /spawn_agent/)
   assert.doesNotMatch(codexHyperplan, /\btask\s*\(|background\s*[:=]\s*true/)
@@ -433,16 +376,14 @@ test("Codex rendering covers both multi-agent schemas and Codegraph's raw tool n
     ).content
 
   const research = render("deep-research")
-  const parallel = render("parallel-execution")
   const hyperplan = render("hyperplan")
-  const lsp = render("lsp-guide")
 
-  for (const content of [research, parallel, hyperplan]) {
+  for (const content of [research, hyperplan]) {
     assert.match(content, /fork_context:\s*false/, "V1 uses a boolean fork_context")
     assert.match(content, /fork_turns:\s*"none"/, "V2 uses the string fork_turns")
   }
 
-  for (const content of [parallel, hyperplan]) {
+  for (const content of [hyperplan]) {
     assert.match(content, /send_input/, "V1 steers a running child with send_input")
     assert.match(content, /resume_agent/, "V1 resumes an evicted child with resume_agent")
     assert.match(content, /wait_agent/, "both schemas wait with wait_agent")
@@ -451,10 +392,8 @@ test("Codex rendering covers both multi-agent schemas and Codegraph's raw tool n
     assert.match(content, /list_agents/, "V2 reconciles with list_agents")
   }
 
-  for (const content of [research, lsp]) {
-    assert.match(content, /mcp__codegraph__codegraph_explore/)
-    assert.doesNotMatch(content, /mcp__codegraph__explore(?![\w])/)
-  }
+  assert.match(research, /mcp__codegraph__codegraph_explore/)
+  assert.doesNotMatch(research, /mcp__codegraph__explore(?![\w])/)
 })
 
 test("all skill directories have SKILL.md", () => {
@@ -478,51 +417,42 @@ test("all SKILL.md files have valid frontmatter with name and description", () =
   }
 })
 
-test("expected skills are present", () => {
+test("the final catalog contains exactly the 16 expected OmAgents skills", () => {
   const dirs = getSkillDirs()
   const expected = [
     "deep-research",
-    "parallel-execution",
     "privilege-escalation",
     "agents-python-tools",
     "markitdown-converter",
+    "officecli",
     "playwright-web-scraping",
     "init-deep",
-    "doctor",
     "remove-ai-slops",
     "remove-deadcode",
     "github-triage",
     "tech-debt-audit",
-    "lsp-guide",
     "ast-grep",
     "work-with-pr",
     "pre-publish-review",
     "hyperplan",
     "refactor",
   ]
-  for (const skill of expected) {
-    assert.ok(dirs.includes(skill), `Missing expected skill: ${skill}`)
-  }
+  assert.deepEqual([...dirs].sort(), [...expected].sort())
 })
 
-test("loop-based skills reference loop_engine.py in SKILL.md", () => {
-  const loopSkills = [
-    "deep-research",
-    "remove-ai-slops",
-    "remove-deadcode",
-    "github-triage",
-    "tech-debt-audit",
-    "pre-publish-review",
-    "hyperplan",
-    "refactor",
-  ]
-  for (const skill of loopSkills) {
-    const skillMd = path.join(SKILLS_DIR, skill, "SKILL.md")
-    const content = fs.readFileSync(skillMd, "utf-8")
-    assert.ok(
-      content.includes("loop_engine"),
-      `skills/${skill}/SKILL.md should reference loop_engine.py`
+test("loop_engine is opt-in for large campaigns rather than mandatory ceremony", () => {
+  for (const skill of ["remove-ai-slops", "remove-deadcode", "refactor"]) {
+    const content = fs.readFileSync(path.join(SKILLS_DIR, skill, "SKILL.md"), "utf-8")
+    assert.match(content, /plan\.campaign\.required/, skill)
+    assert.match(
+      content,
+      /do not initialize `loop_engine`|must not initialize `loop_engine`|Small removals do not initialize `loop_engine`/i,
+      skill
     )
+  }
+  for (const skill of ["github-triage", "tech-debt-audit", "pre-publish-review", "hyperplan"]) {
+    const content = fs.readFileSync(path.join(SKILLS_DIR, skill, "SKILL.md"), "utf-8")
+    assert.doesNotMatch(content, /loop_engine\.py/, `${skill} must not create a retry queue`)
   }
 })
 
@@ -575,7 +505,7 @@ test("agents-python-tools routes project dependencies through the overlay CLI", 
   )
 })
 
-test("document conversion and scraping tools install through base Python", () => {
+test("document conversion and scraping tools probe before on-demand installation through the base CLI", () => {
   const markitdown = fs.readFileSync(
     path.join(SKILLS_DIR, "markitdown-converter", "SKILL.md"),
     "utf-8"
@@ -589,27 +519,18 @@ test("document conversion and scraping tools install through base Python", () =>
     [playwright, "from playwright.async_api import async_playwright", "playwright"],
   ]
   for (const [content, importCheck, packageName] of cases) {
-    const check = content.indexOf(`~/.venvs/omagents/bin/python -c`)
-    const install = content.indexOf(`~/.venvs/omagents/bin/python -m pip install ${packageName}`)
-    assert.ok(check >= 0, `${packageName} should check through base Python`)
+    const check = content.indexOf("base-venv.js run -- -c")
+    const install = content.indexOf(`base-venv.js pip -- install ${packageName}`)
+    assert.ok(check >= 0, `${packageName} should check through the base CLI`)
     assert.ok(install > check, `${packageName} should install only after its import check`)
     assert.ok(content.includes(importCheck), `${packageName} should retain its import check`)
+    assert.match(
+      content,
+      /Run the pip command only if the import probe fails|Run pip only if the import probe fails/
+    )
   }
   assert.ok(
-    playwright.includes("~/.venvs/omagents/bin/python -m playwright install chromium"),
-    "Chromium should be installed through base Python"
+    playwright.includes("base-venv.js run -- -m playwright install chromium"),
+    "Chromium should be installed through the base CLI"
   )
-})
-
-test("doctor diagnoses project overlay health and isolation", () => {
-  const content = fs.readFileSync(path.join(SKILLS_DIR, "doctor", "SKILL.md"), "utf-8")
-  for (const expected of [
-    "project-venv.js",
-    "omagents-base.pth",
-    "majorMinor",
-    "OMAGENTS_PROJECT_ONLY=1",
-    "Normal mode",
-  ]) {
-    assert.ok(content.includes(expected), `doctor should include ${expected}`)
-  }
 })

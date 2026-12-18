@@ -2,7 +2,7 @@
 
 ## Positioning
 
-**One-liner:** 34 skills and the MCP catalog that fit inside Codex's context budget — installed in
+**One-liner:** 31 skills and the MCP catalog that fit inside Codex's context budget — installed in
 one command.
 
 **Who this is for:** Codex users who want the shared OmAgents toolbox without giving up Codex's own
@@ -15,7 +15,7 @@ the Search Proxy.
 **Lead with:** the skills catalog budget fix, the one-command MCP install, and native subagents
 left untouched.
 
-**Do not lead with:** "34 skills" as a raw count. The sharper story is that they remain visible
+**Do not lead with:** "31 skills" as a raw count. The sharper story is that they remain visible
 instead of being truncated away.
 
 ## Assets
@@ -41,7 +41,7 @@ no hand-authored animation.
 ```text
 Codex's multi-agent tools are good. The toolbox around them is the gap.
 
-OmAgents for Codex installs 34 skills, the shared MCP catalog, and the Search Proxy — and raises the skills catalog budget so names don't silently disappear.
+OmAgents for Codex installs 31 skills, the shared MCP catalog, and the Search Proxy — and raises the skills catalog budget so names don't silently disappear.
 
 One install: npx @omagents/omagents-codex
 ```
@@ -57,7 +57,7 @@ real Codex 0.178.0 TUI.
 - **Native subagents untouched:** `spawn_agent`, `send_input`, `resume_agent`, `close_agent`, and
   `wait_agent` stay Codex's own. OmAgents adds no dispatcher and no parallel engine.
 - **Skills stay visible:** the installer writes the documented `skills.max_context_tokens = 10000`
-  only when unset, because 34 skill rows can exceed the default 2% catalog budget.
+  only when unset, because 31 skill rows can exceed the default 2% catalog budget.
 - **One-command MCP:** Context7, codegraph, agentmemory, GitHub (or grep.app without a token), and
   the copied local Search Proxy, with credential indirection instead of serialized secrets.
 - **Install-time snapshot:** provider and credential settings are captured when the installer runs;
@@ -78,7 +78,7 @@ The demo is a real Codex 0.178.0 screen recording, not staged data.
 Title:
 
 ```text
-Show HN: OmAgents for Codex – 34 skills and MCP without replacing native subagents
+Show HN: OmAgents for Codex – 31 skills and MCP without replacing native subagents
 ```
 
 Body:
@@ -88,7 +88,7 @@ Codex's multi-agent tools are already good, so I didn't want another dispatcher.
 
 OmAgents installs as a real Codex plugin:
 
-- 34 skills rendered for Codex, plus the documented skills catalog budget (10000) when you haven't set one — otherwise whole skills can disappear from the model's list.
+- 31 skills rendered for Codex, plus the documented skills catalog budget (10000) when you haven't set one — otherwise whole skills can disappear from the model's list.
 - Context7, codegraph, agentmemory, GitHub (or grep.app), and a local Search Proxy copied into the plugin cache.
 - Codex's spawn_agent / send_input / resume_agent / close_agent / wait_agent stay native. No second runtime.
 - Credentials are an install-time snapshot, so rerunning the installer is the update path.
@@ -114,7 +114,7 @@ Codex 的多 agent 工具已经很好，我不想再塞一个调度器。真正�
 
 OmAgents 作为一个真正的 Codex 插件安装：
 
-- 34 个按 Codex schema 渲染的 skills；未设置时写入官方上限 skills.max_context_tokens = 10000，避免技能从模型列表里消失
+- 31 个按 Codex schema 渲染的 skills；未设置时写入官方上限 skills.max_context_tokens = 10000，避免技能从模型列表里消失
 - Context7、codegraph、agentmemory、GitHub（无 token 时用 grep.app），以及复制进插件缓存的本地 Search Proxy
 - spawn_agent / send_input / resume_agent / close_agent / wait_agent 全部保持原生，没有第二套运行时
 - 凭据在安装时快照，改 key 后重跑安装器再重启
@@ -130,7 +130,7 @@ OmAgents 作为一个真正的 Codex 插件安装：
 1. **Repository discovery metadata**
    ```bash
    gh repo edit omagents/omagents \
-     --description "Agent toolkit for OpenCode, Codex, Pi, and DeepSeek Harness: 34 skills, MCP, durable background subagents" \
+     --description "Agent toolkit for OpenCode, Codex, Pi, and DeepSeek Harness: 31 skills, MCP, durable background subagents" \
      --add-topic codex \
      --add-topic codex-cli \
      --add-topic subagents

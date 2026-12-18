@@ -5,7 +5,12 @@ import os from "os"
 import path from "path"
 import { importModule } from "./import-module.js"
 import { pathToFileURL } from "node:url"
-import { JobBoard, JsonJobStore } from "@omagents/core"
+import {
+  JobBoard,
+  JsonJobStore,
+  SKILL_ROUTING_POLICY,
+  USING_SUPERPOWERS_DESCRIPTION,
+} from "@omagents/core"
 import { createDurableV2Controller } from "../packages/opencode/src/durable-v2/controller.js"
 import { hashRequestMessage } from "../packages/opencode/src/durable-v2/request-proof.js"
 
@@ -18,6 +23,7 @@ function importFreshModule(filePath) {
 const ROOT = path.resolve(import.meta.dirname, "..")
 const SKILLS_DIR = path.join(ROOT, "packages", "core", "skills")
 const PLUGINS_DIR = path.join(ROOT, "packages", "opencode", "src")
+const BOOTSTRAP = "<OmAgents_Skill_Routing>"
 const SEARCH_PROXY_ENTRY = path.join(
   ROOT,
   "packages",
@@ -62,8 +68,7 @@ function setSearchEnv(t, values) {
 /**
  * Minimal fake of the V2 plugin context (@opencode/plugin promise API).
  * Captures every registration so tests can assert what setup() did.
- * superpowers (a real dependency) also runs its V2 setup against this ctx,
- * so assertions are tolerant of its registrations too.
+ * OmAgents owns the compact bootstrap; upstream Superpowers setup is not run.
  */
 function makeFakeV2Context(t) {
   const storageDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-v2-test-"))
@@ -185,10 +190,19 @@ test("V2 setup registers every bundled skill once through Core with flattened Su
       .filter((e) => e.isDirectory() && !e.name.startsWith(".") && !e.name.startsWith("_"))
       .filter((e) => fs.existsSync(path.join(SKILLS_DIR, e.name, "SKILL.md")))
       .map((e) => e.name)
-    assert.ok(expected.length >= 19, "repo should bundle at least 19 skills")
+    assert.equal(expected.length, 16, "repo should bundle exactly 16 skills")
+    const expectedTotal = expected.length + 15
     const registered = new Set(captured.skills.map((s) => s.id))
-    assert.equal(captured.skills.length, 34, "Core is the single registration path for all skills")
-    assert.equal(registered.size, 34, "Superpowers and Core must not register duplicate skills")
+    assert.equal(
+      captured.skills.length,
+      expectedTotal,
+      "Core is the single registration path for all skills"
+    )
+    assert.equal(
+      registered.size,
+      expectedTotal,
+      "Superpowers and Core must not register duplicate skills"
+    )
     for (const id of expected) {
       assert.ok(registered.has(id), `skill "${id}" should be registered`)
     }
@@ -210,6 +224,24 @@ test("V2 setup registers every bundled skill once through Core with flattened Su
     assert.match(writingPlans.content, /docs\/plans\//)
     assert.doesNotMatch(brainstorming.content, /docs\/superpowers\//)
     assert.doesNotMatch(writingPlans.content, /docs\/superpowers\//)
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
+  }
+})
+
+test("V2 natively registers the concise guided using-superpowers override", async (t) => {
+  const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
+  const { ctx, captured } = makeFakeV2Context(t)
+  const cleanup = await mod.default.setup(ctx)
+  try {
+    const controller = captured.skills.find((skill) => skill.id === "using-superpowers")
+    assert.ok(controller, "using-superpowers remains natively registered")
+    assert.equal(controller.description, USING_SUPERPOWERS_DESCRIPTION)
+    assert.ok(controller.content.includes(SKILL_ROUTING_POLICY))
+    assert.ok(
+      controller.path.endsWith(path.join("skill-overrides", "using-superpowers", "SKILL.md"))
+    )
+    assert.doesNotMatch(controller.content, /1%|might apply|## Red Flags|## Platform Adaptation/i)
   } finally {
     if (typeof cleanup === "function") await cleanup()
   }
@@ -406,8 +438,8 @@ test("V2 parallel engine tracks a background subagent end to end", async (t) => 
     assert.strictEqual(job.agent, "explore")
 
     // Completion arrives as a synthetic <subagent ...> user message; every
-    // context listener (Superpowers bootstrap first, then the parallel
-    // engine) scans it and updates the job
+    // context listener (guided bootstrap first, then the parallel engine)
+    // scans it and updates the job
     const event = {
       sessionID: "ses_parent_t1",
       system: [],
@@ -465,14 +497,14 @@ test("V2 parallel engine tracks a background subagent end to end", async (t) => 
 
 test("V2 context hooks compose an owned Board part ahead of the bootstrap in registration order", async (t) => {
   const SENTINEL = "SENTINEL: omagents-job-board-v1"
-  const BOOTSTRAP = "<EXTREMELY_IMPORTANT>\nYou have superpowers."
   const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
   const { ctx, captured } = makeFakeV2Context(t)
   const cleanup = await mod.default.setup(ctx)
   try {
-    assert.ok(
-      captured.sessionHooks["context"].length >= 2,
-      "Superpowers and the parallel engine both register context hooks"
+    assert.equal(
+      captured.sessionHooks["context"].length,
+      2,
+      "only the guided bootstrap and parallel engine register context hooks"
     )
     assert.equal(
       captured.sessionHooks["experimental.idle"]?.length,
@@ -517,6 +549,10 @@ test("V2 context hooks compose an owned Board part ahead of the bootstrap in reg
     const content = event.messages[0].content
     assert.ok(content[0].text.startsWith("### Background Job Board"))
     assert.ok(content[1].text.startsWith(BOOTSTRAP))
+    assert.ok(content[1].text.includes(SKILL_ROUTING_POLICY))
+    assert.match(content[1].text, /Tool Mapping for OpenCode/)
+    assert.match(content[1].text, /native `skill` tool/)
+    assert.doesNotMatch(content[1].text, /1%|might apply|BEFORE any response|EXTREMELY/i)
     assert.equal(content[2].text, "original request")
     assert.equal(content.filter((part) => part.text?.includes(SENTINEL)).length, 1)
 
@@ -577,16 +613,13 @@ test("V2 shell hook prepends venv and skill script dirs to PATH", async (t) => {
 
 test("V2 compaction hooks keep the bootstrap, add the state note once, and never add a Board", async (t) => {
   const SENTINEL = "SENTINEL: omagents-job-board-v1"
-  const BOOTSTRAP = "<EXTREMELY_IMPORTANT>\nYou have superpowers."
   const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
   const { ctx, captured } = makeFakeV2Context(t)
   const cleanup = await mod.default.setup(ctx)
   try {
-    // Superpowers >= 7 registers its own compaction listener (bootstrap
-    // prompt-cache parity) before OmAgents appends the state note, so
-    // dispatch every listener in registration order the way OpenCode does.
-    // The compaction payload carries both `system` and `messages` (the same
-    // shape as a context request).
+    assert.equal(captured.sessionHooks["compaction"]?.length, 2)
+    // The guided bootstrap and state note compose in registration order. The
+    // compaction payload carries both `system` and `messages` like a context request.
     const event = {
       sessionID: "ses_compaction",
       system: [],
@@ -595,10 +628,10 @@ test("V2 compaction hooks keep the bootstrap, add the state note once, and never
     await runSessionHook(captured, "compaction", event)
 
     const content = event.messages[0].content
-    assert.ok(
-      content.some((p) => p.text?.startsWith(BOOTSTRAP)),
-      "Superpowers bootstrap present"
-    )
+    const bootstrap = content.find((part) => part.text?.startsWith(BOOTSTRAP))
+    assert.ok(bootstrap, "guided bootstrap present")
+    assert.ok(bootstrap.text.includes(SKILL_ROUTING_POLICY))
+    assert.doesNotMatch(bootstrap.text, /1%|might apply|BEFORE any response|EXTREMELY/i)
     assert.strictEqual(
       event.system.filter((p) => p.text?.includes("OmAgents State Preservation")).length,
       1,
@@ -640,12 +673,11 @@ test("V2 compaction hooks keep the bootstrap, add the state note once, and never
 
 test("V2 generate hook keeps bootstrap parity without a Board", async (t) => {
   const SENTINEL = "SENTINEL: omagents-job-board-v1"
-  const BOOTSTRAP = "<EXTREMELY_IMPORTANT>\nYou have superpowers."
   const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
   const { ctx, captured } = makeFakeV2Context(t)
   const cleanup = await mod.default.setup(ctx)
   try {
-    assert.ok(captured.sessionHooks["generate"]?.length > 0, "generate hook registered")
+    assert.equal(captured.sessionHooks["generate"]?.length, 1, "one guided generate hook")
     const event = {
       sessionID: "ses_generate",
       system: [],
@@ -655,6 +687,8 @@ test("V2 generate hook keeps bootstrap parity without a Board", async (t) => {
 
     const content = event.messages[0].content
     assert.ok(content[0].text.startsWith(BOOTSTRAP), "bootstrap injected at the front")
+    assert.ok(content[0].text.includes(SKILL_ROUTING_POLICY))
+    assert.doesNotMatch(content[0].text, /1%|might apply|BEFORE any response|EXTREMELY/i)
     assert.ok(
       content.some((part) => part.text === "generate something"),
       "original text retained"
@@ -672,6 +706,32 @@ test("V2 generate hook keeps bootstrap parity without a Board", async (t) => {
       1,
       "a single bootstrap on repeated dispatch"
     )
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
+  }
+})
+
+test("V2 guided bootstrap stays out of child sessions on every request shape", async (t) => {
+  const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
+  const { ctx, captured } = makeFakeV2Context(t)
+  ctx.session.get = async ({ sessionID }) => ({ id: sessionID, parentID: "ses_parent" })
+  const cleanup = await mod.default.setup(ctx)
+  try {
+    for (const requestKind of ["context", "compaction", "generate"]) {
+      const event = {
+        sessionID: `ses_child_${requestKind}`,
+        system: [],
+        messages: [{ role: "user", content: [{ type: "text", text: "child task" }] }],
+      }
+      await runSessionHook(captured, requestKind, event)
+      const text = event.messages
+        .flatMap((message) => message.content || [])
+        .map((part) => part.text || "")
+        .join("\n")
+      assert.ok(!text.includes(BOOTSTRAP), `${requestKind} must not restart the controller`)
+      assert.ok(!text.includes(SKILL_ROUTING_POLICY))
+      assert.equal(text.split("child task").length - 1, 1)
+    }
   } finally {
     if (typeof cleanup === "function") await cleanup()
   }
