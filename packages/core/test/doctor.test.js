@@ -872,6 +872,15 @@ test("doctor CLI diagnostics contribute to unsuccessful exit health", async () =
 })
 
 test("Windows host commands resolve JavaScript shims and unresolved npx is unavailable", async (t) => {
+  assert.deepEqual(
+    doctor.resolveProcessCommand(process.execPath, ["--version"], {
+      env: {},
+      platform: "win32",
+      execPath: process.execPath,
+    }),
+    [process.execPath, "--version"]
+  )
+
   const root = temporaryDirectory(t)
   const cliPath = path.join(root, "fixture-host.cjs")
   fs.writeFileSync(cliPath, 'process.stdout.write("9.8.7\\n")\n')

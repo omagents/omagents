@@ -5,6 +5,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 
 const CORE = path.resolve(import.meta.dirname, "..")
 const SKILLS = path.join(CORE, "skills")
@@ -560,7 +561,7 @@ test("Windows package-manager validation executes JavaScript CLI entries through
   }
   fs.writeFileSync(path.join(globalPrefix, "npm.cmd"), "@exit 99\r\n")
 
-  const { runValidationCommands } = await import(INIT_DEEP_CLI)
+  const { runValidationCommands } = await import(pathToFileURL(INIT_DEEP_CLI).href)
   assert.equal(typeof runValidationCommands, "function")
   const records = runValidationCommands(commands, {
     platform: "win32",
@@ -587,7 +588,7 @@ test("Windows package-manager validation executes JavaScript CLI entries through
 test("Windows package-manager resolution fails actionably instead of spawning a cmd shim", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-init-deep-win-missing-"))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  const { runValidationCommands } = await import(INIT_DEEP_CLI)
+  const { runValidationCommands } = await import(pathToFileURL(INIT_DEEP_CLI).href)
   assert.equal(typeof runValidationCommands, "function")
   const [record] = runValidationCommands(
     [

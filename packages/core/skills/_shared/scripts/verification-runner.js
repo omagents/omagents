@@ -150,18 +150,20 @@ function identityFields(stat) {
   const fields = {}
   if (typeof stat.dev === "number" && Number.isFinite(stat.dev)) fields.dev = String(stat.dev)
   if (typeof stat.ino === "number" && Number.isFinite(stat.ino)) fields.ino = String(stat.ino)
-  if (typeof stat.nlink === "number" && Number.isFinite(stat.nlink)) fields.nlink = stat.nlink
   if (typeof stat.mode === "number" && Number.isFinite(stat.mode)) fields.mode = String(stat.mode)
   if (typeof stat.uid === "number" && Number.isFinite(stat.uid)) fields.uid = String(stat.uid)
   if (typeof stat.gid === "number" && Number.isFinite(stat.gid)) fields.gid = String(stat.gid)
   if (!stat.isDirectory()) {
+    if (typeof stat.nlink === "number" && Number.isFinite(stat.nlink)) fields.nlink = stat.nlink
     if (Number.isFinite(stat.mtimeMs)) fields.mtimeMs = stat.mtimeMs
     if (Number.isFinite(stat.ctimeMs)) fields.ctimeMs = stat.ctimeMs
   }
+  // Directory nlink semantics vary by filesystem and can change when our own
+  // excluded evidence is written. Tree entries are observed directly instead.
   return fields
 }
 
-function hashArtifact(root, realRoot, absolute, output, excluded) {
+function hashArtifact(root, realRoot, absolute, output, excluded, traverse = true) {
   if (isExcluded(absolute, excluded)) return
   const stat = lstatIfExists(absolute)
   if (!stat) return
@@ -201,11 +203,12 @@ function hashArtifact(root, realRoot, absolute, output, excluded) {
     return
   }
   output.set(relative, { path: relative, type: "directory", ...identityFields(stat) })
+  if (!traverse) return
   const entries = fs.readdirSync(absolute, { withFileTypes: true })
     .sort((left, right) => left.name.localeCompare(right.name))
   for (const entry of entries) {
-    if (entry.name === ".git" || entry.name === "node_modules") continue
-    hashArtifact(root, realRoot, path.join(absolute, entry.name), output, excluded)
+    const traverseChild = entry.name !== ".git" && entry.name !== "node_modules"
+    hashArtifact(root, realRoot, path.join(absolute, entry.name), output, excluded, traverseChild)
   }
 }
 

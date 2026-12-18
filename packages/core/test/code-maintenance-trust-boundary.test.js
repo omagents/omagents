@@ -278,7 +278,19 @@ test(
     const root = project(t)
     const { planPath } = planFor(root, source({ executionCommands: [], noOp: true }))
     const outcome = await maintenance.runAndRecord({ planPath, ...destinations(root), echo: false })
-    assert.equal(outcome.result.status, "verified")
+    const diagnostics = JSON.stringify(
+      {
+        safetyErrors: outcome.result.safetyErrors,
+        verificationErrors: outcome.result.verificationErrors,
+        changedArtifacts: outcome.report.changedArtifacts,
+        verificationChangedArtifacts: outcome.report.verificationChangedArtifacts,
+        expectedFinalArtifacts: outcome.report.verificationArtifacts.after,
+        actualFinalArtifacts: outcome.result.finalArtifacts,
+      },
+      null,
+      2
+    )
+    assert.equal(outcome.result.status, "verified", diagnostics)
     assert.equal(outcome.result.noOp, true)
     assert.deepEqual(outcome.result.executedFindingIds, [])
   }

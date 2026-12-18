@@ -71,7 +71,7 @@ function resolveNpxCommand(args, { env, platform, execPath }) {
 
 function windowsShimCandidates(command, env) {
   if (path.isAbsolute(command) || command.includes("/") || command.includes("\\")) {
-    return [command]
+    return /\.(?:cmd|bat)$/i.test(command) ? [command] : []
   }
   const pathValue = env.PATH ?? env.Path ?? env.path ?? ""
   return pathValue
@@ -113,7 +113,7 @@ export function resolveProcessCommand(
     const entry = resolveWindowsJavaScriptShim(shim)
     if (entry) return [execPath, entry, ...args]
   }
-  if (foundBatch || /\.cmd$/i.test(command)) throw commandUnavailable(command)
+  if (foundBatch || /\.(?:cmd|bat)$/i.test(command)) throw commandUnavailable(command)
   // Bare commands may still resolve to real .exe files through CreateProcess.
   return [command, ...args]
 }

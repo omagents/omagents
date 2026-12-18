@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 
 import * as maintenance from "../skills/_shared/scripts/code_maintenance_runner.js"
+import { snapshotArtifacts } from "../skills/_shared/scripts/verification-runner.js"
 
 const { buildPlan } = maintenance
 const posixExecution = { skip: process.platform === "win32" }
@@ -66,6 +67,46 @@ async function run(root, planPath) {
     echo: false,
   })
 }
+
+test("snapshots omit directory link counts but retain file hardlink identities", async (t) => {
+  const root = project(t)
+  const snapshot = snapshotArtifacts({ cwd: root })
+  assert.equal(snapshot.find((entry) => entry.path === ".").nlink, undefined)
+  assert.equal(typeof snapshot.find((entry) => entry.path === "target.txt").nlink, "number")
+})
+
+test("skipped directory creation and removal stay visible without traversing contents", async (t) => {
+  for (const directory of ["node_modules", ".git"]) {
+    for (const operation of ["create", "remove"]) {
+      const root = project(t)
+      const nested = path.join(root, directory, "ignored.txt")
+      if (operation === "remove") {
+        fs.mkdirSync(path.dirname(nested), { recursive: true })
+        fs.writeFileSync(nested, "ignored\n")
+      }
+      const mutation =
+        operation === "create"
+          ? `require('node:fs').mkdirSync(${JSON.stringify(directory)}); require('node:fs').writeFileSync(${JSON.stringify(path.join(directory, "ignored.txt"))}, 'ignored')`
+          : `require('node:fs').rmSync(${JSON.stringify(directory)}, { recursive: true })`
+      const planPath = makePlan(
+        root,
+        `require('node:fs').appendFileSync('target.txt','after'); ${mutation}`
+      )
+      const outcome = await run(root, planPath)
+      assert.equal(outcome.result.status, "rejected", `${directory} ${operation}`)
+      assert.match(
+        outcome.result.safetyErrors.join("\n"),
+        new RegExp(directory.replace(".", "\\.")),
+        `${directory} ${operation}`
+      )
+      assert.equal(
+        outcome.result.finalArtifacts.some((entry) => entry.path === `${directory}/ignored.txt`),
+        false,
+        `${directory} contents must stay untraversed`
+      )
+    }
+  }
+})
 
 test("root-wide observation cannot be reduced and rejects an unreported sibling write", async (t) => {
   const root = project(t)
