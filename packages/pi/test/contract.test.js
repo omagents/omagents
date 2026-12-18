@@ -30,6 +30,12 @@ test("the compact contract composes the shared guided policy and Pi tool mapping
     "mcp__<server>__<tool>",
     "tool_search",
     "parallel_status",
+    "wait_for_jobs",
+    "end the turn",
+    "wake",
+    "In TUI",
+    "otherwise call `wait_for_jobs` before ending the turn",
+    "sleep",
     "cancel_task",
     "`/ps`",
     "injected",
@@ -39,6 +45,7 @@ test("the compact contract composes the shared guided policy and Pi tool mapping
   ]) {
     assert.ok(contract.includes(required), `contract must mention ${required}`)
   }
+  assert.match(contract, /parallel_status[^\n]*authoritative/i)
   assert.match(contract, /explicit native skill invocations/i)
   assert.match(contract, /explicit user request to skip/i)
   assert.doesNotMatch(contract, /1%|might apply|BEFORE any response|ABSOLUTELY|EXTREMELY/i)

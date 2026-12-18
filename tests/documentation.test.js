@@ -1103,6 +1103,9 @@ test("all README languages document Pi and on-demand loading", () => {
       "omagents/job-board.lock",
       "CHILD_TIMEOUT",
       "parallel_status",
+      "wait_for_jobs",
+      "no-active",
+      "120000",
       "injected",
       "acknowledged",
     ]) {
@@ -1130,7 +1133,14 @@ test("root AGENTS guide pins the Pi host invariants", () => {
     "injected",
     "acknowledged",
     "parallel_status",
+    "wait_for_jobs",
+    "no-active",
+    "120000",
     "no acknowledgement boundary",
+    "agent_settled",
+    "omagents-board-wakeup",
+    "agent-facing prompts",
+    "user's input language",
   ]) {
     assert.ok(text.includes(required), `AGENTS.md omits Pi invariant: ${required}`)
   }
@@ -1148,6 +1158,11 @@ test("root AGENTS guide pins the Pi host invariants", () => {
     "CHILD_TIMEOUT",
     "injected",
     "parallel_status",
+    "wait_for_jobs",
+    "no-active",
+    "120000",
+    "agent_settled",
+    "omagents-board-wakeup",
   ]) {
     assert.ok(piGuide.includes(required), `packages/pi/AGENTS.md omits: ${required}`)
   }

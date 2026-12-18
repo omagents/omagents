@@ -213,7 +213,9 @@ DSHパッケージは、skillsだけのpluginではなく、完全なHostとWeb 
 
 ## Pi Job Boardの動作
 
-Piパッケージは`subagent`、`parallel_status`、`cancel_task`、`/ps`を登録します。各`subagent`呼び出しは`OMAGENTS_PI_ROLE=subagent`で独立した`pi`子プロセスを起動して即座に返るため、1つのassistantメッセージから複数のlaneを開始できます。レコードは`<config-dir>/omagents/job-board.json`に永続化されます。configディレクトリは`PI_CODING_AGENT_DIR`または`~/.pi/agent`です。
+Piパッケージは`subagent`、`wait_for_jobs`、`parallel_status`、`cancel_task`、`/ps`を登録します。各`subagent`呼び出しは`OMAGENTS_PI_ROLE=subagent`で独立した`pi`子プロセスを起動して即座に返るため、1つのassistantメッセージから複数のlaneを開始できます。レコードは`<config-dir>/omagents/job-board.json`に永続化されます。configディレクトリは`PI_CODING_AGENT_DIR`または`~/.pi/agent`です。
+
+`wait_for_jobs`は現在のセッションのjobsを待機し、既定のタイムアウトは120000ミリ秒で、`settled`、`timeout`、`aborted`、`no-active`を返します。タイムアウトは子タスクの失敗ではありません。Boardの変化と15秒のheartbeatがpartial resultでツール行を更新しますが、それらは会話に入らず、結果本文は引き続きBoard noteで配信されます。待機を中止しても子プロセスはキャンセルされません。明示的なjoinに使うことも、TUIでターンを終了してwake-on-idleにワークフローの再開を任せることもできます。ネイティブの`agent_start`/`agent_settled`は、pending outcomesがあるアイドル状態のTUI親にだけ、重複しない軽量な`omagents-board-wakeup`を1件送ります。内容はエイリアスと状態だけで結果本文は含みません。busyまたは待機中の親は通常のBoard noteを使い、非TUIと起動時の照合では自動wakeしません。`sleep`ポーリングは常に禁止です。
 
 実際の子プロセスの結果が完了を決定し、無活動だけでタスクが完了になることはありません。子プロセスが明示的な`OMAGENTS_PI_TASK_TIMEOUT_MS`の期限（既定は1時間、0以下で無効）以内に結果を出さない場合は`CHILD_TIMEOUT`の失敗として記録されます。期限で`SIGTERM`を送り、5秒後に`SIGKILL`を送ります。キャンセルは`SIGTERM`を送り、5秒後に`SIGKILL`へ昇格し、子プロセスが終了するまで`cancelling`のままです。受理だけでは`cancelled`になりません。profileごとに永続ライターは1つだけです。Job Boardを開くと`omagents/job-board.lock`を取得し、2つ目の稼働中Piプロセスは自分のjobだけをメモリ上のBoardで扱い、profileファイルを照合も上書きもしません。ロックの所有者が消えている場合は引き継がれます。ロックはアトミックに公開され、configディレクトリに書き込めない場合も同じメモリ上のBoardにフォールバックします。親の再起動は未完了jobを`interrupted`に照合します。OmAgentsは古いプロセスへ再接続したり、成功を推測したりしません。Piにはacknowledgement境界がないため、終端結果は一度だけ注入され`injected`のままです。`parallel_status`が権威ある完全な読み取り手段です。
 

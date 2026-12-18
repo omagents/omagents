@@ -213,7 +213,9 @@ DSH 软件包安装完整的 Host 和 Web Client，而不是仅有 skills 的 pl
 
 ## Pi Job Board 行为
 
-Pi 软件包注册 `subagent`、`parallel_status`、`cancel_task` 和 `/ps`。每次 `subagent` 调用都会以 `OMAGENTS_PI_ROLE=subagent` 启动一个独立的 `pi` 子进程并立即返回，因此一条 assistant 消息可以同时启动多个 lane。记录持久化在 `<config-dir>/omagents/job-board.json`，其中 config 目录为 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。
+Pi 软件包注册 `subagent`、`wait_for_jobs`、`parallel_status`、`cancel_task` 和 `/ps`。每次 `subagent` 调用都会以 `OMAGENTS_PI_ROLE=subagent` 启动一个独立的 `pi` 子进程并立即返回，因此一条 assistant 消息可以同时启动多个 lane。记录持久化在 `<config-dir>/omagents/job-board.json`，其中 config 目录为 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。
+
+`wait_for_jobs` 会等待当前会话的后台任务，默认超时为 120000 毫秒，并返回 `settled`、`timeout`、`aborted` 或 `no-active`；超时不代表子任务失败。Board 变化和 15 秒心跳通过 partial result 更新工具行，这些更新不会进入对话；结果正文仍由 Board note 投递。中止等待绝不会取消子任务。需要同步点时可显式调用它，也可以在 TUI 中结束回合，由 wake-on-idle 恢复工作流。原生 `agent_start`/`agent_settled` 只向有待处理结果的空闲 TUI 父会话发送一次去重后的轻量 `omagents-board-wakeup`，其中只有别名和状态，没有结果正文。忙碌或正在等待的父会话继续使用普通 Board note；非 TUI 会话和启动核对不会自动唤醒。始终禁止 `sleep` 轮询。
 
 实际子进程结果决定任务是否完成，空闲本身绝不会把任务标记为完成。若子进程在显式的 `OMAGENTS_PI_TASK_TIMEOUT_MS` 截止时间（默认一小时，非正值禁用）内没有产生结果，则记录为 `CHILD_TIMEOUT` 失败：截止时间发送 `SIGTERM`，五秒后再发送 `SIGKILL`。取消会发送 `SIGTERM`，五秒后升级为 `SIGKILL`，并在子进程退出前保持 `cancelling`；仅接受取消请求并不等于 `cancelled`。每个 profile 只有一个持久写入者：打开 Job Board 时会占用 `omagents/job-board.lock`，第二个仍在运行的 Pi 进程只为自己的任务维护内存 Board，不会核对或覆盖 profile 文件；锁的持有者已消失时会被接管。锁以原子方式发布；若 config 目录不可写，则同样回退到内存 Board。父进程重启会将未完成任务核对为 `interrupted`；OmAgents 绝不会重新附着旧进程或推断成功。Pi 没有确认边界，因此终态结果只注入一次并保持 `injected`；`parallel_status` 是权威完整读取接口。
 

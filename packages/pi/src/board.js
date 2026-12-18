@@ -269,6 +269,7 @@ export async function createPiBoard({
   core,
   configDir,
   runner,
+  onTerminal,
   clock,
   idGenerator = randomUUID,
   pid = process.pid,
@@ -348,6 +349,11 @@ export async function createPiBoard({
       ...(event.error === undefined ? {} : { error: event.error }),
     })
     handles.delete(jobId)
+    try {
+      onTerminal?.(board.get(jobId))
+    } catch (error) {
+      console.error(`[omagents] Job Board terminal notification failed: ${error.message}`)
+    }
   }
 
   function launch({ parentSessionId, description, prompt, cwd, model, thinking, onEvent }) {
@@ -407,7 +413,7 @@ export async function createPiBoard({
     const lines = [
       core.JOB_BOARD_HEADING,
       core.JOB_BOARD_SENTINEL,
-      "Do not poll running jobs. Outcomes are delivered here when the child exits.",
+      "For a join, call `wait_for_jobs`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call `wait_for_jobs` before ending the turn. Never poll running jobs with `sleep`. Result bodies arrive in this Board note.",
       "",
     ]
 

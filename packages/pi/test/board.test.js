@@ -48,7 +48,13 @@ function createFakeRunner() {
 
 test("a launched job is running and settles completed with its summary", async (t) => {
   const fake = createFakeRunner()
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const terminal = []
+  const piBoard = await createPiBoard({
+    core,
+    configDir: makeConfigDir(t),
+    runner: fake,
+    onTerminal: (job) => terminal.push(job),
+  })
 
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "do it" })
   assert.equal(piBoard.board.get(job.id).executionState, "running")
@@ -59,6 +65,10 @@ test("a launched job is running and settles completed with its summary", async (
   assert.equal(piBoard.board.get(job.id).executionState, "completed")
   assert.equal(piBoard.board.get(job.id).notificationState, "pending")
   assert.match(piBoard.snapshotText("p1"), /done/)
+  assert.deepEqual(
+    terminal.map((job) => job.id),
+    [job.id]
+  )
 
   await piBoard.dispose()
 })
@@ -126,8 +136,15 @@ test("a persisted running job is interrupted when the next runtime opens", async
   await board.flush()
   await board.close()
 
-  const refreshed = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  const terminal = []
+  const refreshed = await createPiBoard({
+    core,
+    configDir,
+    runner: createFakeRunner(),
+    onTerminal: (job) => terminal.push(job),
+  })
   assert.equal(refreshed.board.get(job.id).executionState, "interrupted")
+  assert.equal(terminal.length, 0, "startup reconciliation must not trigger a wake")
   assert.match(refreshed.board.get(job.id).error.message, /HOST_RESTARTED/)
   await refreshed.dispose()
 })

@@ -7,6 +7,7 @@ import { createChildRunner } from "./runner.js"
 import { injectPath, piConfigDir, provisionBasePython } from "./runtime.js"
 import { discoverPiSkillNames, materializePiSkills } from "./skills.js"
 import { registerPiTools } from "./tools.js"
+import { createPiWake } from "./wake.js"
 
 /**
  * Pi extension entry. Pi calls this factory with its ExtensionAPI object.
@@ -45,6 +46,7 @@ export default function omagentsPiExtension(pi, options = {}) {
         clock: options.clock,
         idGenerator: options.idGenerator,
         processAlive: options.processAlive,
+        onTerminal: (job) => wake.terminal(job),
       })
         .then((board) => {
           if (board.persistence === "isolated" && !ownershipReported) {
@@ -72,6 +74,8 @@ export default function omagentsPiExtension(pi, options = {}) {
       return activeSessionId
     }
   }
+
+  const wake = createPiWake({ pi, ensureBoard, currentSessionId })
 
   injectPath(env, options.pathDirs ? { dirs: options.pathDirs } : undefined)
 
@@ -110,6 +114,7 @@ export default function omagentsPiExtension(pi, options = {}) {
 
   pi.on("session_start", async (_event, ctx) => {
     activeSessionId = currentSessionId(ctx) ?? activeSessionId
+    wake.sessionStart(ctx)
     if (!isSubagent) {
       try {
         await ensureBoard()
@@ -124,6 +129,7 @@ export default function omagentsPiExtension(pi, options = {}) {
 
   pi.on("context", async (event, ctx) => {
     activeSessionId = currentSessionId(ctx) ?? activeSessionId
+    wake.context(ctx)
     const withContract = injectContract(event.messages)
     let messages = withContract?.messages ?? event.messages
     let changed = Boolean(withContract)
@@ -139,6 +145,7 @@ export default function omagentsPiExtension(pi, options = {}) {
             changed = true
             // The complete block is now in the request being assembled.
             board.markInjected(block.pendingIds)
+            wake.delivered(ctx, block.pendingIds)
           }
         }
       } catch (error) {
@@ -150,10 +157,14 @@ export default function omagentsPiExtension(pi, options = {}) {
   })
 
   if (!isSubagent) {
+    pi.on("agent_start", (_event, ctx) => wake.agentStart(ctx))
+    pi.on("agent_settled", async (_event, ctx) => wake.agentSettled(_event, ctx))
+
     registerPiTools(pi, {
       core: coreModule,
       ensureBoard,
       getSessionId: () => activeSessionId,
+      waitTimers: options.waitTimers,
     })
 
     if (typeof pi.registerCommand === "function") {
@@ -182,6 +193,7 @@ export default function omagentsPiExtension(pi, options = {}) {
   }
 
   pi.on("session_shutdown", async () => {
+    wake.shutdown()
     const pending = boardPromise
     boardPromise = undefined
     try {

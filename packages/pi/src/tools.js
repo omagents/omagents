@@ -1,5 +1,7 @@
 import { Type } from "typebox"
 
+import { waitForJobs } from "./wait.js"
+
 export const SUBAGENT_PARAMETERS = Type.Object({
   description: Type.String({
     description: "Short label for the background lane, shown on the Job Board.",
@@ -17,6 +19,21 @@ export const SUBAGENT_PARAMETERS = Type.Object({
 
 export const CANCEL_PARAMETERS = Type.Object({
   jobId: Type.String({ description: "Job Board ID or alias." }),
+})
+
+export const WAIT_PARAMETERS = Type.Object({
+  jobIds: Type.Optional(
+    Type.Array(Type.String(), {
+      description:
+        "Job Board IDs or aliases to wait for. Defaults to every running or cancelling job in this session.",
+    })
+  ),
+  timeoutMs: Type.Optional(
+    Type.Number({
+      description:
+        "Maximum wait in milliseconds. Defaults to 120000 and is clamped to 1000-900000.",
+    })
+  ),
 })
 
 function textResult(text, details = {}, isError = false) {
@@ -43,14 +60,14 @@ function cancellationText(job) {
  * own child process and returns the Job Board ID immediately, so independent
  * lanes can run concurrently from one assistant message.
  */
-export function registerPiTools(pi, { core, ensureBoard, getSessionId }) {
+export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimers }) {
   if (typeof pi?.registerTool !== "function") return []
 
   pi.registerTool({
     name: "subagent",
     label: "Subagent",
     description:
-      "Start a real background Pi child session and return its Job Board ID immediately. Completion, failure, and cancellation arrive as Job Board outcomes, never as inline output.",
+      "Start a real background Pi child session and return its Job Board ID immediately. Completion, failure, and cancellation arrive as Job Board outcomes, never as inline output. Continue independent work. For a join, call `wait_for_jobs`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call `wait_for_jobs` before ending the turn. Never use sleep to poll.",
     parameters: SUBAGENT_PARAMETERS,
     async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
       const board = await ensureBoard()
@@ -69,7 +86,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId }) {
       })
 
       return textResult(
-        `Started background subagent ${job.alias} (${job.id}). It runs in its own Pi process; continue other work and check \`parallel_status\` before relying on its result.`,
+        `Started background subagent ${job.alias} (${job.id}). It runs in its own Pi process. Continue independent work. For a join, call \`wait_for_jobs\`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call \`wait_for_jobs\` before ending the turn. Never use \`sleep\` to poll. Check \`parallel_status\` before relying on its result.`,
         { jobId: job.id, alias: job.alias, executionState: job.executionState }
       )
     },
@@ -108,5 +125,46 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId }) {
     },
   })
 
-  return ["subagent", "parallel_status", "cancel_task"]
+  pi.registerTool({
+    name: "wait_for_jobs",
+    label: "Wait for jobs",
+    description:
+      "Wait until selected background jobs reach terminal state, with live status while blocked. Use this for an explicit join instead of sleep polling. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call `wait_for_jobs` before ending the turn. Aborting stops only the wait; children continue.",
+    parameters: WAIT_PARAMETERS,
+    async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
+      const board = await ensureBoard()
+      const parentSessionId = sessionIdFrom(ctx, getSessionId())
+      if (!parentSessionId) {
+        return textResult("Cannot wait for jobs before the Pi session is initialized.", {}, true)
+      }
+
+      try {
+        const result = await waitForJobs({
+          core,
+          board,
+          parentSessionId,
+          jobIds: params.jobIds,
+          timeoutMs: params.timeoutMs,
+          signal,
+          onUpdate,
+          timers: waitTimers,
+        })
+        return textResult(result.text, result.details)
+      } catch (error) {
+        return textResult(
+          error.message,
+          {
+            reason: "invalid-jobs",
+            persistence: board.persistence,
+            jobs: [],
+            stillRunning: [],
+            pendingOutcomes: [],
+          },
+          true
+        )
+      }
+    },
+  })
+
+  return ["subagent", "parallel_status", "cancel_task", "wait_for_jobs"]
 }

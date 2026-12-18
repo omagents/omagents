@@ -97,9 +97,10 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
   legacy full bootstrap before inserting the compact contract. This replaces and
   unifies duplicate guidance rather than merely skipping OmAgents whenever a marker
   is present.
-- **Background subagents:** `subagent`, `parallel_status`, `cancel_task`, and `/ps`.
-  Each `subagent` call starts a real background `pi` child session and returns a Job
-  Board ID immediately.
+- **Background subagents:** `subagent`, `wait_for_jobs`, `parallel_status`,
+  `cancel_task`, and `/ps`. Each `subagent` call starts a real background `pi`
+  child session and returns a Job Board ID immediately. Use `wait_for_jobs` for
+  an explicit join, or end a TUI turn and let wake-on-idle deliver completion.
 - **Cache-friendly Board delivery:** the Board note is re-injected per request at the
   tail (inside the final user turn, or appended after a tool result), so a Board update
   changes only the request tail instead of shifting the conversation. Earlier messages
@@ -109,6 +110,29 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
 
 Records persist at `<config-dir>/omagents/job-board.json`, where the config directory
 is `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+
+### Waiting without polling
+
+`wait_for_jobs` waits for the current session's running jobs, or an explicit list of
+job IDs from that session. Its default timeout is 120000 ms (clamped to 1000–900000
+ms), and its result distinguishes `settled`, `timeout`, `aborted`, and `no-active`.
+A timeout is not a child failure. While blocked, Board changes and a 15-second
+heartbeat update the tool row through partial results; those updates do not enter
+the conversation, and result bodies still arrive through the Board note. Aborting
+the wait does not cancel children. Use it for a deterministic join instead of
+`sleep` polling; ending the turn is also safe in TUI.
+
+### Wake-on-idle
+
+Native `agent_start` and `agent_settled` events track whether the parent is busy.
+Only an idle TUI parent with pending outcomes receives one lightweight
+`omagents-board-wakeup` message (`steer` plus `triggerTurn`). It coalesces the
+pending set, contains aliases/states rather than result bodies, and retains an
+outcome fingerprint until Board-note delivery is confirmed. Asynchronous reads
+revalidate lifecycle and parent state, and pre-context aborts cannot create
+duplicate wakes. Busy or waiting parents use the ordinary Board note without an
+extra custom message. Non-TUI sessions and
+startup reconciliation never auto-wake. Wake acceptance is not acknowledgement.
 
 - The actual child outcome determines completion; inactivity alone never marks a
   task complete. A child that produces no outcome within the

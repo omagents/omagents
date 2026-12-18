@@ -14,11 +14,16 @@ function createFakePi() {
   const tools = {}
   const commands = {}
   const registered = {}
+  const sentMessages = []
   return {
     handlers,
     tools,
     commands,
     registered,
+    sentMessages,
+    sendMessage(message, options) {
+      sentMessages.push({ message, options })
+    },
     on(event, handler) {
       handlers.set(event, handler)
     },
@@ -213,7 +218,12 @@ test("registers board tools, starts a real child, and returns immediately", asyn
   const ctx = makeCtx("p1")
   await start(pi, ctx)
 
-  assert.deepEqual(Object.keys(pi.tools).sort(), ["cancel_task", "parallel_status", "subagent"])
+  assert.deepEqual(Object.keys(pi.tools).sort(), [
+    "cancel_task",
+    "parallel_status",
+    "subagent",
+    "wait_for_jobs",
+  ])
   assert.ok(pi.commands.ps)
 
   const result = await pi.tools.subagent.execute(
@@ -226,12 +236,232 @@ test("registers board tools, starts a real child, and returns immediately", asyn
   assert.match(result.content[0].text, /background/i)
   assert.equal(result.details.executionState, "running")
   assert.equal(options.runner.started.length, 1)
+  for (const guidance of [pi.tools.subagent.description, result.content[0].text]) {
+    assert.match(guidance, /wait_for_jobs/)
+    assert.match(guidance, /end the turn/i)
+    assert.match(guidance, /wake/i)
+    assert.match(guidance, /in TUI/i)
+    assert.ok(guidance.includes("otherwise call `wait_for_jobs` before ending the turn"))
+    assert.match(guidance, /sleep/i)
+  }
 
   const status = statusOf(
     await pi.tools.parallel_status.execute("t2", {}, undefined, undefined, ctx)
   )
   assert.equal(status.tasks[0].id, result.details.jobId)
   assert.equal(status.tasks[0].executionState, "running")
+})
+
+test("wait_for_jobs wakes on child settlement and streams live status", async (t) => {
+  const { pi, options } = setupExtension(t)
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  const partials = []
+  const pending = pi.tools.wait_for_jobs.execute(
+    "t2",
+    { jobIds: [launched.details.jobId] },
+    undefined,
+    (update) => partials.push(update),
+    ctx
+  )
+  await Promise.resolve()
+  assert.equal(partials.length, 1)
+
+  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  const result = await pending
+  assert.equal(result.details.reason, "settled")
+  assert.equal(result.details.jobs[0].alias, launched.details.alias)
+  assert.ok(partials.length >= 2)
+  assert.doesNotMatch(result.content[0].text, /done/)
+})
+
+test("aborting wait_for_jobs never cancels the child", async (t) => {
+  const { pi, options } = setupExtension(t)
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  const controller = new AbortController()
+  const pending = pi.tools.wait_for_jobs.execute(
+    "t2",
+    { jobIds: [launched.details.jobId] },
+    controller.signal,
+    undefined,
+    ctx
+  )
+  await Promise.resolve()
+  controller.abort()
+  const result = await pending
+
+  assert.equal(result.details.reason, "aborted")
+  assert.equal(options.runner.last.cancelled, 0)
+  assert.equal(options.runner.last.exited, false)
+})
+
+test("wait_for_jobs returns validation errors for unknown and cross-parent IDs", async (t) => {
+  const { pi } = setupExtension(t)
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+  const unknown = await pi.tools.wait_for_jobs.execute(
+    "t1",
+    { jobIds: ["missing"] },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.equal(unknown.isError, true)
+  assert.match(unknown.content[0].text, /missing/)
+
+  const other = makeCtx("p2")
+  const foreign = await pi.tools.subagent.execute(
+    "t2",
+    { description: "other", prompt: "do it" },
+    undefined,
+    undefined,
+    other
+  )
+  const crossed = await pi.tools.wait_for_jobs.execute(
+    "t3",
+    { jobIds: [foreign.details.jobId] },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.equal(crossed.isError, true)
+  assert.match(crossed.content[0].text, /parent/i)
+})
+
+test("a busy parent uses the Board note without a custom wake", async (t) => {
+  const { pi, options } = setupExtension(t)
+  const ctx = makeCtx("p1", { mode: "tui" })
+  await start(pi, ctx)
+  await pi.handlers.get("agent_start")({}, ctx)
+  await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  assert.equal(pi.sentMessages.length, 0)
+
+  const injected = await pi.handlers.get("context")({ messages: [] }, ctx)
+  assert.match(JSON.stringify(injected.messages), /Result: done/)
+  await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
+  assert.equal(pi.sentMessages.length, 0)
+})
+
+test("agent_settled coalesces pending outcomes into one lightweight wake", async (t) => {
+  const { pi, options } = setupExtension(t)
+  const ctx = makeCtx("p1", { mode: "tui" })
+  await start(pi, ctx)
+  await pi.handlers.get("agent_start")({}, ctx)
+  for (const description of ["first", "second"]) {
+    await pi.tools.subagent.execute(
+      description,
+      { description, prompt: "do it" },
+      undefined,
+      undefined,
+      ctx
+    )
+  }
+  options.runner.started[0].emitExit({ state: "completed", resultSummary: "secret one" })
+  options.runner.started[1].emitExit({ state: "failed", error: "secret two" })
+  assert.equal(pi.sentMessages.length, 0)
+
+  await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
+  assert.equal(pi.sentMessages.length, 1)
+  const { message, options: delivery } = pi.sentMessages[0]
+  assert.equal(message.customType, "omagents-board-wakeup")
+  assert.match(message.content, /pi-1 completed/)
+  assert.match(message.content, /pi-2 failed/)
+  assert.match(message.content, /not a new user instruction/i)
+  assert.doesNotMatch(message.content, /secret one|secret two/)
+  assert.deepEqual(delivery, { deliverAs: "steer", triggerTurn: true })
+
+  await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
+  assert.equal(pi.sentMessages.length, 1)
+})
+
+test("an idle TUI parent wakes immediately on settlement", async (t) => {
+  const { pi, options } = setupExtension(t)
+  const ctx = makeCtx("p1", { mode: "tui" })
+  await start(pi, ctx)
+  await pi.handlers.get("agent_start")({}, ctx)
+  await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
+  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(pi.sentMessages.length, 1)
+  await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
+  assert.equal(pi.sentMessages.length, 1)
+})
+
+test("non-TUI sessions never wake automatically", async (t) => {
+  const { pi, options } = setupExtension(t)
+  const ctx = makeCtx("p1", { mode: "print" })
+  await start(pi, ctx)
+  await pi.handlers.get("agent_start")({}, ctx)
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
+
+  assert.equal(pi.sentMessages.length, 0)
+  const status = statusOf(
+    await pi.tools.parallel_status.execute("t2", {}, undefined, undefined, ctx)
+  )
+  assert.equal(status.pendingOutcomes, 1)
+  assert.equal(status.tasks[0].id, launched.details.jobId)
+})
+
+test("a failed wake keeps outcomes pending for passive delivery", async (t) => {
+  const { pi, options } = setupExtension(t)
+  const errors = t.mock.method(console, "error", () => {})
+  pi.sendMessage = () => {
+    throw new Error("wake failed")
+  }
+  const ctx = makeCtx("p1", { mode: "tui" })
+  await start(pi, ctx)
+  await pi.handlers.get("agent_start")({}, ctx)
+  await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
+
+  const injected = await pi.handlers.get("context")({ messages: [] }, ctx)
+  assert.match(JSON.stringify(injected.messages), /Result: done/)
+  assert.ok(errors.mock.calls.some((call) => /wake/i.test(call.arguments.join(" "))))
 })
 
 test("context injects one complete outcome block and then marks it injected", async (t) => {
@@ -259,6 +489,12 @@ test("context injects one complete outcome block and then marks it injected", as
   assert.match(text, /#### Pending outcomes/)
   assert.match(text, /Result: done/)
   assert.match(text, /no acknowledgement boundary/)
+  assert.match(text, /wait_for_jobs/)
+  assert.match(text, /end the turn/i)
+  assert.match(text, /wake/i)
+  assert.match(text, /in TUI/i)
+  assert.ok(text.includes("otherwise call `wait_for_jobs` before ending the turn"))
+  assert.match(text, /sleep/)
 
   const status = statusOf(
     await pi.tools.parallel_status.execute("t2", {}, undefined, undefined, ctx)

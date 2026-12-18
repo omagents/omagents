@@ -261,6 +261,17 @@ test("material Pi workflows use full overrides and Pi-native tool mappings", () 
   assert.match(hyperplan, /sha256/)
   assert.match(hyperplan, /`subagent`/)
   assert.doesNotMatch(hyperplan, /loop_engine\.py|\.omagents\/loops/)
+
+  for (const [name, content] of [
+    ["deep-research", research],
+    ["hyperplan", hyperplan],
+  ]) {
+    assert.match(content, /wait_for_jobs/, `${name} must expose blocking waits`)
+    assert.match(content, /end the turn/i, `${name} must allow safe turn exits`)
+    assert.match(content, /wake/i, `${name} must document wake-on-idle`)
+    assert.match(content, /sleep/i, `${name} must reject sleep polling`)
+  }
+  assert.match(research, /no-active[^\n]*continue/i)
 })
 
 test("material DSH workflows use full overrides and native tool mappings", () => {

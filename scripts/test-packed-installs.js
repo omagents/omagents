@@ -462,7 +462,12 @@ extension(pi, {
 })
 
 assert.ok(registered.websearch, "the packed Pi extension must register the local Search Proxy")
-assert.deepEqual(Object.keys(tools).sort(), ["cancel_task", "parallel_status", "subagent"])
+assert.deepEqual(Object.keys(tools).sort(), [
+  "cancel_task",
+  "parallel_status",
+  "subagent",
+  "wait_for_jobs",
+])
 assert.ok(commands.ps)
 
 const discovered = await handlers.get("resources_discover")({ reason: "startup" })

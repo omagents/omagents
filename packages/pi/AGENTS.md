@@ -74,6 +74,17 @@ and `packages/core/AGENTS.md` first.
   never claims `acknowledged`, provider inclusion, or human reading.
 - `parallel_status` is the authoritative complete read. `/ps` is a human view and does
   not acknowledge outcomes.
+- `wait_for_jobs` joins a snapshot of the current parent's jobs with a default
+  120000 ms timeout and returns `settled`, `timeout`, `aborted`, or `no-active`.
+  Partial `onUpdate` results render live status only; they never enter the
+  transcript or replace Board-note result delivery. Abort never cancels children.
+- `wake.js` observes `agent_start` and `agent_settled`. Only an idle TUI parent
+  with pending outcomes receives one `omagents-board-wakeup` containing
+  aliases/states but no result bodies. Async reads revalidate lifecycle and
+  parent state; an outcome fingerprint is retained until Board-note delivery,
+  so pre-context aborts cannot duplicate wakes. Busy or waiting parents use
+  ordinary Board-note delivery; non-TUI and startup reconciliation never wake.
+  Pi guidance offers joins or safe TUI turn exit and prohibits `sleep` polling.
 
 ## Search Providers
 

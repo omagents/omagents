@@ -1,0 +1,276 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import * as core from "@omagents/core"
+
+import { waitForJobs } from "../src/wait.js"
+
+function createScheduler() {
+  let now = 0
+  let sequence = 0
+  const timeouts = new Map()
+  const intervals = new Map()
+
+  function handle(id) {
+    return { id, unref() {} }
+  }
+
+  function dueEntries(target) {
+    const due = []
+    for (const [key, timer] of timeouts) {
+      if (timer.at <= target) due.push({ kind: "timeout", key, ...timer })
+    }
+    for (const [key, timer] of intervals) {
+      if (timer.at <= target) due.push({ kind: "interval", key, ...timer })
+    }
+    return due.sort((left, right) => left.at - right.at || left.key.id - right.key.id)
+  }
+
+  return {
+    now: () => now,
+    setTimeout(callback, delay = 0) {
+      const key = handle(++sequence)
+      timeouts.set(key, { callback, at: now + Math.max(0, delay), delay })
+      return key
+    },
+    clearTimeout(key) {
+      timeouts.delete(key)
+    },
+    setInterval(callback, delay = 0) {
+      const key = handle(++sequence)
+      intervals.set(key, { callback, at: now + Math.max(0, delay), delay })
+      return key
+    },
+    clearInterval(key) {
+      intervals.delete(key)
+    },
+    timeoutDelays() {
+      return [...timeouts.values()].map((timer) => timer.delay)
+    },
+    pendingCount() {
+      return timeouts.size + intervals.size
+    },
+    async advance(milliseconds) {
+      const target = now + milliseconds
+      for (;;) {
+        const [next] = dueEntries(target)
+        if (!next) break
+        now = next.at
+        if (next.kind === "timeout") {
+          timeouts.delete(next.key)
+        } else {
+          intervals.set(next.key, { ...next, at: now + Math.max(1, next.delay) })
+        }
+        next.callback()
+        await Promise.resolve()
+      }
+      now = target
+      await Promise.resolve()
+      await Promise.resolve()
+    },
+  }
+}
+
+function makeAdapter(persistence = "durable") {
+  return { board: new core.JobBoard(), persistence }
+}
+
+function launch(adapter, parentSessionId, description = "work") {
+  return adapter.board.registerLaunch({
+    host: "pi",
+    hostTaskId: crypto.randomUUID(),
+    parentSessionId,
+    agent: "pi",
+    description,
+  })
+}
+
+function wait(adapter, options = {}) {
+  return waitForJobs({ core, board: adapter, parentSessionId: "p1", ...options })
+}
+
+test("no-active returns pending outcomes and a next action without timers", async () => {
+  const adapter = makeAdapter()
+  const scheduler = createScheduler()
+  const job = launch(adapter, "p1")
+  adapter.board.markTerminal(job.id, { state: "completed", resultSummary: "done" })
+
+  const result = await wait(adapter, { timers: scheduler })
+
+  assert.equal(result.details.reason, "no-active")
+  assert.deepEqual(result.details.pendingOutcomes, [job.alias])
+  assert.match(result.text, /continue|next/i)
+  assert.ok(result.text.includes(job.alias))
+  assert.equal(scheduler.pendingCount(), 0)
+})
+
+test("settlement wakes the wait and streams partials without result bodies", async () => {
+  const adapter = makeAdapter()
+  const scheduler = createScheduler()
+  const job = launch(adapter, "p1")
+  const partials = []
+  const pending = wait(adapter, {
+    timers: scheduler,
+    onUpdate: (update) => partials.push(update),
+  })
+  await Promise.resolve()
+  assert.equal(partials.length, 1)
+
+  adapter.board.markTerminal(job.id, { state: "completed", resultSummary: "secret result" })
+  const result = await pending
+
+  assert.equal(result.details.reason, "settled")
+  assert.equal(result.details.jobs[0].executionState, "completed")
+  assert.ok(partials.length >= 2)
+  assert.equal(scheduler.pendingCount(), 0)
+  for (const text of [result.text, ...partials.map((update) => update.content[0].text)]) {
+    assert.doesNotMatch(text, /secret result/)
+  }
+})
+
+test("timeout is not failure and leaves the child running", async () => {
+  const adapter = makeAdapter()
+  const scheduler = createScheduler()
+  const job = launch(adapter, "p1")
+  const pending = wait(adapter, { timers: scheduler, timeoutMs: 120000 })
+  await Promise.resolve()
+
+  await scheduler.advance(120000)
+  const result = await pending
+
+  assert.equal(result.details.reason, "timeout")
+  assert.deepEqual(result.details.stillRunning, [job.alias])
+  assert.match(result.text, /not a failure/i)
+  assert.equal(adapter.board.get(job.id).executionState, "running")
+  assert.equal(scheduler.pendingCount(), 0)
+})
+
+test("abort stops only waiting and cleans timers and subscriptions", async () => {
+  const adapter = makeAdapter()
+  const scheduler = createScheduler()
+  const job = launch(adapter, "p1")
+  const controller = new AbortController()
+  const partials = []
+  const pending = wait(adapter, {
+    timers: scheduler,
+    signal: controller.signal,
+    onUpdate: (update) => partials.push(update),
+  })
+  await Promise.resolve()
+
+  controller.abort()
+  const result = await pending
+  const updateCount = partials.length
+  adapter.board.markTerminal(job.id, { state: "completed" })
+
+  assert.equal(result.details.reason, "aborted")
+  assert.match(result.text, /children|jobs continue/i)
+  assert.equal(adapter.board.get(job.id).executionState, "completed")
+  assert.equal(scheduler.pendingCount(), 0)
+  assert.equal(partials.length, updateCount)
+})
+
+test("invalid IDs reject and terminal explicit IDs settle immediately", async () => {
+  const adapter = makeAdapter()
+  const scheduler = createScheduler()
+  const foreign = launch(adapter, "p2")
+  await assert.rejects(wait(adapter, { timers: scheduler, jobIds: ["missing"] }), /missing/)
+  await assert.rejects(wait(adapter, { timers: scheduler, jobIds: [foreign.id] }), /parent/i)
+
+  const job = launch(adapter, "p1")
+  adapter.board.markTerminal(job.id, { state: "failed", error: "boom" })
+  const result = await wait(adapter, { timers: scheduler, jobIds: [job.id] })
+  assert.equal(result.details.reason, "settled")
+  assert.equal(result.details.jobs[0].executionState, "failed")
+  assert.equal(scheduler.pendingCount(), 0)
+})
+
+test("isolated Boards disclose process-local visibility", async () => {
+  const result = await wait(makeAdapter("isolated"), { timers: createScheduler() })
+  assert.equal(result.details.persistence, "isolated")
+  assert.match(result.text, /process|private|isolated/i)
+})
+
+test("nine jobs fit the ten-line collapsed preview", async () => {
+  const adapter = makeAdapter()
+  const scheduler = createScheduler()
+  for (let index = 0; index < 9; index += 1) launch(adapter, "p1", `job ${index}`)
+  const partials = []
+  const controller = new AbortController()
+  const pending = wait(adapter, {
+    timers: scheduler,
+    signal: controller.signal,
+    onUpdate: (update) => partials.push(update),
+  })
+  await Promise.resolve()
+
+  const lines = partials[0].content[0].text.split("\n")
+  assert.ok(lines.length <= 10)
+  assert.match(lines[0], /9 active/)
+  assert.match(partials[0].content[0].text, /\+1 more/)
+  controller.abort()
+  await pending
+})
+
+test("revision bursts coalesce without delaying final settlement", async () => {
+  const adapter = makeAdapter()
+  const scheduler = createScheduler()
+  const jobs = [launch(adapter, "p1"), launch(adapter, "p1"), launch(adapter, "p1")]
+  const partials = []
+  const pending = wait(adapter, {
+    timers: scheduler,
+    onUpdate: (update) => partials.push(update),
+  })
+  await Promise.resolve()
+
+  for (const job of jobs) adapter.board.markTerminal(job.id, { state: "completed" })
+  const result = await pending
+
+  assert.equal(result.details.reason, "settled")
+  assert.equal(partials.length, 2)
+  assert.match(partials.at(-1).content[0].text, /settled/)
+})
+
+test("heartbeats advance while unrelated and byte-identical updates are skipped", async () => {
+  const adapter = makeAdapter()
+  const scheduler = createScheduler()
+  launch(adapter, "p1")
+  const partials = []
+  const controller = new AbortController()
+  const pending = wait(adapter, {
+    timers: scheduler,
+    signal: controller.signal,
+    onUpdate: (update) => partials.push(update),
+  })
+  await Promise.resolve()
+  assert.equal(partials.length, 1)
+
+  await scheduler.advance(15000)
+  assert.equal(partials.length, 2)
+  launch(adapter, "another-parent")
+  await scheduler.advance(500)
+  assert.equal(partials.length, 2)
+
+  controller.abort()
+  await pending
+  assert.equal(scheduler.pendingCount(), 0)
+})
+
+test("timeout defaults and clamps are applied to the deadline", async (t) => {
+  for (const [input, expected] of [
+    [undefined, 120000],
+    [0, 1000],
+    [1000000, 900000],
+  ]) {
+    await t.test(`${input} -> ${expected}`, async () => {
+      const adapter = makeAdapter()
+      const scheduler = createScheduler()
+      launch(adapter, "p1")
+      const pending = wait(adapter, { timers: scheduler, timeoutMs: input })
+      await Promise.resolve()
+      assert.deepEqual(scheduler.timeoutDelays(), [expected])
+      await scheduler.advance(expected)
+      assert.equal((await pending).details.reason, "timeout")
+    })
+  }
+})

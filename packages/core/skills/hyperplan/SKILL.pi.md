@@ -64,7 +64,7 @@ Each completed reviewer writes `findings/<lens>.json`, or returns equivalent JSO
 }
 ```
 
-A claim without a concrete scenario and checkable evidence is a question, not a blocker. No findings is valid when examined risks and limitations are explicit. Continue useful parent-side verification while children run; do not poll.
+A claim without a concrete scenario and checkable evidence is a question, not a blocker. No findings is valid when examined risks and limitations are explicit. Continue useful parent-side verification while children run. Call `wait_for_jobs` for an explicit join, or end the turn and let wake-on-idle deliver completion in TUI; never use `sleep` to poll.
 
 ## 3. Parent Verification and Adjudication
 

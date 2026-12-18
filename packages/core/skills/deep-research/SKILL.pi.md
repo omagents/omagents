@@ -30,7 +30,7 @@ See `run-all --help` and `complete --help` for all controls. Modes are `quick` (
 | Explicit You.com | `mcp__youdotcom__you-search`, `mcp__youdotcom__you-extract` |
 | GitHub / codegraph | `mcp__github__search_code`, `mcp__codegraph__codegraph_explore` |
 | Local code / output | `grep`, `find`, `ls`, `read`, `bash`, `write` |
-| Status / cancellation | `parallel_status`, `cancel_task`, `/ps` |
+| Waiting / status / cancellation | `wait_for_jobs`, `parallel_status`, `cancel_task`, `/ps` |
 
 In auto, only the Proxy performs fallback. Eligible fallback may disclose a query or URL to Exa, Keenable, and You.com; choose an explicit provider to opt out.
 
@@ -39,7 +39,7 @@ In auto, only the Proxy performs fallback. Eligible fallback may disclose a quer
 - For each `dispatch_subagent`, call OmAgents `subagent` with `description` and `dispatch.prompts.pi`; pass `cwd` only when supplied. Each call returns a Job Board ID immediately. Start independent children concurrently.
 - For `pre_research_search`, use `instructions.pi`. The compatibility `prompt`/`instruction` fields are OpenCode V1 only.
 - Bind the returned ID with `<python> <skill-dir>/scripts/deep_research.py bind <task-id> --workspace <dir> --dispatch-id <id> --job-id <job>`.
-- `awaiting_dispatches` means wait for actual outcomes, never duplicate a lease or infer success from inactivity.
+- `awaiting_dispatches` means wait for actual outcomes, never duplicate a lease or infer success from inactivity. After binding job IDs, call `wait_for_jobs` when the next research stage needs all results; in TUI you may instead end the turn and let wake-on-idle resume the workflow. Never use `sleep` to poll. `no-active` means continue the research workflow immediately, not another wait.
 - Children write and complete their own assignments using embedded absolute commands. Use `complete --input` or `complete --stdin` for parent-side ingestion.
 - After a proven failed/interrupted/cancelled outcome, call `requeue` with that outcome and reason to authorize a new attempt. A cancelled child is never completed evidence.
 

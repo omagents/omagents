@@ -17,7 +17,7 @@ Tool mapping for this host:
 - Pi lists each skill's name, description, and path. Read its \`SKILL.md\` only when you select it; bodies are not resident.
 - Native tools are lowercase: \`read\`, \`write\`, \`edit\`, \`bash\`, \`grep\`, \`find\`, \`ls\`. There is no \`Task\` tool and no \`TodoWrite\`; track a plan in a file when one is needed.
 - MCP server tools are \`mcp__<server>__<tool>\`. A \`deferred\` server stays out of the tool list until \`tool_search\` loads a match; a \`codemode\` server is reached from \`codemode\` scripts.
-- Background work uses the OmAgents \`subagent\` tool, which returns a Job Board ID immediately. Use \`parallel_status\` for the complete read, \`cancel_task\` to cancel, and \`/ps\` for a human view.
+- Background work uses the OmAgents \`subagent\` tool, which returns a Job Board ID immediately. Continue independent work. For a join, call \`wait_for_jobs\`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call \`wait_for_jobs\` before ending the turn. Never use \`sleep\` to poll. Use \`parallel_status\` for the authoritative complete read, \`cancel_task\` to cancel, and \`/ps\` for a human view.
 - Terminal outcomes are injected once and marked \`injected\`. Pi has no acknowledgement boundary, so an outcome is not acknowledged and may not have been read; check \`parallel_status\` before relying on a result.`
 
 export function buildPiContract() {

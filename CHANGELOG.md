@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Pi async waits and wake-on-idle:** `wait_for_jobs` provides explicit joins on the existing Core Job Board with live partial-result TUI status, a 120000 ms default timeout, and `settled`, `timeout`, `aborted`, and `no-active` outcomes. Native `agent_start`/`agent_settled` tracking sends one deduplicated lightweight `omagents-board-wakeup` only for an idle TUI parent with pending outcomes. Busy/waiting parents and result bodies keep the ordinary Board-note path; non-TUI and startup reconciliation never auto-wake, aborting never cancels children, and Pi guidance prohibits `sleep` polling without requiring a blocking turn.
+
 ## [0.21.3] - 2026-12-17
 
 ### Changed
