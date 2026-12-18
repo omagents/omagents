@@ -396,6 +396,7 @@ test("V1 Board occupies its own part and stays byte-identical on replay", async 
     1,
     "exactly one V1 Board sentinel"
   )
+  await waitForStoreJobs(filePath, [child])
 })
 
 test("legacy error and reconciled labels are adapter serializations", async (t) => {
