@@ -598,7 +598,9 @@ test("V1 quotes complete pre-quoted Core and Python paths with spaces and apostr
   copyTree(CORE_PATHS.superpowersDir, path.join(copiedRoot, "node_modules", "superpowers"), false)
 
   const directory = await runV1Child({ dataHome, home, cwd: copiedRoot })
-  const coreRoot = path.join(copiedRoot, "packages", "core")
+  // Node resolves the copied ESM entry to its physical path (notably /var ->
+  // /private/var on macOS), so compare the rendered command with that path.
+  const coreRoot = fs.realpathSync(path.join(copiedRoot, "packages", "core"))
   const runner = path.join(coreRoot, "skills", "_shared", "scripts", "code_maintenance_runner.js")
   const refactor = fs.readFileSync(path.join(directory, "refactor", "SKILL.md"), "utf8")
   assert.ok(

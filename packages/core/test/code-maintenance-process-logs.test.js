@@ -60,8 +60,15 @@ test("short log writes are completed with matching retained bytes and hashes", a
     echo: false,
   })
   assert.ok(calls > 0)
-  assert.equal(outcome.report.status, "passed")
-  const logs = outcome.report.commands[0].logs
+  const command = outcome.report.commands[0]
+  if (process.platform === "win32") {
+    assert.equal(outcome.report.status, "failed")
+    assert.equal(command.exitCode, 0)
+    assert.match(command.terminationError, /Windows|settlement|reliable/i)
+  } else {
+    assert.equal(outcome.report.status, "passed")
+  }
+  const logs = command.logs
   for (const [stream, expected] of [
     ["stdout", "short-write-evidence\n"],
     ["stderr", "stderr-evidence\n"],

@@ -206,9 +206,10 @@ test("an explicit-provider research prompt reaches the Pi runner byte-for-byte",
     }
   )
   assert.equal(result.status, 0, result.stdout + result.stderr)
-  const actionAt = result.stdout.lastIndexOf('{\n  "action"')
+  const output = result.stdout.replaceAll("\r\n", "\n")
+  const actionAt = output.lastIndexOf('{\n  "action"')
   assert.ok(actionAt >= 0, result.stdout)
-  const dispatch = JSON.parse(result.stdout.slice(actionAt))
+  const dispatch = JSON.parse(output.slice(actionAt))
   const prompt = dispatch.prompts.pi
   assert.match(prompt, /mcp__websearch__web_search_exa/)
   assert.match(prompt, /mcp__websearch__web_fetch_exa/)
