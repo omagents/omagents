@@ -62,6 +62,15 @@ const TOOL_OPERATIONS = Object.freeze({
 /** Capabilities that make a continuation claim dishonest when unsupported. */
 const CONTINUATION_STATES = Object.freeze(["native", "one-shot"])
 
+/**
+ * Naming the replacement is what stops a model from falling back to a sleep
+ * loop: a prohibition without an alternative just moves the mistake somewhere
+ * else. External work that is not a Board lane still has to be waited on, so
+ * this rule names both sanctioned ways.
+ */
+const EXTERNAL_WAIT_RULE =
+  "To wait on an external process that is not a lane — a build, a CI run, a migration — use one blocking host command that exits with it (for example `gh run watch <id> --exit-status`), or move it into a lane and join that lane. Never a fixed-duration `sleep` loop."
+
 const SHARED_TRIGGERS = Object.freeze([
   "Multiple independent research questions, or separate areas of one codebase.",
   "Independent changes whose write scopes do not conflict.",
@@ -605,6 +614,7 @@ function renderSection(policy) {
     "- Parallel lanes are allowed only when their write scopes do not conflict.",
     `- ${policy.scale}`,
     "- For trivial tasks or tiny mechanical edits, direct execution is fine.",
+    `- ${EXTERNAL_WAIT_RULE}`,
     "</Parallel_Execution>"
   )
   return lines.join("\n")
@@ -630,6 +640,7 @@ function renderDeclaration(policy) {
       .filter((tool) => tool.kind === "own" && tool.line)
       .map((tool) => sentence(tool.line)),
     ...missing.map((tool) => sentence(tool.line)),
+    sentence(EXTERNAL_WAIT_RULE),
     `</Parallel_Execution>`,
   ]
   return lines.join("\n")

@@ -265,6 +265,20 @@ test("skill-visible names resolve for every host, and no mapping key is stale", 
   }
 })
 
+test("a prohibition on polling always ships with the sanctioned alternative", () => {
+  for (const host of HOST_TOOL_HOSTS) {
+    const text = renderedFor(host)
+    if (!/sleep/i.test(text)) continue
+    assert.match(
+      text,
+      /Never a fixed-duration `sleep` loop/,
+      `${host} forbids sleep without naming what to do instead`
+    )
+    assert.match(text, /one blocking host command that exits with it/, host)
+    assert.match(text, /move it into a lane and join that lane/, host)
+  }
+})
+
 test("rendered policy snapshots stay reviewable per host", () => {
   const snapshots = Object.fromEntries(HOST_TOOL_HOSTS.map((host) => [host, renderedFor(host)]))
   for (const [host, text] of Object.entries(snapshots)) {
