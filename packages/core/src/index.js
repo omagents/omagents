@@ -1,5 +1,13 @@
 export {
+  assessToolCallWait,
+  detectPollingSleep,
+  POLLING_SLEEP_MIN_SECONDS,
+  POLLING_SLEEP_REFUSAL,
+  SLEEP_OPT_OUT,
+} from "./hosts/wait-guard.js"
+export {
   auditHostToolPolicy,
+  EXTERNAL_WAIT_RULE,
   BASE_TOOL_IDS,
   hostToolName,
   HOST_TOOL_HOSTS,

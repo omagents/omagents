@@ -45,7 +45,7 @@ Returns one frozen, host-neutral policy object:
 
 | Field | Meaning |
 |---|---|
-| `placement` | `"system" \| "context" \| "skill-only"` — the strongest channel this host actually offers |
+| `placement` | `"system" \| "context" \| "skill-only"` — the strongest channel this host actually offers. Pi moved from `context` to `system` once `before_agent_start` was found to chain a `systemPrompt` return; the earlier "no system-prompt surface" claim was wrong. |
 | `tools[]` | per base tool: `{ id, hostName, availability, semantics, guidanceLine }` |
 | `parallel` | `{ concurrencyStatement, join: "wait_for_jobs" \| "push" \| "native", delivery, scale, childLimits[] }` |
 | `unsupported[]` | `{ id, reason }` for capabilities the host cannot prove — always stated, never omitted |
@@ -131,5 +131,10 @@ Step 1–2 are pure Core and can land now. Step 3 touches Codex skill rendering,
 - Codex keeps its skill-text channel, but its one live delegation rewrite is derived from `policy.delegation.call`, and its `lsp` spelling comes from the policy naming table (`hostToolMapping()` in `render.js`).
 - `packages/core/test/tool-policy.test.js`: eight parity tests covering placement, surface, guidance, concurrency/join honesty, registration agreement, naming completeness, snapshot bounds, and unknown-host refusal.
 - Evidence: `npm test` on Linux — 694 root, 54 Codex, 984 Core (+8), 189 DSH, 21 OpenCode, 236 Pi, all passing.
+
+Follow-up delivered after this pass, because prompt-only guidance was shown to fail in practice:
+
+- **Pi moved to the `system` channel.** `before_agent_start` chains a returned `systemPrompt`, so the policy now rides there instead of a user message. The contract keeps only routing, tool mapping, and outcome semantics.
+- **Enforcement at the tool boundary.** `packages/core/src/hosts/wait-guard.js` classifies a shell command (`detectPollingSleep`, `assessToolCallWait`) and Pi wires it to `tool_call`, so a polling sleep is blocked with the sanctioned replacements instead of merely discouraged. Retry pacing, scripts, quoted text, and `OMAGENTS_ALLOW_SLEEP=1` pass through.
 
 Steps 5 (OS qualifier per tool) and 6 (matrix in per-host READMEs) remain, and step 5 waits on the platform-profile work.

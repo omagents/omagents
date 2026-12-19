@@ -68,7 +68,7 @@ const CONTINUATION_STATES = Object.freeze(["native", "one-shot"])
  * else. External work that is not a Board lane still has to be waited on, so
  * this rule names both sanctioned ways.
  */
-const EXTERNAL_WAIT_RULE =
+export const EXTERNAL_WAIT_RULE =
   "To wait on an external process that is not a lane — a build, a CI run, a migration — use one blocking host command that exits with it (for example `gh run watch <id> --exit-status`), or move it into a lane and join that lane. Never a fixed-duration `sleep` loop."
 
 const SHARED_TRIGGERS = Object.freeze([
@@ -217,10 +217,10 @@ const HOST_DEFINITIONS = Object.freeze({
   pi: Object.freeze({
     host: "pi",
     displayName: "Pi 1.x",
-    // Pi exposes no system-prompt surface, so the policy rides in the injected
-    // routing contract. Declared here instead of being an accident of wiring.
-    placement: "context",
-    placementReason: "Pi exposes no system-prompt section; the contract is injected per request",
+    // Pi exposes `before_agent_start`, whose returned `systemPrompt` is chained
+    // into the request, so the policy rides in the system prompt rather than a
+    // user message. The contract keeps only the routing and tool-mapping lines.
+    placement: "system",
     delegation: Object.freeze({
       tool: "subagent",
       call: "`subagent`",

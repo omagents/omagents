@@ -64,12 +64,8 @@ test("every host resolves a policy whose tools match its static capability metad
 
 test("the placement channel is declared, never accidental", () => {
   const systemHosts = HOST_TOOL_HOSTS.filter((host) => policyFor(host).placement === "system")
-  assert.deepEqual(systemHosts, ["opencode-v1", "opencode-v2", "dsh"])
-
-  // Pi has no system-prompt surface; the weaker channel is a declared exemption.
-  const pi = policyFor("pi")
-  assert.equal(pi.placement, "context")
-  assert.match(pi.placementReason, /no system-prompt section/)
+  // Pi renders through `before_agent_start`, so it belongs to the system group.
+  assert.deepEqual(systemHosts, ["opencode-v1", "opencode-v2", "dsh", "pi"])
 
   // Codex has no resident channel at all.
   const codex = policyFor("codex")
@@ -79,7 +75,6 @@ test("the placement channel is declared, never accidental", () => {
   for (const host of systemHosts) {
     assert.match(renderedFor(host), /^<Parallel_Execution>/)
   }
-  assert.match(renderedFor("pi"), /^<Parallel_Execution>/)
   // The declaration form is what skill text can carry.
   assert.match(renderedFor("codex"), /^<Parallel_Execution host="codex">/)
   // Rendering a host through a channel its placement forbids is a hard error.
@@ -87,10 +82,12 @@ test("the placement channel is declared, never accidental", () => {
     () => renderHostToolPolicy(policyFor("codex"), { channel: "section" }),
     (error) => error.code === HOST_TOOL_POLICY_CODES.CHANNEL
   )
-  assert.throws(
-    () => renderHostToolPolicy(policyFor("dsh"), { channel: "declaration" }),
-    (error) => error.code === HOST_TOOL_POLICY_CODES.CHANNEL
-  )
+  for (const host of ["dsh", "pi"]) {
+    assert.throws(
+      () => renderHostToolPolicy(policyFor(host), { channel: "declaration" }),
+      (error) => error.code === HOST_TOOL_POLICY_CODES.CHANNEL
+    )
+  }
 })
 
 test("guidance names every tool the host proves and none it does not", () => {

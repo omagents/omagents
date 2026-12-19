@@ -3,12 +3,15 @@ import { test } from "node:test"
 import { fingerprintRequestManifest, SKILL_ROUTING_POLICY } from "@omagents/core"
 
 import {
+  appendPolicyToSystemPrompt,
   buildPiContract,
+  buildPiPolicyBlock,
   CONTRACT_MARKER,
   injectContract,
   insertNote,
   PI_CHILD_LIFECYCLE,
   PI_CONTRACT_VERSION,
+  PI_POLICY_MARKER,
   SUPERPOWERS_BOOTSTRAP_MARKER,
 } from "../src/contract.js"
 
@@ -32,14 +35,6 @@ test("the compact contract composes the shared guided policy and Pi tool mapping
     "mcp__<server>__<tool>",
     "tool_search",
     "parallel_status",
-    "wait_for_jobs",
-    "end the turn",
-    "wake",
-    "In TUI",
-    "otherwise call `wait_for_jobs` before ending the turn",
-    "sleep",
-    "cancel_task",
-    "`/ps`",
     "injected",
     "not acknowledged",
     "no `Task`",
@@ -47,15 +42,19 @@ test("the compact contract composes the shared guided policy and Pi tool mapping
   ]) {
     assert.ok(contract.includes(required), `contract must mention ${required}`)
   }
-  assert.match(contract, /parallel_status[^\n]*authoritative/i)
+  // Pi has a real system channel, so the base-tool policy must not be duplicated
+  // into the injected contract.
+  assert.doesNotMatch(contract, /<Parallel_Execution>/)
+  assert.doesNotMatch(contract, /Never a fixed-duration `sleep` loop/)
   assert.match(contract, /explicit native skill invocations/i)
   assert.match(contract, /explicit user request to skip/i)
   assert.doesNotMatch(contract, /1%|might apply|BEFORE any response|ABSOLUTELY|EXTREMELY/i)
   assert.doesNotMatch(contract, /docs\/superpowers/)
 })
 
-test("the contract tells the model when and how to run parallel lanes", () => {
-  const contract = buildPiContract()
+test("the system-prompt policy tells the model when and how to run parallel lanes", () => {
+  const contract = buildPiPolicyBlock()
+  assert.match(contract, /^omagents:pi-base-tool-policy\n/)
 
   assert.match(contract, /<Parallel_Execution>/)
   assert.match(contract, /<\/Parallel_Execution>/)
@@ -83,6 +82,22 @@ test("the contract tells the model when and how to run parallel lanes", () => {
   }
   // A child owns no Board tools, so nested lanes must stay explicitly refuted.
   assert.match(contract, /child role registers no Board tools/i)
+  // The prohibition always ships with the sanctioned alternative.
+  assert.match(contract, /Never a fixed-duration `sleep` loop/)
+  assert.match(contract, /one blocking host command that exits with it/)
+})
+
+test("the policy block rides in the system prompt, chained and idempotent", () => {
+  const base = "You are Pi."
+  const extended = appendPolicyToSystemPrompt(base)
+  assert.ok(extended.startsWith(base))
+  assert.ok(extended.includes(PI_POLICY_MARKER))
+  assert.ok(extended.includes("<Parallel_Execution>"))
+  // A second extension pass or a resumed session must not duplicate the block.
+  assert.equal(appendPolicyToSystemPrompt(extended), extended)
+  // An empty system prompt still receives the block, without a blank prefix.
+  assert.ok(appendPolicyToSystemPrompt(undefined).startsWith(PI_POLICY_MARKER))
+  assert.ok(appendPolicyToSystemPrompt("").startsWith(PI_POLICY_MARKER))
 })
 
 test("injects one contract and refuses to duplicate it on the next request", () => {
@@ -246,9 +261,9 @@ function compose(messages, note) {
 }
 
 test("the Pi contract states the real one-shot child lifecycle", () => {
-  const contract = buildPiContract()
+  const contract = buildPiPolicyBlock()
 
-  assert.equal(PI_CONTRACT_VERSION, 2)
+  assert.equal(PI_CONTRACT_VERSION, 3)
   assert.deepEqual(PI_CHILD_LIFECYCLE, {
     continuation: "unsupported",
     steer: "unsupported",

@@ -2,8 +2,15 @@ import { renderHostToolPolicy, resolveHostToolPolicy, SKILL_ROUTING_POLICY } fro
 
 export const CONTRACT_MARKER = "omagents:pi-routing-contract"
 
+/**
+ * Marker for the policy block Pi appends to the system prompt through
+ * `before_agent_start`. Pi offers a real system channel, so the base-tool policy
+ * belongs there and not in the injected contract.
+ */
+export const PI_POLICY_MARKER = "omagents:pi-base-tool-policy"
+
 /** Version of the resident contract text, carried in request-manifest evidence. */
-export const PI_CONTRACT_VERSION = 2
+export const PI_CONTRACT_VERSION = 3
 
 /**
  * The real Pi child lifecycle. A child is a one-shot `-p --no-session` process,
@@ -22,10 +29,27 @@ export const PI_CHILD_LIFECYCLE = Object.freeze({
 // bootstrap before inserting the compact contract.
 export const SUPERPOWERS_BOOTSTRAP_MARKER = "superpowers:using-superpowers bootstrap for pi"
 
-// The parallel policy is authored once in Core and rendered for Pi here. Pi has
-// no system-prompt surface, so the block rides in the injected contract; that
-// placement is declared in the policy, not implied by this file.
-const PARALLEL_POLICY = renderHostToolPolicy(resolveHostToolPolicy({ host: "pi" }))
+// The base-tool policy is authored once in Core and rendered for Pi here. Pi
+// exposes `before_agent_start`, so the block goes into the system prompt and the
+// contract below keeps only routing and tool mapping.
+const POLICY_BLOCK = renderHostToolPolicy(resolveHostToolPolicy({ host: "pi" }))
+
+/** The exact system-prompt block for this Pi build, marker included. */
+export function buildPiPolicyBlock() {
+  return `${PI_POLICY_MARKER}\n${POLICY_BLOCK}`
+}
+
+/**
+ * Extend one system prompt with the policy block. Idempotent: a prompt that
+ * already carries the marker (another extension, a resumed session) is returned
+ * unchanged so the cached prompt prefix never shifts.
+ */
+export function appendPolicyToSystemPrompt(systemPrompt) {
+  const current = typeof systemPrompt === "string" ? systemPrompt : ""
+  if (current.includes(PI_POLICY_MARKER)) return current
+  const block = buildPiPolicyBlock()
+  return current.trim().length === 0 ? block : `${current}\n\n${block}`
+}
 
 const CONTRACT = `${CONTRACT_MARKER}
 ${SUPERPOWERS_BOOTSTRAP_MARKER}
@@ -36,8 +60,6 @@ Tool mapping for this host:
 - Pi lists each skill's name, description, and path. Read its \`SKILL.md\` only when you select it; bodies are not resident.
 - Native tools are lowercase: \`read\`, \`write\`, \`edit\`, \`bash\`, \`grep\`, \`find\`, \`ls\`. There is no \`Task\` tool and no \`TodoWrite\`; track a plan in a file when one is needed.
 - MCP server tools are \`mcp__<server>__<tool>\`. A \`deferred\` server stays out of the tool list until \`tool_search\` loads a match; a \`codemode\` server is reached from \`codemode\` scripts.
-
-${PARALLEL_POLICY}
 
 Terminal outcomes are injected once and marked \`injected\`. Pi has no acknowledgement boundary, so an outcome is not acknowledged and may not have been read; check \`parallel_status\` before relying on a result.`
 

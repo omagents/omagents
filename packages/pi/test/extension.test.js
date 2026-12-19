@@ -167,6 +167,58 @@ test("the extension wires MCP, lazy skills, the contract, and first-session Pyth
   assert.match(injected.messages[0].content[0].text, /omagents:pi-routing-contract/)
 })
 
+test("the base-tool policy rides in the system prompt, not the message history", async (t) => {
+  const { pi } = setupExtension(t)
+  const beforeAgentStart = pi.handlers.get("before_agent_start")
+  assert.equal(typeof beforeAgentStart, "function")
+
+  const first = await beforeAgentStart({ systemPrompt: "You are Pi." })
+  assert.ok(first.systemPrompt.startsWith("You are Pi."))
+  assert.match(first.systemPrompt, /omagents:pi-base-tool-policy/)
+  assert.match(first.systemPrompt, /<Parallel_Execution>/)
+  assert.match(first.systemPrompt, /Never a fixed-duration `sleep` loop/)
+
+  // A second pass over the chained prompt is a no-op, so the cached prefix holds.
+  assert.equal(await beforeAgentStart({ systemPrompt: first.systemPrompt }), undefined)
+
+  // The message history keeps the compact contract only.
+  const injected = await pi.handlers.get("context")({
+    messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+  })
+  const contractText = injected.messages[0].content[0].text
+  assert.match(contractText, /omagents:pi-routing-contract/)
+  assert.doesNotMatch(contractText, /<Parallel_Execution>/)
+
+  // A host that passes no system prompt never breaks the run.
+  assert.equal(await beforeAgentStart({}), undefined)
+})
+
+test("the tool-call gate refuses polling sleeps and leaves real work alone", async (t) => {
+  const { pi } = setupExtension(t)
+  const toolCall = pi.handlers.get("tool_call")
+  assert.equal(typeof toolCall, "function")
+
+  const poll = await toolCall({
+    toolName: "bash",
+    input: { command: "while [ ! -f build.done ]; do sleep 5; done" },
+  })
+  assert.equal(poll?.block, true)
+  assert.match(poll.reason, /one blocking host command that exits with it/)
+  assert.match(poll.reason, /move it into a lane and join that lane/)
+
+  const longSleep = await toolCall({ toolName: "bash", input: { command: "sleep 600" } })
+  assert.equal(longSleep?.block, true)
+
+  for (const event of [
+    { toolName: "bash", input: { command: "gh run watch 123 --exit-status" } },
+    { toolName: "bash", input: { command: "sleep 0.2" } },
+    { toolName: "bash", input: { command: "OMAGENTS_ALLOW_SLEEP=1 sleep 600" } },
+    { toolName: "read", input: { path: "sleep 600" } },
+  ]) {
+    assert.equal(await toolCall(event), undefined, JSON.stringify(event))
+  }
+})
+
 test("co-installed upstream and OmAgents contracts compose safely in either order", async (t) => {
   const superpowersDir = core.getCorePaths().superpowersDir
   assert.ok(superpowersDir, "the pinned upstream extension must be available")

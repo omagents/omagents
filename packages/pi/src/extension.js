@@ -4,6 +4,7 @@ import * as core from "@omagents/core"
 
 import { createPiBoard } from "./board.js"
 import {
+  appendPolicyToSystemPrompt,
   buildPiContract,
   CONTRACT_MARKER,
   injectContract,
@@ -299,6 +300,30 @@ export default function omagentsPiExtension(pi, options = {}) {
     void provisionBasePython(
       options.ensureBaseEnvironment ? { ensure: options.ensureBaseEnvironment } : undefined
     )
+  })
+
+  // Pi exposes a real system channel, so the base-tool policy lives there
+  // instead of inside a user message. Chained and idempotent: an unchanged
+  // prompt keeps the cached prefix.
+  pi.on("before_agent_start", async (event) => {
+    if (typeof event?.systemPrompt !== "string") return undefined
+    const systemPrompt = appendPolicyToSystemPrompt(event.systemPrompt)
+    return systemPrompt === event.systemPrompt ? undefined : { systemPrompt }
+  })
+
+  // Enforce the wait rule at the tool boundary. A prompt-only prohibition was
+  // already shown to fail: the model knows what not to do and falls back to a
+  // fixed sleep when the thing it waits on is not a Board lane.
+  pi.on("tool_call", async (event) => {
+    let verdict
+    try {
+      verdict = core.assessToolCallWait({ toolName: event?.toolName, input: event?.input })
+    } catch {
+      // A guard that cannot decide never blocks a call.
+      return undefined
+    }
+    if (!verdict) return undefined
+    return { block: true, reason: verdict.reason }
   })
 
   pi.on("context", async (event, ctx) => {
