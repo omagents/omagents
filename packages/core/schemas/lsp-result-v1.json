@@ -1,0 +1,2319 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://omagents.dev/schemas/lsp-result-v1.json",
+  "title": "OmAgents LSP result v1",
+  "description": "The only shared LSP result contract (Task 10 extends Task 9). Success and failure branches are closed per action. Preview results carry an opaque applyToken/transaction identity; apply results carry the durable transaction outcome; recovery results carry a sanitized journal report. Absolute workspace paths appear only inside this local host result and are always filtered to authorized roots.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "diagnostics"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/diagnosticsResult"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "diagnostics"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "definition"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/locationsResult"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "definition"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "type_definition"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/locationsResult"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "type_definition"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "implementation"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/locationsResult"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "implementation"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "references"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/locationsResult"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "references"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "hover"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/hoverResult"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "hover"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "symbols"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/symbolsResult"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "symbols"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "status"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/statusResult"
+          }
+        },
+        "truncated": {
+          "const": false
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "status"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "capabilities"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/capabilitiesResult"
+          }
+        },
+        "truncated": {
+          "const": false
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "capabilities"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "reload"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/reloadResult"
+          }
+        },
+        "truncated": {
+          "const": false
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "reload"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "format"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/formatResult"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "applyToken": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{16,256}$"
+        },
+        "transactionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16,64}$"
+        },
+        "editDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "approvedPaths": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "selectedServer": {
+          "$ref": "#/$defs/serverName"
+        },
+        "applySupported": {
+          "type": "boolean"
+        },
+        "unsupportedReason": {
+          "enum": ["execute-command", "no-edit", "will-rename-edit"]
+        },
+        "transaction": {
+          "$ref": "#/$defs/transactionOutcome"
+        },
+        "alreadyConsumed": {
+          "type": "boolean"
+        },
+        "alreadyResolved": {
+          "type": "boolean"
+        },
+        "aborted": {
+          "type": "boolean"
+        },
+        "recovery": {
+          "$ref": "#/$defs/recoveryReport"
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "format"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "rename"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/renameResult"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "applyToken": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{16,256}$"
+        },
+        "transactionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16,64}$"
+        },
+        "editDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "approvedPaths": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "selectedServer": {
+          "$ref": "#/$defs/serverName"
+        },
+        "applySupported": {
+          "type": "boolean"
+        },
+        "unsupportedReason": {
+          "enum": ["execute-command", "no-edit", "will-rename-edit"]
+        },
+        "transaction": {
+          "$ref": "#/$defs/transactionOutcome"
+        },
+        "alreadyConsumed": {
+          "type": "boolean"
+        },
+        "alreadyResolved": {
+          "type": "boolean"
+        },
+        "aborted": {
+          "type": "boolean"
+        },
+        "recovery": {
+          "$ref": "#/$defs/recoveryReport"
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "rename"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "rename_file"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/renameFileResult"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "applyToken": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{16,256}$"
+        },
+        "transactionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16,64}$"
+        },
+        "editDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "approvedPaths": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "selectedServer": {
+          "$ref": "#/$defs/serverName"
+        },
+        "applySupported": {
+          "type": "boolean"
+        },
+        "unsupportedReason": {
+          "enum": ["execute-command", "no-edit", "will-rename-edit"]
+        },
+        "transaction": {
+          "$ref": "#/$defs/transactionOutcome"
+        },
+        "alreadyConsumed": {
+          "type": "boolean"
+        },
+        "alreadyResolved": {
+          "type": "boolean"
+        },
+        "aborted": {
+          "type": "boolean"
+        },
+        "recovery": {
+          "$ref": "#/$defs/recoveryReport"
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "rename_file"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "code_actions"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/codeActionResult"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "applyToken": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{16,256}$"
+        },
+        "transactionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16,64}$"
+        },
+        "editDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "approvedPaths": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "selectedServer": {
+          "$ref": "#/$defs/serverName"
+        },
+        "applySupported": {
+          "type": "boolean"
+        },
+        "unsupportedReason": {
+          "enum": ["execute-command", "no-edit", "will-rename-edit"]
+        },
+        "transaction": {
+          "$ref": "#/$defs/transactionOutcome"
+        },
+        "alreadyConsumed": {
+          "type": "boolean"
+        },
+        "alreadyResolved": {
+          "type": "boolean"
+        },
+        "aborted": {
+          "type": "boolean"
+        },
+        "recovery": {
+          "$ref": "#/$defs/recoveryReport"
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "code_actions"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "serverResults", "truncated"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "recovery"
+        },
+        "ok": {
+          "const": true
+        },
+        "serverResults": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "applyToken": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{16,256}$"
+        },
+        "transactionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16,64}$"
+        },
+        "editDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "approvedPaths": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "selectedServer": {
+          "$ref": "#/$defs/serverName"
+        },
+        "applySupported": {
+          "type": "boolean"
+        },
+        "unsupportedReason": {
+          "enum": ["execute-command", "no-edit", "will-rename-edit"]
+        },
+        "transaction": {
+          "$ref": "#/$defs/transactionOutcome"
+        },
+        "alreadyConsumed": {
+          "type": "boolean"
+        },
+        "alreadyResolved": {
+          "type": "boolean"
+        },
+        "aborted": {
+          "type": "boolean"
+        },
+        "recovery": {
+          "$ref": "#/$defs/recoveryReport"
+        },
+        "notificationIntents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "fileOperation": {
+          "$ref": "#/$defs/fileOperationEvidence"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "action", "ok", "error"],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "action": {
+          "const": "recovery"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "cursor": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "serverName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+    },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end"],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/position"
+        },
+        "end": {
+          "$ref": "#/$defs/position"
+        }
+      }
+    },
+    "position": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["line", "character"],
+      "properties": {
+        "line": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000000
+        },
+        "character": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000000
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "retryable"],
+      "properties": {
+        "code": {
+          "enum": [
+            "unauthorized",
+            "unsupported",
+            "unsupported_version",
+            "not_configured",
+            "not_found",
+            "invalid_request",
+            "document_too_large",
+            "document_invalid",
+            "position_invalid",
+            "busy",
+            "timeout",
+            "cancelled",
+            "cursor_invalid",
+            "cursor_expired",
+            "capacity",
+            "stale_document",
+            "server_error",
+            "frame_too_large",
+            "configuration_invalid",
+            "token_invalid",
+            "token_expired",
+            "conflict",
+            "already_consumed",
+            "recovery_required",
+            "rollback_failed"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "reason": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "server": {
+              "$ref": "#/$defs/serverName"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "observed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "transactionId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{1,64}$"
+            },
+            "phase": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "resyncRequired": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "$ref": "#/$defs/serverName"
+              }
+            }
+          }
+        }
+      }
+    },
+    "serverError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "retryable"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["range", "message"],
+      "properties": {
+        "range": {
+          "$ref": "#/$defs/range"
+        },
+        "severity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "code": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 128
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "enum": [1, 2]
+          }
+        }
+      }
+    },
+    "diagnosticsResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "generation", "status", "source", "contentHash", "diagnostics"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "enum": ["fresh", "stale", "unknown", "failed"]
+        },
+        "source": {
+          "enum": ["pull", "push"]
+        },
+        "contentHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "requestedVersion": {
+          "type": ["integer", "null"]
+        },
+        "observedVersion": {
+          "type": ["integer", "null"]
+        },
+        "resultId": {
+          "type": ["string", "null"]
+        },
+        "diagnostics": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "error": {
+          "$ref": "#/$defs/serverError"
+        }
+      }
+    },
+    "location": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "uri", "range"],
+          "properties": {
+            "kind": {
+              "const": "location"
+            },
+            "uri": {
+              "type": "string",
+              "pattern": "^file:"
+            },
+            "range": {
+              "$ref": "#/$defs/range"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "uri", "range", "targetSelectionRange"],
+          "properties": {
+            "kind": {
+              "const": "location-link"
+            },
+            "uri": {
+              "type": "string",
+              "pattern": "^file:"
+            },
+            "range": {
+              "$ref": "#/$defs/range"
+            },
+            "targetSelectionRange": {
+              "$ref": "#/$defs/range"
+            },
+            "originSelectionRange": {
+              "$ref": "#/$defs/range"
+            }
+          }
+        }
+      ]
+    },
+    "locationsResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "generation", "locations", "filtered"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "locations": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/location"
+          }
+        },
+        "filtered": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "hover": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contents"],
+      "properties": {
+        "contents": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value"],
+          "properties": {
+            "kind": {
+              "enum": ["markdown", "plaintext"]
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 65536
+            }
+          }
+        },
+        "range": {
+          "$ref": "#/$defs/range"
+        }
+      }
+    },
+    "hoverResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "generation", "hover"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hover": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/hover"
+            }
+          ]
+        }
+      }
+    },
+    "documentSymbol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind", "range", "selectionRange"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "kind": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 26
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "range": {
+          "$ref": "#/$defs/range"
+        },
+        "selectionRange": {
+          "$ref": "#/$defs/range"
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/documentSymbol"
+          }
+        }
+      }
+    },
+    "symbolInformation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind", "location"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "kind": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 26
+        },
+        "containerName": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "location": {
+          "$ref": "#/$defs/location"
+        }
+      }
+    },
+    "symbolsResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "generation", "symbols", "filtered"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "symbols": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/documentSymbol"
+              },
+              {
+                "$ref": "#/$defs/symbolInformation"
+              }
+            ]
+          }
+        },
+        "filtered": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "statusResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "state", "generation", "executable", "kind", "documents"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "state": {
+          "enum": ["not-started", "starting", "running", "failed", "stopped"]
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "executable": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "kind": {
+          "enum": ["detected", "user", "project"]
+        },
+        "serverInfo": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name"],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "version": {
+                  "type": "string",
+                  "maxLength": 64
+                }
+              }
+            }
+          ]
+        },
+        "documents": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lastError": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/serverError"
+            }
+          ]
+        }
+      }
+    },
+    "capabilitiesResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "generation", "serverInfo", "capabilities"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "serverInfo": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name"],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "version": {
+                  "type": "string",
+                  "maxLength": 64
+                }
+              }
+            }
+          ]
+        },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "documentSync",
+            "definition",
+            "typeDefinition",
+            "implementation",
+            "references",
+            "hover",
+            "documentSymbol",
+            "workspaceSymbol",
+            "diagnosticsPull",
+            "diagnosticsPush",
+            "rename",
+            "codeAction",
+            "formatting"
+          ],
+          "properties": {
+            "documentSync": {
+              "enum": ["none", "full", "incremental"]
+            },
+            "definition": {
+              "type": "boolean"
+            },
+            "typeDefinition": {
+              "type": "boolean"
+            },
+            "implementation": {
+              "type": "boolean"
+            },
+            "references": {
+              "type": "boolean"
+            },
+            "hover": {
+              "type": "boolean"
+            },
+            "documentSymbol": {
+              "type": "boolean"
+            },
+            "workspaceSymbol": {
+              "type": "boolean"
+            },
+            "diagnosticsPull": {
+              "type": "boolean"
+            },
+            "diagnosticsPush": {
+              "type": "boolean"
+            },
+            "rename": {
+              "type": "boolean"
+            },
+            "codeAction": {
+              "type": "boolean"
+            },
+            "formatting": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "reloadResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "oldGeneration", "newGeneration", "state"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "oldGeneration": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "newGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "const": "stopped"
+        }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dev", "ino"],
+      "properties": {
+        "dev": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ino": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "textEdit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["range", "newText"],
+      "properties": {
+        "range": {
+          "$ref": "#/$defs/range"
+        },
+        "newText": {
+          "type": "string",
+          "maxLength": 1048576
+        }
+      }
+    },
+    "formatResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "generation", "supported", "edits"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "supported": {
+          "type": "boolean"
+        },
+        "edits": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/textEdit"
+          }
+        },
+        "changed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "renameDocument": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "beforeHash", "edits"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "beforeHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "edits": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/textEdit"
+          }
+        }
+      }
+    },
+    "renameResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "generation", "supported"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "supported": {
+          "type": "boolean"
+        },
+        "canRename": {
+          "type": "boolean"
+        },
+        "documents": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/renameDocument"
+          }
+        }
+      }
+    },
+    "renameFileResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "generation", "willRenameEdits"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "willRenameEdits": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "codeAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["codeActionId", "title", "hasEdit", "hasCommand"],
+      "properties": {
+        "codeActionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16,256}$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "isPreferred": {
+          "type": "boolean"
+        },
+        "hasEdit": {
+          "type": "boolean"
+        },
+        "hasCommand": {
+          "type": "boolean"
+        },
+        "command": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["title", "command"],
+          "properties": {
+            "title": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "command": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "arguments": {
+              "type": "array",
+              "maxItems": 32
+            }
+          }
+        }
+      }
+    },
+    "codeActionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "generation", "actions"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "actions": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/codeAction"
+          }
+        }
+      }
+    },
+    "transactionOperation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "state"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "kind": {
+          "enum": ["replace", "create", "delete", "rename"]
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "staged",
+            "backed_up",
+            "applying",
+            "applied",
+            "failed",
+            "unknown",
+            "rolling_back",
+            "rolled_back",
+            "rollback_failed"
+          ]
+        },
+        "afterHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "transactionNotification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "state"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "state": {
+          "enum": ["pending", "sent", "failed", "unknown", "resynced"]
+        }
+      }
+    },
+    "transactionOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transactionId",
+        "phase",
+        "journalRevision",
+        "operations",
+        "notifications",
+        "resyncRequired"
+      ],
+      "properties": {
+        "transactionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16,64}$"
+        },
+        "phase": {
+          "enum": [
+            "prepared",
+            "authorized",
+            "applying",
+            "applied",
+            "partial",
+            "rolling_back",
+            "rolled_back",
+            "rollback_failed",
+            "recovery_required",
+            "resolved"
+          ]
+        },
+        "journalRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "outcome": {
+          "enum": [
+            "accepted-applied",
+            "accepted-partial",
+            "accepted-rollback",
+            "aborted-before-mutation"
+          ]
+        },
+        "resolvedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "recoveryReason": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "operations": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/transactionOperation"
+          }
+        },
+        "notifications": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/transactionNotification"
+          }
+        },
+        "resyncRequired": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        }
+      }
+    },
+    "recoveryCurrent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "state", "source"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "source": {
+          "$ref": "#/$defs/observedSide"
+        },
+        "destination": {
+          "$ref": "#/$defs/observedSide"
+        }
+      }
+    },
+    "recoveryOperation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "state", "mode"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "kind": {
+          "enum": ["replace", "create", "delete", "rename"]
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "destination": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "beforeHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "afterHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "beforeIdentity": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/identity"
+            }
+          ]
+        },
+        "afterIdentity": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/identity"
+            }
+          ]
+        },
+        "mode": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "beforeMode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4095
+        }
+      }
+    },
+    "recoveryReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "transactionId",
+        "phase",
+        "journalRevision",
+        "operations",
+        "notifications",
+        "resyncRequired",
+        "current"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "transactionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16,64}$"
+        },
+        "phase": {
+          "enum": [
+            "prepared",
+            "authorized",
+            "applying",
+            "applied",
+            "partial",
+            "rolling_back",
+            "rolled_back",
+            "rollback_failed",
+            "recovery_required",
+            "resolved"
+          ]
+        },
+        "journalRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "operationKind": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "editDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "createdAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "updatedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "operations": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/recoveryOperation"
+          }
+        },
+        "notifications": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/transactionNotification"
+          }
+        },
+        "resyncRequired": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/serverName"
+          }
+        },
+        "current": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/recoveryCurrent"
+          }
+        },
+        "outcome": {
+          "enum": [
+            "accepted-applied",
+            "accepted-partial",
+            "accepted-rollback",
+            "aborted-before-mutation"
+          ]
+        },
+        "resolvedAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "recoveryReason": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "recoveryGrantDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "artifacts": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "observedSide": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "exists"],
+      "properties": {
+        "state": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "exists": {
+          "type": "boolean"
+        },
+        "contentHash": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          ]
+        },
+        "identity": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/identity"
+            }
+          ]
+        },
+        "mode": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4095
+            }
+          ]
+        }
+      }
+    },
+    "fileOperationEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "source", "destination", "sourceHash", "sourceIdentity", "sourceMode"],
+      "properties": {
+        "kind": {
+          "const": "rename"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sourceIdentity": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/identity"
+            }
+          ]
+        },
+        "sourceMode": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4095
+            }
+          ]
+        },
+        "configGeneration": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "maxLength": 128
+            }
+          ]
+        },
+        "serverGeneration": {
+          "type": "object",
+          "maxProperties": 64,
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

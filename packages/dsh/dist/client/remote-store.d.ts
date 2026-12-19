@@ -22,7 +22,8 @@ export interface JobBoardStoreOptions {
 export type JobBoardConnectionStatus = "loading" | "ready" | "stale" | "permission-denied" | "error";
 export interface JobBoardSnapshot {
     readonly jobs: readonly JobDto[];
-    readonly revision: number;
+    readonly connectionEpoch: number;
+    readonly sequence: number;
     readonly status: JobBoardConnectionStatus;
     readonly health?: HealthDto | undefined;
     readonly now: number;

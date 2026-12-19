@@ -1,10 +1,22 @@
 import { spawn as spawnProcess } from "node:child_process"
 import fs from "node:fs"
 
+import { BOUNDED_JSONL_LIMITS, createBoundedJsonlParser } from "./jsonl.js"
+import { buildPiChildEnvironment, buildPiSupervisorEnvironment } from "./runtime.js"
+import {
+  createProcessSupervisor,
+  SUPERVISOR_DEADMAN_MS,
+  SUPERVISOR_HEARTBEAT_MS,
+  SUPERVISOR_KILL_TIMEOUT_MS,
+} from "./process-supervisor.js"
+
 const BUN_VIRTUAL_PATH = /(^|[\\/])\$bunfs([\\/]|$)/
 
 /** A child that produces no outcome for an hour is treated as failed. */
 export const DEFAULT_TASK_TIMEOUT_MS = 60 * 60 * 1000
+
+/** Bound on how long a direct exit waits for both stdio streams to drain. */
+export const DEFAULT_DRAIN_TIMEOUT_MS = 5000
 
 /**
  * Resolve the per-child task timeout. Missing or unparsable values fall back to
@@ -62,78 +74,176 @@ function assistantText(message) {
   return ""
 }
 
+function outputFailureCode(problems) {
+  const codes = problems.map((problem) => problem.code)
+  if (codes.includes("ARTIFACT_WRITE_FAILED") || codes.includes("ARTIFACT_DISCARD_FAILED")) {
+    return "ARTIFACT_FINALIZE_FAILED"
+  }
+  if (codes.includes("JSONL_UTF8_INVALID")) return "JSONL_UTF8_INVALID"
+  if (codes.includes("JSONL_LINE_TOO_LONG")) return "JSONL_LINE_TOO_LONG"
+  if (codes.includes("JSONL_MALFORMED")) return "JSONL_INVALID"
+  if (codes.includes("STDIO_OVERFLOW")) return "STDIO_OVERFLOW"
+  return undefined
+}
+
+function unique(values) {
+  return [...new Set(values.filter((value) => value !== undefined))]
+}
+
 /**
- * Start real background `pi` child sessions in JSON print mode.
+ * Start real background `pi` child sessions in JSON print mode through one
+ * short-lived supervisor process per job.
  *
- * The child is a normal Pi session with its own context. Completion is decided
- * by the child's authoritative `message_end` and exit status, never by
- * inactivity. `cancel()` sends SIGTERM and escalates to SIGKILL after the
- * timeout; only the child's exit settles the job as cancelled.
+ * The runner never signals a process or a process group. Cancellation and the
+ * task deadline are IPC commands to the live group leader; only that leader
+ * escalates TERM to KILL inside its own session. Completion is decided by the
+ * direct exit, clean stdio EOF, `parser.end()`, artifact finalization, and the
+ * final assistant text, never by inactivity.
  */
 export function createChildRunner({
   spawn = spawnProcess,
+  supervisor,
   env = process.env,
   execPath = process.execPath,
   scriptPath = process.argv[1],
-  killTimeoutMs = 5000,
+  platform = process.platform,
+  killTimeoutMs = SUPERVISOR_KILL_TIMEOUT_MS,
+  deadmanTimeoutMs = SUPERVISOR_DEADMAN_MS,
+  heartbeatIntervalMs = SUPERVISOR_HEARTBEAT_MS,
+  drainTimeoutMs = DEFAULT_DRAIN_TIMEOUT_MS,
   taskTimeoutMs,
+  timers = globalThis,
+  limits = {},
 } = {}) {
   const invocation = resolvePiInvocation({ execPath, scriptPath })
   const taskTimeout = resolveTaskTimeout(taskTimeoutMs ?? env.OMAGENTS_PI_TASK_TIMEOUT_MS)
+  // The supervisor only needs its documented control values and system
+  // essentials, so it is fully allowlisted. The child is a real Pi session and
+  // keeps the rest of the parent environment, minus implicit code-loading hooks.
+  const supervisorEnvironment = buildPiSupervisorEnvironment(env, { platform })
+  const childEnvironment = buildPiChildEnvironment(env, { platform })
+  const processSupervisor =
+    supervisor ??
+    createProcessSupervisor({
+      spawn,
+      platform,
+      env: supervisorEnvironment.env,
+      timers,
+      killTimeoutMs,
+      deadmanTimeoutMs,
+      heartbeatIntervalMs,
+    })
+  const maxLineBytes = limits.maxLineBytes ?? BOUNDED_JSONL_LIMITS.maxLineBytes
+  const maxBytes = limits.maxBytes ?? BOUNDED_JSONL_LIMITS.maxBytes
 
   return {
-    start({ description, prompt, cwd, model, thinking, onEvent, onExit } = {}) {
-      const child = spawn(
-        invocation.command,
-        [...invocation.prefixArgs, ...buildChildArgs({ prompt, model, thinking })],
-        {
-          cwd,
-          env: { ...env, OMAGENTS_PI_ROLE: "subagent" },
-          stdio: ["ignore", "pipe", "pipe"],
-          shell: false,
-        }
-      )
-
-      let buffer = ""
-      let stderr = ""
-      let lastAssistant
-      let usage
-      let stopError
-      let cancelRequested = false
-      let forceKillTimer
+    // Host process evidence the adapter can actually prove right now.
+    supervisorCapabilities: processSupervisor.capabilities,
+    environment: {
+      child: childEnvironment.dropped.map((entry) => ({ ...entry })),
+      supervisor: supervisorEnvironment.dropped.map((entry) => ({ ...entry })),
+    },
+    start({
+      jobId,
+      hostAttemptId,
+      owner,
+      artifacts,
+      description,
+      prompt,
+      cwd,
+      model,
+      thinking,
+      onEvent,
+      onExit,
+      onReaping,
+    } = {}) {
+      const state = {
+        direct: undefined,
+        creationError: undefined,
+        spawnReported: false,
+        childPid: undefined,
+        exit: undefined,
+        stdoutEnded: false,
+        stderrEnded: false,
+        stdoutClosed: false,
+        stderrClosed: false,
+        stdoutErrored: false,
+        stderrErrored: false,
+        supervisorExit: undefined,
+        supervisorError: undefined,
+        deadman: undefined,
+        ipcFailure: undefined,
+        cleanSettle: false,
+        artifactFailure: undefined,
+        terminal: undefined,
+        intent: undefined,
+        cancelRequested: false,
+        cancelAdmitted: false,
+        terminateRequested: false,
+        drainStarted: false,
+        drainFired: false,
+        finalizing: false,
+        usage: undefined,
+        lastAssistant: undefined,
+        stopError: undefined,
+        problems: [],
+      }
       let timeoutTimer
-      let settled = false
+      let drainTimer
+      let cancelPromise
+      let exitGraceTimer
+      let handle
+      let stdoutResult
+      let stderrResult
 
-      function terminate() {
-        if (forceKillTimer) return
-        child.kill("SIGTERM")
-        // Escalate even after a timeout settlement: the child may ignore SIGTERM,
-        // so the deadline must still guarantee a signal.
-        forceKillTimer = setTimeout(() => child.kill("SIGKILL"), killTimeoutMs)
-        forceKillTimer.unref?.()
+      function streamsClean() {
+        return (
+          state.stdoutEnded && state.stderrEnded && !state.stdoutErrored && !state.stderrErrored
+        )
       }
 
-      function settle(event) {
-        if (settled) return
-        settled = true
-        if (timeoutTimer) clearTimeout(timeoutTimer)
-        onExit?.(event)
-      }
-
-      if (taskTimeout > 0) {
-        timeoutTimer = setTimeout(() => {
-          if (settled) return
-          terminate()
-          settle({
+      function noteArtifactFailure(error) {
+        if (error === undefined) return
+        state.artifactFailure ??= error
+        state.intent ??= "output"
+        if (!state.terminal) {
+          emitTerminal({
             state: "failed",
-            error: {
-              code: "CHILD_TIMEOUT",
-              message: `Child produced no outcome within ${taskTimeout} ms`,
-            },
-            ...(usage ? { usage } : {}),
+            error: { code: "ARTIFACT_FINALIZE_FAILED", message: error.message },
           })
-        }, taskTimeout)
-        timeoutTimer.unref?.()
+        }
+        // Bounded cleanup is scheduled after the current stack so the handle
+        // exists even when a writer start rejects immediately.
+        queueMicrotask(() => {
+          startDrain()
+          requestTerminate()
+          emitReaping()
+        })
+      }
+
+      function recordProblem(problem) {
+        state.problems.push(problem)
+        if (problem.code === "ARTIFACT_WRITE_FAILED") {
+          noteArtifactFailure(new Error(problem.message))
+          return
+        }
+        emitReaping()
+      }
+
+      function requestTerminate() {
+        if (state.terminateRequested) return
+        state.terminateRequested = true
+        const pending = handle?.cancel?.()
+        if (pending && typeof pending.then === "function") {
+          pending
+            .then((result) => {
+              if (result?.status === "failed" && state.ipcFailure === undefined) {
+                state.ipcFailure = result.reason ?? "ipc-failed"
+                emitReaping()
+              }
+            })
+            .catch(() => {})
+        }
       }
 
       function onRecord(record) {
@@ -141,84 +251,718 @@ export function createChildRunner({
         onEvent?.(record)
         const message = record.message
         if (message?.role !== "assistant") return
-        lastAssistant = message
-        if (message.usage) usage = message.usage
+        state.lastAssistant = message
+        if (message.usage) state.usage = message.usage
         if (message.stopReason === "error" || message.stopReason === "aborted") {
-          stopError = message.errorMessage || `Child stopped with stopReason ${message.stopReason}`
+          state.stopError =
+            message.errorMessage || `Child stopped with stopReason ${message.stopReason}`
         }
       }
 
-      child.stdout?.setEncoding("utf8")
-      child.stdout?.on("data", (chunk) => {
-        buffer += chunk
-        let index = buffer.indexOf("\n")
-        while (index !== -1) {
-          const line = buffer.slice(0, index).replace(/\r$/, "")
-          buffer = buffer.slice(index + 1)
-          if (line.trim()) {
-            try {
-              onRecord(JSON.parse(line))
-            } catch {
-              // A malformed line cannot settle the job; remaining lines still parse.
-            }
+      const writers = []
+      if (artifacts && owner && jobId && hostAttemptId) {
+        for (const [artifactKind, mediaType] of [
+          ["stdout", "application/x-ndjson"],
+          ["stderr", "text/plain"],
+        ]) {
+          try {
+            const writer = artifacts.createArtifactWriter(
+              owner,
+              { jobId, hostAttemptId, artifactKind },
+              { mediaType }
+            )
+            const ready = Promise.resolve()
+              .then(() => writer.start())
+              .then(
+                () => true,
+                (error) => {
+                  noteArtifactFailure(error)
+                  return false
+                }
+              )
+            writers.push({ artifactKind, writer, ready })
+          } catch (error) {
+            // Deferred so the parsers exist when the failure snapshot is built.
+            queueMicrotask(() => noteArtifactFailure(error))
           }
-          index = buffer.indexOf("\n")
         }
+      }
+      const stdoutWriter = writers.find((entry) => entry.artifactKind === "stdout")
+      const stderrWriter = writers.find((entry) => entry.artifactKind === "stderr")
+
+      const stdoutParser = createBoundedJsonlParser({
+        mode: "jsonl",
+        maxLineBytes,
+        maxBytes,
+        writer: stdoutWriter?.writer,
+        ready: stdoutWriter?.ready,
+        onRecord,
+        onProblem: recordProblem,
+        onOverflow: () => {
+          state.intent ??= "output"
+          requestTerminate()
+        },
+      })
+      const stderrParser = createBoundedJsonlParser({
+        mode: "text",
+        maxLineBytes,
+        maxBytes,
+        writer: stderrWriter?.writer,
+        ready: stderrWriter?.ready,
+        onProblem: recordProblem,
+        onOverflow: () => {
+          state.intent ??= "output"
+          requestTerminate()
+        },
       })
 
-      child.stderr?.setEncoding("utf8")
-      child.stderr?.on("data", (chunk) => {
-        stderr = (stderr + chunk).slice(-4000)
-      })
+      function snapshots() {
+        return { stdout: stdoutParser.snapshot(), stderr: stderrParser.snapshot() }
+      }
 
-      child.on("error", (error) => {
-        settle({ state: "failed", error: { code: "SPAWN_FAILED", message: error.message } })
-      })
+      function artifactErrorFrom(results = {}) {
+        const current = snapshots()
+        return (
+          state.artifactFailure ??
+          results.stdout?.artifactError ??
+          results.stderr?.artifactError ??
+          current.stdout.artifactError ??
+          current.stderr.artifactError ??
+          (current.stdout.problems.some((problem) => problem.code === "ARTIFACT_WRITE_FAILED") ||
+          current.stderr.problems.some((problem) => problem.code === "ARTIFACT_WRITE_FAILED")
+            ? new Error("Artifact write failed")
+            : undefined)
+        )
+      }
 
-      child.on("exit", (code, signal) => {
-        if (cancelRequested) {
-          settle({ state: "cancelled", ...(usage ? { usage } : {}) })
-          return
+      function streamEvidence(current, name) {
+        const ended = name === "stdout" ? state.stdoutEnded : state.stderrEnded
+        const closed = name === "stdout" ? state.stdoutClosed : state.stderrClosed
+        const errored = name === "stdout" ? state.stdoutErrored : state.stderrErrored
+        if (errored) return "unknown"
+        if (state.drainFired) return "timeout"
+        if (ended && closed) return "clean"
+        return "unknown"
+      }
+
+      function computeFailedSafe(terminalEvent = state.terminal) {
+        if (terminalEvent && terminalEvent.state !== "failed") return false
+        const errorCode = terminalEvent?.error?.code
+        if (errorCode !== undefined && errorCode !== "SPAWN_FAILED") return false
+        if (state.direct !== "not_created") return false
+        if (state.creationError?.code !== "ENOENT") return false
+        if (artifactErrorFrom() !== undefined) return false
+        const current = snapshots()
+        const artifactProblem = [...current.stdout.problems, ...current.stderr.problems].some(
+          (problem) => problem.code === "ARTIFACT_WRITE_FAILED"
+        )
+        return !artifactProblem
+      }
+
+      function buildReaping({ failedSafe } = {}) {
+        const current = snapshots()
+        const artifacts = {}
+        if (current.stdout.ref?.id) artifacts.stdout = current.stdout.ref.id
+        if (current.stderr.ref?.id) artifacts.stderr = current.stderr.ref.id
+        const supervisor = {
+          ipc: state.ipcFailure ? "failed" : state.cleanSettle ? "clean" : "unknown",
         }
-        if (stopError) {
-          settle({
-            state: "failed",
-            error: { code: "CHILD_STOPPED", message: stopError },
-            ...(usage ? { usage } : {}),
+        if (state.supervisorExit !== undefined) supervisor.exit = state.supervisorExit
+        if (state.deadman !== undefined) supervisor.deadman = state.deadman
+        if (state.supervisorError !== undefined) {
+          supervisor.error = {
+            code: state.supervisorError.code,
+            message: state.supervisorError.message,
+          }
+        }
+        return {
+          schemaVersion: 1,
+          direct: state.direct ?? "unknown",
+          stdout: streamEvidence(current, "stdout"),
+          stderr: streamEvidence(current, "stderr"),
+          parserEnded: current.stdout.parserEnded && current.stderr.parserEnded,
+          descendants: "unknown",
+          failedSafe: failedSafe ?? computeFailedSafe(),
+          artifacts,
+          supervisor,
+          problems: unique([
+            ...state.problems.map((problem) => problem.code),
+            ...current.stdout.problems.map((problem) => problem.code),
+            ...current.stderr.problems.map((problem) => problem.code),
+          ]),
+          lateBytes: current.stdout.lateBytes + current.stderr.lateBytes,
+        }
+      }
+
+      function emitReaping(overrides = {}) {
+        try {
+          onReaping?.(buildReaping(overrides))
+        } catch {
+          // Evidence reporting never changes settlement.
+        }
+      }
+
+      function buildSpawnEvidence(failedSafe) {
+        const reaping = buildReaping({ failedSafe })
+        const created = state.creationError?.created
+        const spawn =
+          state.spawnReported || created === true
+            ? "spawned"
+            : state.direct === "not_created" || created === false
+              ? "not_created"
+              : "unknown"
+        const creation =
+          created === false
+            ? "not_created"
+            : created === true || state.spawnReported
+              ? "created"
+              : state.direct === "not_created"
+                ? "not_created"
+                : "unknown"
+        return {
+          schemaVersion: 1,
+          direct: reaping.direct,
+          spawn,
+          creation,
+          creationError: state.creationError?.code ?? null,
+          artifacts: Object.keys(reaping.artifacts ?? {}).length === 0 ? "none" : "present",
+          failedSafe: reaping.failedSafe === true,
+        }
+      }
+
+      function typedResult(text) {
+        const current = snapshots()
+        const artifacts = [current.stdout.ref, current.stderr.ref].filter(Boolean)
+        if (artifacts.length === 0 && text === undefined) return undefined
+        return {
+          ...(text === undefined ? {} : { summary: text }),
+          ...(artifacts.length === 0 ? {} : { artifacts }),
+        }
+      }
+
+      function emitTerminal(event) {
+        if (state.terminal) return
+        const failedSafe = computeFailedSafe(event)
+        const result = typedResult(event.state === "completed" ? event.resultSummary : undefined)
+        const payload = {
+          ...event,
+          hostAttemptId,
+          ...(result === undefined ? {} : { result }),
+          ...(state.usage === undefined ? {} : { usage: state.usage }),
+          reaping: buildReaping({ failedSafe }),
+          spawnEvidence: buildSpawnEvidence(failedSafe),
+          direct: state.direct ?? "unknown",
+          failedSafe,
+        }
+        state.terminal = payload
+        emitReaping({ failedSafe })
+        onExit?.(payload)
+      }
+
+      function clearTimeoutTimer() {
+        if (timeoutTimer === undefined) return
+        timers.clearTimeout(timeoutTimer)
+        timeoutTimer = undefined
+      }
+
+      function clearExitGraceTimer() {
+        if (exitGraceTimer === undefined) return
+        timers.clearTimeout(exitGraceTimer)
+        exitGraceTimer = undefined
+      }
+
+      function clearTimers() {
+        clearTimeoutTimer()
+        clearExitGraceTimer()
+        if (drainTimer !== undefined) {
+          timers.clearTimeout(drainTimer)
+          drainTimer = undefined
+        }
+        state.drainStarted = false
+      }
+
+      function startDrain() {
+        // The stdio drain owns the bounded-settlement deadline. It is armed once
+        // and re-armed after any accidental timer clear, but it is never owned by
+        // the task/exit timers.
+        if (state.drainFired || state.finalizing) return
+        if (drainTimer !== undefined) return
+        state.drainStarted = true
+        drainTimer = timers.setTimeout(() => {
+          drainTimer = undefined
+          void finalizeSettlement({ bounded: true, reason: "stdio drain deadline" })
+        }, drainTimeoutMs)
+        drainTimer?.unref?.()
+      }
+
+      function destroyStreams() {
+        for (const stream of [handle?.stdout, handle?.stderr]) {
+          try {
+            stream?.destroy()
+          } catch {
+            // Already closed.
+          }
+        }
+      }
+
+      function maybeSettle() {
+        if (state.finalizing || state.drainFired) return
+        if (state.direct === undefined) return
+        if (!state.stdoutClosed || !state.stderrClosed) return
+        if (streamsClean()) {
+          void finalizeSettlement({ bounded: false })
+        } else {
+          void finalizeSettlement({
+            bounded: true,
+            reason: "stdio closed without a clean EOF",
           })
-          return
         }
-        if (code !== 0 || signal) {
-          settle({
+      }
+
+      function classify({ bounded, results }) {
+        const artifactFailure = artifactErrorFrom(results)
+        if (artifactFailure !== undefined) {
+          return {
+            state: "failed",
+            error: {
+              code: "ARTIFACT_FINALIZE_FAILED",
+              message: artifactFailure.message ?? "Artifact finalization failed",
+            },
+          }
+        }
+        const problems = [
+          ...state.problems,
+          ...(results?.stdout?.problems ?? []),
+          ...(results?.stderr?.problems ?? []),
+        ]
+        const failureCode = outputFailureCode(problems)
+        if (failureCode !== undefined) {
+          return {
+            state: "failed",
+            error: {
+              code: failureCode,
+              message:
+                problems
+                  .map((problem) => `${problem.code}: ${problem.message}`)
+                  .join("; ")
+                  .slice(0, 1000) || failureCode,
+            },
+          }
+        }
+        if (state.intent === "cancel" && state.cancelAdmitted) {
+          return { state: "cancelled" }
+        }
+        if (state.supervisorError !== undefined) {
+          return {
+            state: "failed",
+            error: {
+              code: "SUPERVISOR_ERROR",
+              message: state.supervisorError.message ?? "The supervisor failed",
+            },
+          }
+        }
+        if (state.stopError) {
+          return {
+            state: "failed",
+            error: { code: "CHILD_STOPPED", message: state.stopError },
+          }
+        }
+        const exit = state.exit
+        if (exit !== undefined && (exit.code !== 0 || exit.signal)) {
+          return {
             state: "failed",
             error: {
               code: "CHILD_EXIT",
-              message: `Child exited with ${signal ? `signal ${signal}` : `status ${code}`}${stderr ? `: ${stderr.trim()}` : ""}`,
+              message: `Child exited with ${
+                exit.signal ? `signal ${exit.signal}` : `status ${exit.code}`
+              }`,
             },
-            ...(usage ? { usage } : {}),
-          })
-          return
+          }
         }
-        const text = assistantText(lastAssistant)
+        if (bounded || !streamsClean()) {
+          return {
+            state: "failed",
+            error: {
+              code: "STDIO_SETTLEMENT_TIMEOUT",
+              message: "stdio did not reach a clean EOF before settlement",
+            },
+          }
+        }
+        if (!results?.stdout?.parserEnded || !results?.stderr?.parserEnded) {
+          return {
+            state: "failed",
+            error: {
+              code: "STDIO_SETTLEMENT_TIMEOUT",
+              message: "stdio did not reach a clean end",
+            },
+          }
+        }
+        const text = assistantText(state.lastAssistant)
         if (!text) {
-          settle({
+          return {
             state: "failed",
             error: {
               code: "EMPTY_RESULT",
               message: "Child exited with no final assistant response",
             },
-            ...(usage ? { usage } : {}),
-          })
+          }
+        }
+        return { state: "completed", resultSummary: text }
+      }
+
+      async function finalizeSettlement({ bounded, reason }) {
+        if (state.finalizing) return
+        state.finalizing = true
+        clearTimers()
+        let results
+        if (bounded) {
+          state.drainFired = true
+          destroyStreams()
+          results = {
+            stdout: await stdoutParser.abort({
+              code: "STDIO_SETTLEMENT_TIMEOUT",
+              message: reason,
+            }),
+            stderr: await stderrParser.abort({
+              code: "STDIO_SETTLEMENT_TIMEOUT",
+              message: reason,
+            }),
+          }
+          state.stdoutClosed = true
+          state.stderrClosed = true
+        } else {
+          results = { stdout: await stdoutParser.end(), stderr: await stderrParser.end() }
+        }
+        const artifactFailure = artifactErrorFrom(results)
+        state.artifactFailure ??= artifactFailure
+        if (artifactFailure !== undefined) state.intent ??= "output"
+        stdoutResult = results.stdout
+        stderrResult = results.stderr
+
+        const event = classify({ bounded, results })
+        if (!state.terminal) emitTerminal(event)
+        else emitReaping()
+
+        const clean =
+          !bounded &&
+          streamsClean() &&
+          state.direct === "exited" &&
+          artifactFailure === undefined &&
+          state.supervisorError === undefined
+        if (clean) {
+          try {
+            const settled = await handle?.settle?.()
+            // A supervisor that already reported a settled stream pair and exited
+            // is equally clean; there is no live channel left to acknowledge.
+            state.cleanSettle =
+              settled?.status === "clean" || state.supervisorExit?.expected === true
+          } catch {
+            state.cleanSettle = state.supervisorExit?.expected === true
+          }
+        }
+        if (!state.cleanSettle) handle?.disconnect?.()
+        emitReaping()
+      }
+
+      async function failPreCreation(error) {
+        // Discard the reservations before deciding the terminal outcome so an
+        // abort/discard failure is artifact evidence, never a failed-safe spawn.
+        if (!state.finalizing) {
+          state.finalizing = true
+          await Promise.all([
+            stdoutParser.abort({ discard: true }),
+            stderrParser.abort({ discard: true }),
+          ])
+        }
+        const artifactFailure = artifactErrorFrom()
+        state.artifactFailure ??= artifactFailure
+        if (artifactFailure !== undefined) state.intent ??= "output"
+        if (!state.terminal) {
+          emitTerminal(
+            artifactFailure === undefined
+              ? {
+                  state: "failed",
+                  error: {
+                    code: "SPAWN_FAILED",
+                    message: error?.message ?? "The child process could not be created",
+                  },
+                }
+              : {
+                  state: "failed",
+                  error: {
+                    code: "ARTIFACT_FINALIZE_FAILED",
+                    message: artifactFailure.message ?? "Artifact reservation abort failed",
+                  },
+                }
+          )
+        } else {
+          emitReaping()
+        }
+        handle?.disconnect?.()
+      }
+
+      function onSpawnError(error) {
+        const code = error?.code
+        const created = error?.created
+        state.creationError = { code, created }
+        if (created === false) {
+          // Only a proven pre-creation failure is direct `not_created`; no child,
+          // output, or artifact was ever created.
+          if (state.direct === undefined) state.direct = "not_created"
+          state.stdoutClosed = true
+          state.stderrClosed = true
+          void failPreCreation(error)
           return
         }
-        settle({ state: "completed", resultSummary: text, ...(usage ? { usage } : {}) })
-      })
+        // An ambiguous post-creation failure keeps bounded output, drains, and
+        // uses safe termination when the host can prove it.
+        state.direct ??= "unknown"
+        startDrain()
+        requestTerminate()
+        if (!state.terminal) {
+          emitTerminal({
+            state: "failed",
+            error: {
+              code: "SPAWN_FAILED",
+              message: error?.message ?? "The child process reported an error",
+            },
+          })
+        }
+        emitReaping()
+      }
+
+      function onSupervisorError(error) {
+        state.supervisorError = {
+          code: error?.code ?? "SUPERVISOR_ERROR",
+          message: error?.message ?? "The supervisor failed",
+        }
+        state.ipcFailure = "failed"
+        state.direct ??= "unknown"
+        if (!state.terminal) {
+          emitTerminal({
+            state: "failed",
+            error: {
+              code: "SUPERVISOR_ERROR",
+              message: state.supervisorError.message,
+            },
+          })
+        }
+        startDrain()
+        emitReaping()
+      }
+
+      function onSupervisorExit(info = {}) {
+        state.supervisorExit = {
+          code: info.code ?? null,
+          signal: info.signal ?? null,
+          expected: info.expected === true,
+        }
+        startDrain()
+        if (state.direct === undefined && !state.terminal) {
+          if (state.cancelAdmitted || state.intent === "cancel") {
+            // The leader's group KILL also kills the leader, so its final child
+            // exit report may never arrive. The direct outcome stays unknown,
+            // but an already-admitted cancellation still settles cancelled.
+            state.direct = "unknown"
+            emitReaping()
+            maybeSettle()
+            return
+          }
+          if (state.intent === "output" || state.intent === "timeout") {
+            state.direct = "unknown"
+            emitReaping()
+            maybeSettle()
+            return
+          }
+          // The supervisor's exit and its final IPC messages race. Give the
+          // direct-exit report one bounded turn before declaring it unknown.
+          exitGraceTimer = timers.setTimeout(() => {
+            exitGraceTimer = undefined
+            if (state.direct === undefined && !state.terminal) {
+              state.direct = "unknown"
+              emitTerminal({
+                state: "failed",
+                error: {
+                  code: "SUPERVISOR_EXIT",
+                  message: "The per-job supervisor exited before the child outcome was known",
+                },
+              })
+            }
+            startDrain()
+            maybeSettle()
+          }, 50)
+          exitGraceTimer?.unref?.()
+        }
+        emitReaping()
+      }
+
+      try {
+        handle = processSupervisor.start({
+          command: invocation.command,
+          args: [...invocation.prefixArgs, ...buildChildArgs({ prompt, model, thinking })],
+          cwd,
+          env: { ...childEnvironment.env, OMAGENTS_PI_ROLE: "subagent" },
+          onSpawn: ({ pid }) => {
+            state.spawnReported = true
+            state.childPid = pid
+            emitReaping()
+          },
+          onSpawnError,
+          onSupervisorError,
+          onDeadman: ({ reason }) => {
+            state.deadman = reason
+            emitReaping()
+          },
+          onExit: ({ code, signal }) => {
+            // Only the task/exit timers stop here; an already-armed stdio drain
+            // must survive a direct exit so held-descendant pipes stay bounded.
+            clearTimeoutTimer()
+            clearExitGraceTimer()
+            state.direct = "exited"
+            state.exit = { code, signal }
+            startDrain()
+            emitReaping()
+            maybeSettle()
+          },
+          onStdioClose: ({ stream }) => {
+            emitReaping()
+          },
+          onSupervisorExit,
+        })
+      } catch (error) {
+        state.direct = "unknown"
+        state.supervisorError = { code: error.code ?? "SUPERVISOR_ERROR", message: error.message }
+        state.stdoutClosed = true
+        state.stderrClosed = true
+        if (!state.finalizing) {
+          state.finalizing = true
+          void Promise.all([
+            stdoutParser.abort({ discard: true }),
+            stderrParser.abort({ discard: true }),
+          ]).finally(() => emitReaping())
+        }
+        emitTerminal({
+          state: "failed",
+          error: { code: "SUPERVISOR_ERROR", message: error.message },
+        })
+      }
+
+      function attachStream(stream, name) {
+        if (!stream) {
+          if (name === "stdout") state.stdoutClosed = true
+          else state.stderrClosed = true
+          return
+        }
+        const parser = name === "stdout" ? stdoutParser : stderrParser
+        stream.on("data", (chunk) => {
+          stream.pause()
+          parser
+            .write(chunk)
+            .then((result) => {
+              if (result?.accepted === false) emitReaping()
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (!stream.destroyed) stream.resume()
+            })
+        })
+        stream.on("end", () => {
+          if (name === "stdout") state.stdoutEnded = true
+          else state.stderrEnded = true
+        })
+        stream.on("error", () => {
+          if (name === "stdout") {
+            state.stdoutErrored = true
+            state.stdoutClosed = true
+          } else {
+            state.stderrErrored = true
+            state.stderrClosed = true
+          }
+          emitReaping()
+          maybeSettle()
+        })
+        stream.on("close", () => {
+          if (name === "stdout") state.stdoutClosed = true
+          else state.stderrClosed = true
+          emitReaping()
+          maybeSettle()
+        })
+      }
+
+      attachStream(handle?.stdout, "stdout")
+      attachStream(handle?.stderr, "stderr")
+
+      if (taskTimeout > 0) {
+        timeoutTimer = timers.setTimeout(() => {
+          timeoutTimer = undefined
+          if (state.terminal || state.intent === "cancel" || state.intent === "output") return
+          state.intent = "timeout"
+          emitTerminal({
+            state: "failed",
+            error: {
+              code: "CHILD_TIMEOUT",
+              message: `Child produced no outcome within ${taskTimeout} ms`,
+            },
+          })
+          startDrain()
+          requestTerminate()
+        }, taskTimeout)
+        timeoutTimer?.unref?.()
+      }
+
+      function cancel() {
+        if (state.terminal) return Promise.resolve({ status: "terminal" })
+        if (handle?.cancellationSupported === false) {
+          return Promise.resolve({ status: "unsupported" })
+        }
+        if (cancelPromise) return cancelPromise
+        state.cancelRequested = true
+        cancelPromise = Promise.resolve(handle?.cancel?.()).then((result) => {
+          if (result?.status === "accepted") {
+            state.cancelAdmitted = true
+            // Only an admitted cancellation that did not follow an authoritative
+            // timeout or output failure may settle cancelled.
+            if (!state.terminal && state.intent === undefined) {
+              state.intent = "cancel"
+              if (timeoutTimer !== undefined) {
+                timers.clearTimeout(timeoutTimer)
+                timeoutTimer = undefined
+              }
+            }
+            emitReaping()
+            return result
+          }
+          if (!state.terminal) {
+            state.ipcFailure = result?.reason ?? "command-failed"
+            emitTerminal({
+              state: "failed",
+              error: {
+                code: "SUPERVISOR_IPC_FAILED",
+                message: "The supervisor did not acknowledge cancellation",
+              },
+            })
+            startDrain()
+            handle?.disconnect?.()
+          }
+          emitReaping()
+          return result
+        })
+        return cancelPromise
+      }
 
       return {
-        cancel() {
-          if (settled || cancelRequested) return
-          cancelRequested = true
-          terminate()
+        cancellationSupported: handle?.cancellationSupported !== false,
+        cancel,
+        settle: async () => {
+          try {
+            return await handle?.settle?.()
+          } catch {
+            return { status: "failed" }
+          }
+        },
+        dispose: () => {
+          handle?.dispose?.()
+          return { stdout: stdoutParser.snapshot(), stderr: stderrParser.snapshot() }
         },
       }
     },

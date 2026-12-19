@@ -36,7 +36,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 npx @omagents/omagents-pi
 ```
 
-설치 후 호스트를 다시 시작하세요. `@omagents/core`는 의존성으로 자동 설치되므로 **plugin으로 별도 설치하지 마세요**. 현재 릴리스 후보는 다섯 패키지 모두 **0.21.3**로 정렬되어 있습니다.
+설치 후 호스트를 다시 시작하세요. `@omagents/core`는 의존성으로 자동 설치되므로 **plugin으로 별도 설치하지 마세요**. 현재 릴리스 후보는 다섯 패키지 모두 **0.22.0**로 정렬되어 있습니다.
 
 Python 기반 skills를 사용하려면 PATH에서 Python 3.11+를 사용할 수 있어야 합니다. DSH에는 Node.js `^24.22.3 || >=26.13.1` 및 DSH `>=0.3.0-rc.3 <0.3.1-0`이 필요합니다. Pi에는 Pi `>=1.10.0 <2`가 필요합니다.
 
@@ -105,12 +105,13 @@ OpenCode, DSH, Pi는 간결한 가이드 라우팅과 현재 Board/상태 안내
 | **Superpowers**             | Brainstorming, TDD, 체계적 debugging, plan, code review, worktree 및 검증                                                    |
 | **Deep Research**           | 엄격한 예산의 `auto`/`quick`/`standard`/`deep` 모드, lease 기반 안전한 재개, 소스 기반 증거, 결정론적 audit 및 Jinja2 보고서 |
 | **Parallel Execution**      | OpenCode, DSH, Pi에서 공유 Core 실행 모델을 사용하는 호스트 네이티브 백그라운드 에이전트                                     |
+| **Durable Job Board**       | profile당 단일 writer, 범위 지정 `read_artifact` 접근, 타입화된 결과 식별자, 명시적 복구/미지원 상태                             |
 | **DSH Web Job Board**       | 네이티브 React 필터, 세부 정보, 알림 상태, 확인 기반 취소, 재연결 및 health 표시                                             |
 | **Pi 백그라운드 Subagents** | 실제 `pi` 자식 프로세스, 즉시 Job Board ID, 취소 escalation, 재시작 조정                                                     |
 | **내장 MCPs**               | agentmemory, codegraph, context7, websearch/keenable/youdotcom, github/grep_app                                              |
 | **Python Tooling**          | 영구 agent base와 온디맨드 project overlay를 제공하며 기존 project `.venv`를 수정하지 않음                                   |
 | **문서 및 Web 도구**        | MarkItDown 변환, OfficeCLI 문서, Playwright scraping                                                                         |
-| **Code Intelligence**       | 호스트가 제공하는 경우 네이티브 LSP, MCP를 통한 codegraph, grep fallback이 있는 AST 인식 검색/재작성                         |
+| **Code Intelligence**       | 공유 네이티브 `lsp` 도구(Codex는 `mcp__lsp__lsp`), 미리보기 우선 편집, MCP를 통한 codegraph, grep fallback이 있는 AST 인식 검색/재작성 |
 | **Hyperplan 및 Refactor**   | 0-3명의 유용한 독립 reviewer를 선택하는 위험 적응형 plan review와 증거 기반 동작 보존 refactoring                            |
 
 ## Python 환경
@@ -144,13 +145,35 @@ Dispatch lease는 task, attempt, dispatch, 네이티브 job의 식별자를 보�
 
 Task는 소스가 뒷받침하는 사용 가능한 증거가 있거나, attempted queries, 이유, 예산 내에서 검증된 search/fetch/elapsed `usage`를 포함한 명시적 `no_evidence` 결과가 있을 때만 완료됩니다. 결정론적 audit는 synthesis 전에 증거를 검사하고, 최종 검증은 synthesis 후 citations, 필수 sections, chart blocks, checkpoint/run 식별자를 확인합니다. 의미 충돌, 소스 독립성, 추가 gap은 문자열 비교가 아니라 부모 모델이 판단합니다.
 
+### 신뢰된 Research dispatch
+
+Pi는 신뢰된 research 경로를 네이티브 도구로도 노출합니다. `research_create_run`은 현재 project root 안에서 정확한 run 식별자를 등록하고, `research_seal_run`은 정규 plan 바이트를 seal하며, `research_dispatch`는 키가 지정된 background child에서 하나의 불변 action을 시작하고, `research_status`는 작업을 시작하지 않고 등록과 attempt 상태를 읽습니다. completion export는 신뢰된 수집 전에 findings와 증거를 다시 검증한 뒤 결정론적 artifact 식별자로 타입화된 결과를 기록합니다. 같은 dispatch를 반복하면 원래 attempt를 재사용하고, 권위 있는 최종 결과만 새 generation을 엽니다. OpenCode와 DSH는 `research_dispatch`를 명시적 `unsupported` 능력으로만 노출합니다. 모델이 호출하는 subagent 표면으로는 지속적인 시작 전 배리어를 증명할 수 없기 때문이며, 위의 일반 deep-research 흐름은 바뀌지 않습니다.
+
+신뢰된 등록 읽기는 증거와 seal된 plan 바이트를 descriptor 상대 조상 읽기로 고정할 때 Linux 전용입니다. JavaScript 리더는 Linux `/proc/self/fd`가 필요하고, Python 등록 읽기는 조상 고정이 불가능한 경우(Windows 포함) 실패 폐쇄합니다. 따라서 macOS와 Windows에서 신뢰된 등록 경로는 `unsupported`를 반환합니다. 등록/status는 기존 상태를 보고할 수 있지만 고정 읽기가 필요한 completion 수집은 사용할 수 없습니다. 기존 비등록 deep-research는 단일 FD 폴백을 유지하며 변경되지 않습니다.
+
+### Board 소유권과 범위 지정 결과
+
+영속 profile Board의 owner는 항상 하나이며 Core tenure 디렉터리로 획득합니다. tenure를 획득한 runtime이 영구 기록자입니다. DSH는 프로세스 내 profile 경로마다 참조 카운트 singleton 하나를 사용하므로 두 번째 loader는 경쟁하지 않고 같은 Board에 참여합니다. tenure를 획득하지 못한 runtime—일반적으로 다른 프로세스, 또는 singleton에 참여하지 않는 같은 프로세스의 호스트—은 자신의 unkeyed child를 위한 인스턴스 로컬 메모리 Board만 유지하고 유계 inline 결과를 반환합니다. 공유 Board 쓰기, 공유 artifact 쓰기나 GC, keyed/research 작업 시작은 하지 않습니다. 크래시, owner 파일을 읽을 수 없음, 소유권 불확실은 영속 상태를 읽기 전용 `recovery_required`로 만듭니다. 이 rollout에는 자동 stale lock/tenure 복구가 없습니다. 복구에는 모든 가능한 writer가 중지되었음을 operator가 확인한 유지보수 창에서 tenure를 명시적으로 지워야 합니다. Pi는 먼저 기존 `job-board.lock`을 획득한 뒤 같은 `profile-tenure` 디렉터리를 획득하고, 역순으로 해제합니다. 두 lock을 모두 보유할 때만 영구 기록자이며, 기존 lock만 삭제해도 tenure 실패 후 영속성이 복구되지 않습니다. 버전이 섞인 동시 writer는 모든 호스트에서 지원되지 않습니다.
+
+결과는 불투명 ID로 artifact를 참조할 수 있고 OpenCode·DSH·Pi에서는 `read_artifact`로 읽습니다. offset은 바이트 단위이며 한 번의 호출은 최대 64 KiB를 반환하고, 호출마다 job scope를 다시 확인하며, 없는 ID와 scope 밖 ID는 동일한 not-found를 반환합니다. 타입화된 결과는 content hash로 식별되므로 같은 summary의 다른 payload는 다시 전달되고 기존 summary가 덮어쓰지 않습니다. 최종 상태는 프로세스 트리 회수를 증명하지 않습니다. Pi는 직접 leader의 증거를 기록하고 descendant 상태는 `unknown`으로 유지합니다.
+
+### 코드 인텔리전스(LSP)
+
+모든 호스트가 하나의 Core LSP 엔진을 공유합니다. OpenCode·DSH·Pi는 네이티브 `lsp` 도구를, Codex는 `mcp__lsp__lsp`를 사용합니다. `diagnostics`, `definition`, `type_definition`, `implementation`, `references`, `hover`, `symbols`, `status`, `capabilities`, `reload`와 함께 미리보기 우선 편집 액션 `format`, `rename`, `rename_file`, `code_actions`, 그리고 지속 트랜잭션용 `recovery` 조회를 제공합니다. 요청은 principal·root·grant를 담지 않으며 권한은 항상 호스트 세션에서 나옵니다.
+
+서버는 `~/.omagents/lsp.json`(사용자) 또는 `<project>/.omagents/lsp.json`(신뢰된 프로젝트 전용, 승인된 명령 필요)으로 설정합니다. 검증된 TypeScript 6.0.x와 7.1.x 레이아웃은 자동 감지됩니다. 언어 서버 자체는 항상 사용자가 설치하며 자동 다운로드하지 않고, 서버가 확인되지 않는 워크스페이스에는 도구도 프로세스도 존재하지 않습니다. 읽기는 워크스페이스 내부로 제한되고 결과 확정 시 다시 해시되므로 오래된 결과가 조작되지 않고 그대로 보고됩니다.
+
+모든 쓰기 액션은 apply token이 포함된 미리보기를 먼저 반환합니다. 실제 적용에는 해당 미리보기에 정확히 바인딩된 호스트 발급 grant와 호스트가 증명한 안전한 변경 능력이 모두 필요합니다. 둘 중 하나라도 없으면 apply·rollback·recovery는 워크스페이스를 건드리지 않고 `unsupported`를 반환하며 경로 기반 대체 경로는 없습니다.
+
+등록, `status`, `capabilities`는 서버가 확인되는 곳에서 사용할 수 있습니다. 워크스페이스 문서를 읽거나 다시 해시해야 하는 액션—탐색, hover, symbols, 진단 검증, reload 동기화, 모든 편집 미리보기 또는 적용—은 descriptor 상대 secure read가 필요하며 JavaScript 엔진은 Linux(`/proc/self/fd`)에서만 제공합니다. macOS와 Windows에서는 이러한 액션이 경로 검사로 폴백하지 않고 `unsupported`를 반환합니다. 편집 적용에는 추가로 Linux 전용 secure mutation primitive와 대역 외 grant가 필요합니다. Codex는 플러그인 캐시에 복사된 stdio MCP 서버로 같은 엔진에 접속하고, "하나의 stdio 연결이 정확히 하나의 세션을 처리한다"는 사실과 세션 역할·정규화된 워크스페이스 루트를 호스트가 명시적으로 증명할 때만 도구를 노출합니다. 기본 설치 프로그램은 그러한 증거를 제공하지 않으므로 호스트가 제공할 때까지 Codex는 실패 폐쇄 상태로 유지됩니다.
+
 ## Skills 및 MCP Servers
 
 16개 OmAgents skills는 다음과 같습니다.
 
 `deep-research`, `privilege-escalation`, `agents-python-tools`, `markitdown-converter`, `officecli`, `playwright-web-scraping`, `init-deep`, `remove-ai-slops`, `remove-deadcode`, `github-triage`, `tech-debt-audit`, `ast-grep`, `work-with-pr`, `pre-publish-review`, `hyperplan`, `refactor`.
 
-진단에는 결정론적 독립 실행형 doctor/health CLI를 사용합니다. OpenCode는 `omagents-doctor`, Codex는 `omagents-codex-doctor`, DSH는 `omagents-dsh-doctor`, Pi는 `omagents-pi-doctor`입니다. 기본적으로 읽기 전용 오프라인으로 동작하며 `--json`은 구조화된 health 출력을 제공하고, DSH는 `--runtime-health <path>`로 내보낸 네이티브 health도 읽습니다. 모델이 호출하는 진단 skill은 필요하지 않습니다. 네이티브 백그라운드 실행, `/ps`, `parallel_status`, `cancel_task`, 호스트가 제공하는 경우의 LSP, MCP를 통한 codegraph는 전용 라우팅 skill 없이도 직접 사용할 수 있습니다.
+진단에는 결정론적 독립 실행형 doctor/health CLI를 사용합니다. OpenCode는 `omagents-doctor`, Codex는 `omagents-codex-doctor`, DSH는 `omagents-dsh-doctor`, Pi는 `omagents-pi-doctor`입니다. 기본적으로 읽기 전용 오프라인으로 동작하며 `--json`은 구조화된 health 출력을 제공하고, DSH는 `--runtime-health <path>`로 내보낸 네이티브 health도 읽습니다. 모델이 호출하는 진단 skill은 필요하지 않습니다. 네이티브 백그라운드 실행, `/ps`, `parallel_status`, `cancel_task`, 공유 `lsp` 도구, MCP를 통한 codegraph는 전용 라우팅 skill 없이도 직접 사용할 수 있습니다.
 
 Superpowers는 15개 프로세스 skills를 추가로 제공합니다. Core는 `opencode-v1`, `opencode-v2`, `codex`, `dsh`, `pi`용으로 공유 skills를 렌더링하며, 제어 흐름이 다른 경우 완전한 호스트별 override를 사용합니다. Superpowers skills에서는 `docs/superpowers`를 루트로 하는 모든 문서 경로를 `docs`를 루트로 하는 경로로 렌더링하며, 이후 디렉터리(예: `docs/specs/`, `docs/plans/`)를 유지합니다. 렌더링된 모든 Superpowers skill에는 문서 경로에 관한 안내도 함께 전달됩니다. 평탄화 이전의 레거시 디렉터리 트리는 읽기 전용 기록으로 취급되며, 새 문서는 항상 평탄화된 `docs/` 경로에 작성됩니다. 기존 문서는 자동으로 마이그레이션, 이동 또는 삭제되지 않습니다. OpenCode V2, DSH, Pi는 모두 `background` 인자 없이 네이티브 `subagent` 의미를 사용합니다.
 
@@ -217,7 +240,7 @@ Pi 패키지는 `subagent`, `wait_for_jobs`, `parallel_status`, `cancel_task`, `
 
 `wait_for_jobs`는 현재 세션의 jobs를 기다리며 기본 제한 시간은 120000밀리초이고 `settled`, `timeout`, `aborted`, `no-active`를 반환합니다. 제한 시간 초과가 자식 작업의 실패를 뜻하지는 않습니다. Board 변경과 15초 heartbeat는 partial result로 도구 행을 갱신하며 이 갱신은 대화에 들어가지 않습니다. 결과 본문은 계속 Board note로 전달됩니다. 대기를 중단해도 자식은 취소되지 않습니다. 명시적 join에 사용하거나 TUI에서 턴을 끝내고 wake-on-idle이 워크플로를 재개하도록 할 수 있습니다. 네이티브 `agent_start`/`agent_settled`는 pending outcomes가 있는 유휴 TUI 부모에게만 중복 없는 경량 `omagents-board-wakeup` 하나를 보냅니다. 여기에는 별칭과 상태만 있고 결과 본문은 없습니다. 바쁘거나 대기 중인 부모는 일반 Board note를 사용하며 비TUI 세션과 시작 조정은 자동으로 깨우지 않습니다. `sleep` 폴링은 항상 금지됩니다.
 
-실제 자식 프로세스 결과가 완료를 결정하며 비활성 상태만으로 작업이 완료되지 않습니다. 자식이 명시적인 `OMAGENTS_PI_TASK_TIMEOUT_MS` 기한(기본 1시간, 0 이하는 비활성) 안에 결과를 내지 않으면 `CHILD_TIMEOUT` 실패로 기록합니다. 기한에는 `SIGTERM`이, 5초 후에는 `SIGKILL`이 실행됩니다. 취소 역시 `SIGTERM` 후 5초 뒤 `SIGKILL`로 escalate하며 자식이 종료될 때까지 `cancelling` 상태를 유지합니다. 취소 접수만으로 `cancelled`가 되지는 않습니다. profile마다 영구 기록자는 하나뿐입니다. Job Board를 열면 `omagents/job-board.lock`을 획득하며, 두 번째로 실행 중인 Pi 프로세스는 자신의 job만 메모리 Board로 다루고 profile 파일을 조정하거나 덮어쓰지 않습니다. lock 소유자가 사라진 경우에는 인계됩니다. lock은 원자적으로 게시되며, config 디렉터리에 쓸 수 없으면 동일한 메모리 Board로 폴백합니다. 부모 재시작은 미완료 job을 `interrupted`로 조정합니다. OmAgents는 이전 프로세스에 다시 연결하거나 성공을 추론하지 않습니다. Pi에는 acknowledgement 경계가 없으므로 종료 결과는 한 번만 주입되고 `injected`로 유지됩니다. `parallel_status`가 권위 있는 전체 읽기입니다.
+실제 자식 프로세스 결과가 완료를 결정하며 비활성 상태만으로 작업이 완료되지 않습니다. 자식이 명시적인 `OMAGENTS_PI_TASK_TIMEOUT_MS` 기한(기본 1시간, 0 이하는 비활성) 안에 결과를 내지 않으면 `CHILD_TIMEOUT` 실패로 기록합니다. 기한에는 `SIGTERM`이, 5초 후에는 `SIGKILL`이 실행됩니다. 취소 역시 `SIGTERM` 후 5초 뒤 `SIGKILL`로 escalate하며 자식이 종료될 때까지 `cancelling` 상태를 유지합니다. 취소 접수만으로 `cancelled`가 되지는 않습니다. profile마다 영구 기록자는 하나뿐입니다. Job Board를 열면 먼저 기존 `omagents/job-board.lock`을 획득하고 Core의 `omagents/profile-tenure` 디렉터리를 획득하며, 둘을 역순으로 해제합니다. 기존 lock은 소유자가 사라진 경우 인계될 수 있지만 그것만으로 영속성이 복구되지는 않습니다. 남아 있거나 읽을 수 없는 Core tenure가 있으면 모든 writer가 중지된 정지 유지보수 창을 operator가 확인하고 tenure를 명시적으로 지울 때까지 Board는 읽기 전용 `recovery_required`로 유지됩니다. `job-board.lock`만 삭제하는 것은 복구가 아닙니다. 두 lock을 모두 보유하지 않는 두 번째 실행 중 Pi 프로세스는 자신의 job만 메모리 Board로 다루고 profile 파일을 조정하거나 덮어쓰지 않습니다. config 디렉터리에 쓸 수 없으면 동일한 메모리 Board로 폴백합니다. 부모 재시작은 미완료 job을 `interrupted`로 조정합니다. OmAgents는 이전 프로세스에 다시 연결하거나 성공을 추론하지 않습니다. Pi에는 acknowledgement 경계가 없으므로 종료 결과는 한 번만 주입되고 `injected`로 유지됩니다. `parallel_status`가 권위 있는 전체 읽기입니다.
 
 ## 아키텍처
 
@@ -245,14 +268,20 @@ OmAgents는 인프라와 가이드 라우팅을 제공하며 개발 방법론을
 # 모든 루트 및 workspace 테스트
 npm test
 
+# 오프라인 라이프사이클 평가(core, LSP navigation/recovery 또는 all)
+npm run test:eval -- --suite all
+
 # DSH 빌드 및 테스트
 npm run build --workspace @omagents/omagents-dsh && npm test --workspace @omagents/omagents-dsh
 
-# 패킹된 artifact 및 브라우저 검증
+# 오프라인 cache seal 검증 후 패킹된 artifact와 브라우저 흐름 검증
+npm run cache:seal:offline
 npm run pack:all
 npm run test:packed
 npm run test:browser
 ```
+
+네트워크를 사용할 수 있는 것은 명시적 준비 명령 `npm run cache:seed`와 `npm run browser:install`뿐입니다. `npm run test:packed`는 기존 오프라인 seal을 요구하며 종속성이나 fingerprint가 없으면 즉시 실패합니다. `npm run test:browser`는 `OMAGENTS_PLAYWRIGHT_EXECUTABLE` 또는 미리 준비된 고정 Chromium만 허용합니다.
 
 모든 릴리스는 하나의 정렬된 버전을 사용하고 **다섯 패키지를 모두 함께 빌드, 테스트, 패킹 및 게시**해야 합니다. 순서는 다음으로 고정됩니다.
 

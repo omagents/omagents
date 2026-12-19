@@ -1,0 +1,277 @@
+{
+  "schemaVersion": 1,
+  "experiment": "prompt-cache-board-layout",
+  "model": {
+    "id": "fixture-cache-model",
+    "version": "2026-01-01"
+  },
+  "tokenEquivalence": {
+    "verified": true,
+    "method": "calibration-request",
+    "calibration": {
+      "equalInputTokens": true,
+      "inputTokens": 1024,
+      "arms": {
+        "A": 1024,
+        "B": 1024,
+        "C": 1024
+      }
+    }
+  },
+  "interleaving": {
+    "seed": "lifecycle-fixture-seed",
+    "blocks": [
+      [
+        "A",
+        "B",
+        "C"
+      ],
+      [
+        "C",
+        "A",
+        "B"
+      ],
+      [
+        "B",
+        "C",
+        "A"
+      ],
+      [
+        "C",
+        "B",
+        "A"
+      ]
+    ]
+  },
+  "comparison": {
+    "baseline": "A",
+    "candidates": [
+      "B",
+      "C"
+    ]
+  },
+  "arms": {
+    "A": {
+      "runs": [
+        {
+          "runId": "A-1",
+          "sequence": "board-update",
+          "ttftMs": 101,
+          "totalLatencyMs": 501,
+          "costUsd": 0.01,
+          "cacheReadTokens": 64,
+          "cacheWriteTokens": 512,
+          "tokens": {
+            "input": 640,
+            "output": 80,
+            "total": 720
+          }
+        },
+        {
+          "runId": "A-2",
+          "sequence": "tool-append",
+          "ttftMs": 103,
+          "totalLatencyMs": 505,
+          "costUsd": 0.0102,
+          "cacheReadTokens": 64,
+          "cacheWriteTokens": 512,
+          "tokens": {
+            "input": 644,
+            "output": 82,
+            "total": 726
+          }
+        },
+        {
+          "runId": "A-3",
+          "sequence": "board-update",
+          "ttftMs": 99,
+          "totalLatencyMs": 497,
+          "costUsd": 0.0098,
+          "cacheReadTokens": 64,
+          "cacheWriteTokens": 512,
+          "tokens": {
+            "input": 636,
+            "output": 78,
+            "total": 714
+          }
+        },
+        {
+          "runId": "A-4",
+          "sequence": "tool-append",
+          "ttftMs": 100,
+          "totalLatencyMs": 500,
+          "costUsd": 0.01,
+          "cacheReadTokens": 64,
+          "cacheWriteTokens": 512,
+          "tokens": {
+            "input": 640,
+            "output": 80,
+            "total": 720
+          }
+        },
+        {
+          "runId": "A-5",
+          "sequence": "board-update",
+          "ttftMs": 102,
+          "totalLatencyMs": 503,
+          "costUsd": 0.0101,
+          "cacheReadTokens": 64,
+          "cacheWriteTokens": 512,
+          "tokens": {
+            "input": 642,
+            "output": 81,
+            "total": 723
+          }
+        }
+      ]
+    },
+    "B": {
+      "runs": [
+        {
+          "runId": "B-1",
+          "sequence": "board-update",
+          "ttftMs": 98,
+          "totalLatencyMs": 480,
+          "costUsd": 0.008,
+          "cacheReadTokens": 448,
+          "cacheWriteTokens": 128,
+          "tokens": {
+            "input": 640,
+            "output": 80,
+            "total": 720
+          }
+        },
+        {
+          "runId": "B-2",
+          "sequence": "tool-append",
+          "ttftMs": 99,
+          "totalLatencyMs": 483,
+          "costUsd": 0.0081,
+          "cacheReadTokens": 448,
+          "cacheWriteTokens": 128,
+          "tokens": {
+            "input": 644,
+            "output": 82,
+            "total": 726
+          }
+        },
+        {
+          "runId": "B-3",
+          "sequence": "board-update",
+          "ttftMs": 97,
+          "totalLatencyMs": 476,
+          "costUsd": 0.0079,
+          "cacheReadTokens": 448,
+          "cacheWriteTokens": 128,
+          "tokens": {
+            "input": 636,
+            "output": 78,
+            "total": 714
+          }
+        },
+        {
+          "runId": "B-4",
+          "sequence": "tool-append",
+          "ttftMs": 98,
+          "totalLatencyMs": 479,
+          "costUsd": 0.008,
+          "cacheReadTokens": 448,
+          "cacheWriteTokens": 128,
+          "tokens": {
+            "input": 640,
+            "output": 80,
+            "total": 720
+          }
+        },
+        {
+          "runId": "B-5",
+          "sequence": "board-update",
+          "ttftMs": 100,
+          "totalLatencyMs": 484,
+          "costUsd": 0.0082,
+          "cacheReadTokens": 448,
+          "cacheWriteTokens": 128,
+          "tokens": {
+            "input": 642,
+            "output": 81,
+            "total": 723
+          }
+        }
+      ]
+    },
+    "C": {
+      "runs": [
+        {
+          "runId": "C-1",
+          "sequence": "board-update",
+          "ttftMs": 96,
+          "totalLatencyMs": 470,
+          "costUsd": 0.007,
+          "cacheReadTokens": 512,
+          "cacheWriteTokens": 64,
+          "tokens": {
+            "input": 640,
+            "output": 80,
+            "total": 720
+          }
+        },
+        {
+          "runId": "C-2",
+          "sequence": "tool-append",
+          "ttftMs": 97,
+          "totalLatencyMs": 473,
+          "costUsd": 0.0071,
+          "cacheReadTokens": 512,
+          "cacheWriteTokens": 64,
+          "tokens": {
+            "input": 644,
+            "output": 82,
+            "total": 726
+          }
+        },
+        {
+          "runId": "C-3",
+          "sequence": "board-update",
+          "ttftMs": 95,
+          "totalLatencyMs": 466,
+          "costUsd": 0.0069,
+          "cacheReadTokens": 512,
+          "cacheWriteTokens": 64,
+          "tokens": {
+            "input": 636,
+            "output": 78,
+            "total": 714
+          }
+        },
+        {
+          "runId": "C-4",
+          "sequence": "tool-append",
+          "ttftMs": 96,
+          "totalLatencyMs": 469,
+          "costUsd": 0.007,
+          "cacheReadTokens": 512,
+          "cacheWriteTokens": 64,
+          "tokens": {
+            "input": 640,
+            "output": 80,
+            "total": 720
+          }
+        },
+        {
+          "runId": "C-5",
+          "sequence": "board-update",
+          "ttftMs": 98,
+          "totalLatencyMs": 474,
+          "costUsd": 0.0072,
+          "cacheReadTokens": 512,
+          "cacheWriteTokens": 64,
+          "tokens": {
+            "input": 642,
+            "output": 81,
+            "total": 723
+          }
+        }
+      ]
+    }
+  }
+}

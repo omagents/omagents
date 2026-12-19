@@ -28,6 +28,7 @@ LoopEngineError = _LOOP.LoopEngineError
 
 TERMINAL_REQUEUE_OUTCOMES = {"failed", "interrupted", "cancelled"}
 COMPLETION_OUTCOMES = {"completed", "no_evidence"}
+ATTEMPT_STATES = ("prepared", "starting", "admitted")
 
 
 def _now() -> str:
@@ -86,6 +87,23 @@ def _read_store(layout: ResearchLayout) -> dict[str, Any]:
         or any(not isinstance(key, str) or not isinstance(value, dict) for key, value in store["leases"].items())
     ):
         raise LayoutError(f"Dispatch lease store is invalid: {path}")
+    actions = store.setdefault("actions", {})
+    if not isinstance(actions, dict) or any(
+        not isinstance(key, str) or not isinstance(value, dict)
+        for key, value in actions.items()
+    ):
+        raise LayoutError(f"Dispatch action store is invalid: {path}")
+    records = store.setdefault("requeue_records", {})
+    if not isinstance(records, dict) or any(
+        not isinstance(dispatch_key, str)
+        or not isinstance(lane, dict)
+        or any(
+            not isinstance(key, str) or not isinstance(record, dict)
+            for key, record in lane.items()
+        )
+        for dispatch_key, lane in records.items()
+    ):
+        raise LayoutError(f"Dispatch requeue journal is invalid: {path}")
     return store
 
 
@@ -100,9 +118,20 @@ def _history_snapshot(lease: dict[str, Any], outcome: str, reason: str) -> dict[
 
 
 def create_attempts(
-    layout: ResearchLayout, groups: list[list[dict[str, Any]]]
+    layout: ResearchLayout,
+    groups: list[list[dict[str, Any]]],
+    *,
+    dispatch_id: str | None = None,
+    lease_generation: int = 1,
 ) -> list[dict[str, Any]]:
-    """Create one child identity per group and one attempt lease per task."""
+    """Create one child identity per group and one attempt lease per task.
+
+    Reusing a dispatch identity with a higher ``lease_generation`` opens the next
+    native generation for the still-unfinished members only; completed members
+    keep their own lease rows and are never re-dispatched.
+    """
+    if not isinstance(lease_generation, int) or lease_generation < 1:
+        raise LayoutError("Dispatch attempts require a positive lease generation")
     if not groups or any(not group for group in groups):
         raise LayoutError("Dispatch attempts require non-empty task groups")
     with _project_cwd(layout), _LOOP._queue_lock(layout.loop_skill()):
@@ -110,7 +139,9 @@ def create_attempts(
         dispatched_at = _now()
         children: list[dict[str, Any]] = []
         for group in groups:
-            dispatch_id = f"{layout.run_id}:{uuid.uuid4().hex}"
+            # "-" instead of ":" keeps the generated id usable as a filename on
+            # Windows, where the completion manifest cache embeds it in a path.
+            group_dispatch_id = dispatch_id or f"{layout.run_id}-{uuid.uuid4().hex}"
             task_ids: list[str] = []
             records: list[dict[str, Any]] = []
             for task in group:
@@ -128,9 +159,10 @@ def create_attempts(
                 lease = {
                     "task_id": task_id,
                     "attempt": attempt,
-                    "dispatch_id": dispatch_id,
+                    "dispatch_id": group_dispatch_id,
                     "dispatched_at": dispatched_at,
                     "outcome": "pending",
+                    "lease_generation": lease_generation,
                     "job_id": None,
                     "history": list((previous or {}).get("history", [])),
                 }
@@ -138,7 +170,8 @@ def create_attempts(
                 task_ids.append(task_id)
                 records.append(dict(lease))
             children.append({
-                "dispatch_id": dispatch_id,
+                "dispatch_id": group_dispatch_id,
+                "lease_generation": lease_generation,
                 "dispatched_at": dispatched_at,
                 "task_ids": task_ids,
                 "leases": records,
@@ -160,9 +193,18 @@ def active_leases(
 
 
 def bind_job(
-    layout: ResearchLayout, task_id: str, dispatch_id: str, job_id: str
+    layout: ResearchLayout,
+    task_id: str,
+    dispatch_id: str,
+    job_id: str,
+    host_attempt_id: str | None = None,
 ) -> dict[str, Any]:
-    """Bind one native child ID to every assignment in its dispatch group."""
+    """Record native admission for every assignment in its dispatch group.
+
+    A prepared/starting attempt must admit with the exact same hostAttemptId; a
+    late attempt can never bind a fresh dispatch generation. Legacy callers
+    without a prepared attempt keep the historical idempotent binding.
+    """
     if not all(isinstance(value, str) and value.strip() for value in (task_id, dispatch_id, job_id)):
         raise LayoutError("bind requires non-empty task_id, dispatch_id, and job_id")
     with _project_cwd(layout), _LOOP._queue_lock(layout.loop_skill()):
@@ -174,14 +216,44 @@ def bind_job(
             lease for lease in store["leases"].values()
             if lease.get("dispatch_id") == dispatch_id and lease.get("outcome") == "pending"
         ]
+        prepared = [
+            lease for lease in group
+            if lease.get("attempt_state") in ATTEMPT_STATES
+        ]
+        if prepared:
+            expected = {lease.get("host_attempt_id") for lease in prepared}
+            if len(expected) != 1 or None in expected:
+                raise LayoutError(f"Dispatch {dispatch_id!r} has an ambiguous native attempt")
+            bound_attempt = next(iter(expected))
+            if host_attempt_id is not None and host_attempt_id != bound_attempt:
+                raise LayoutError(
+                    f"Dispatch {dispatch_id!r} belongs to a different native attempt"
+                )
+            host_attempt_id = bound_attempt
+            admitted = [
+                lease for lease in prepared if lease.get("attempt_state") == "admitted"
+            ]
+            if admitted:
+                if any(lease.get("job_id") != job_id for lease in admitted):
+                    raise LayoutError(
+                        f"Dispatch {dispatch_id!r} is already admitted to another job"
+                    )
+        elif host_attempt_id is not None:
+            raise LayoutError(
+                f"Dispatch {dispatch_id!r} has no prepared attempt to admit"
+            )
         bound_at = _now()
         for lease in group:
             lease["job_id"] = job_id
             lease["job_bound_at"] = bound_at
+            if host_attempt_id is not None:
+                lease["host_attempt_id"] = host_attempt_id
+                lease["attempt_state"] = "admitted"
         _atomic_write(layout.leases_path, store)
         return {
             **dict(primary),
             "bound_task_ids": sorted(lease["task_id"] for lease in group),
+            **({} if host_attempt_id is None else {"host_attempt_id": host_attempt_id}),
         }
 
 
@@ -285,11 +357,22 @@ def _restore_file(path: Path, original: bytes | None) -> None:
         _atomic_write_bytes(path, original)
 
 
-def _same_evidence(path: Path, evidence: dict[str, Any]) -> bool:
+def _same_evidence(
+    layout: ResearchLayout, path: Path, evidence: dict[str, Any]
+) -> bool:
     """Compatibility comparison for commits that predate durable digests."""
+    from artifact_result import secure_read_file
+
     try:
-        return json.loads(path.read_text(encoding="utf-8")) == evidence
-    except (OSError, json.JSONDecodeError):
+        return json.loads(
+            secure_read_file(
+                path,
+                allowed_root=layout.storage_dir,
+                label="Evidence",
+                require_pinned_parents=layout.registration_path is not None,
+            )
+        ) == evidence
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return False
 
 
@@ -336,9 +419,16 @@ def _row_digest(row: dict[str, Any]) -> str | None:
 
 
 def _snapshot_bytes(layout: ResearchLayout, task_id: str, digest: str, pre: bool) -> bytes:
+    from artifact_result import secure_read_file
+
     path = _snapshot_path(layout, task_id, digest, pre)
     try:
-        contents = path.read_bytes()
+        contents = secure_read_file(
+            path,
+            allowed_root=layout.storage_dir,
+            label="Committed evidence snapshot",
+            require_pinned_parents=layout.registration_path is not None,
+        )
     except OSError as exc:
         raise LayoutError(f"Committed evidence snapshot is missing for {task_id!r}: {path}") from exc
     if _digest(contents) != digest:
@@ -538,7 +628,7 @@ def complete_task(
                 mismatch = mismatch or current_digest != committed_digest
             elif evidence is not None:
                 # Only genuine pre-digest commits use the legacy semantic check.
-                mismatch = mismatch or not _same_evidence(evidence_path, evidence)
+                mismatch = mismatch or not _same_evidence(layout, evidence_path, evidence)
             if mismatch:
                 _restore_last_good(layout, task_id, row, lease, evidence_path, pre)
                 raise LayoutError(
@@ -576,7 +666,17 @@ def complete_task(
         if row["status"] != "pending":
             raise LayoutError(f"Task {task_id} is {row['status']}; cannot complete")
 
-        original_evidence = evidence_path.read_bytes() if evidence_path.exists() else None
+        if evidence_path.exists():
+            from artifact_result import secure_read_file
+
+            original_evidence = secure_read_file(
+                evidence_path,
+                allowed_root=layout.storage_dir,
+                label="Evidence",
+                require_pinned_parents=layout.registration_path is not None,
+            )
+        else:
+            original_evidence = None
         original_queue = queue_path.read_bytes()
         original_leases = layout.leases_path.read_bytes() if layout.leases_path.exists() else None
         try:
@@ -616,3 +716,508 @@ def complete_task(
                 ) from exc
             raise
         return outcome
+
+
+def _require_hex(value: str | None, label: str) -> str:
+    if not isinstance(value, str) or re_fullmatch_digest(value) is None:
+        raise LayoutError(f"{label} must be a lowercase SHA-256 digest")
+    return value
+
+
+def _group_for(
+    store: dict[str, Any], dispatch_id: str, lease_generation: int | None = None
+) -> list[dict[str, Any]]:
+    group = [
+        lease for lease in store["leases"].values()
+        if lease.get("dispatch_id") == dispatch_id
+    ]
+    if lease_generation is not None:
+        group = [
+            lease for lease in group
+            if int(lease.get("lease_generation", 1)) == lease_generation
+        ]
+    return group
+
+
+def current_generation(store: dict[str, Any], dispatch_id: str) -> int:
+    group = _group_for(store, dispatch_id)
+    if not group:
+        return 1
+    return max(int(lease.get("lease_generation", 1)) for lease in group)
+
+
+def _attempt_identity(group: list[dict[str, Any]]) -> str | None:
+    identities = {lease.get("host_attempt_id") for lease in group}
+    if len(identities) != 1:
+        raise LayoutError("A dispatch group must share one native attempt identity")
+    return next(iter(identities))
+
+
+def record_action(
+    layout: ResearchLayout,
+    dispatch_id: str,
+    lease_generation: int,
+    *,
+    template: dict[str, Any],
+    action_digest: str,
+    plan_sha256: str,
+    lease_digest: str,
+    lease_attempts: dict[str, int],
+    search_provider: str,
+    date: str,
+) -> dict[str, Any]:
+    """Persist one immutable semantic action snapshot per dispatch generation."""
+    if not isinstance(dispatch_id, str) or not dispatch_id.strip():
+        raise LayoutError("An action record requires a dispatch identity")
+    if not isinstance(lease_generation, int) or lease_generation < 1:
+        raise LayoutError("An action record requires a positive lease generation")
+    if not isinstance(template, dict) or not template:
+        raise LayoutError("An action record requires a semantic template")
+    _require_hex(action_digest, "action_digest")
+    _require_hex(plan_sha256, "plan_sha256")
+    _require_hex(lease_digest, "lease_digest")
+    if not isinstance(lease_attempts, dict) or any(
+        not isinstance(key, str) or not key.strip() or type(value) is not int or value < 1
+        for key, value in lease_attempts.items()
+    ):
+        raise LayoutError("An action record requires per-task lease attempts")
+    with _project_cwd(layout), _LOOP._queue_lock(layout.loop_skill()):
+        store = _read_store(layout)
+        actions = store.setdefault("actions", {})
+        lane = actions.setdefault(dispatch_id, {})
+        existing = lane.get(str(lease_generation))
+        record = {
+            "dispatch_id": dispatch_id,
+            "lease_generation": lease_generation,
+            "template": template,
+            "action_digest": action_digest,
+            "plan_sha256": plan_sha256,
+            "lease_digest": lease_digest,
+            "lease_attempts": lease_attempts,
+            "search_provider": search_provider,
+            "date": date,
+            "recorded_at": _now(),
+        }
+        if existing is not None:
+            if (
+                existing.get("action_digest") != action_digest
+                or existing.get("plan_sha256") != plan_sha256
+                or existing.get("lease_digest") != lease_digest
+                or existing.get("template") != template
+            ):
+                raise LayoutError(
+                    f"Dispatch {dispatch_id!r} already has a different immutable action"
+                )
+            return dict(existing)
+        lane[str(lease_generation)] = record
+        _atomic_write(layout.leases_path, store)
+        return dict(record)
+
+
+def read_action(
+    layout: ResearchLayout, dispatch_id: str, lease_generation: int
+) -> dict[str, Any] | None:
+    store = _read_store(layout)
+    lane = store.get("actions", {}).get(dispatch_id)
+    if not isinstance(lane, dict):
+        return None
+    record = lane.get(str(lease_generation))
+    return dict(record) if isinstance(record, dict) else None
+
+
+def prepare_attempt(
+    layout: ResearchLayout,
+    dispatch_id: str,
+    *,
+    host_attempt_id: str,
+    lease_attempts: dict[str, int],
+    plan_sha256: str,
+    action_digest: str,
+    lease_digest: str,
+    lease_generation: int = 1,
+) -> dict[str, Any]:
+    """Mark the run-scoped lease prepared before any native call."""
+    if not isinstance(host_attempt_id, str) or not host_attempt_id.strip():
+        raise LayoutError("A prepared attempt requires a host attempt identity")
+    if not isinstance(lease_attempts, dict) or not lease_attempts:
+        raise LayoutError("A prepared attempt requires per-task lease attempts")
+    if not isinstance(lease_generation, int) or lease_generation < 1:
+        raise LayoutError("A prepared attempt requires a positive lease generation")
+    _require_hex(plan_sha256, "plan_sha256")
+    _require_hex(action_digest, "action_digest")
+    _require_hex(lease_digest, "lease_digest")
+    with _project_cwd(layout), _LOOP._queue_lock(layout.loop_skill()):
+        store = _read_store(layout)
+        group = _group_for(store, dispatch_id, lease_generation)
+        if not group:
+            raise LayoutError(f"Dispatch {dispatch_id!r} has no active lease group")
+        if any(lease.get("outcome") != "pending" for lease in group):
+            raise LayoutError(f"Dispatch {dispatch_id!r} is not pending")
+        if set(lease_attempts) != {lease["task_id"] for lease in group}:
+            raise LayoutError("A prepared attempt must cover exactly its dispatch group")
+        existing = [lease for lease in group if lease.get("host_attempt_id") is not None]
+        if existing:
+            attempt = _attempt_identity(group)
+            if attempt != host_attempt_id:
+                raise LayoutError(
+                    f"Dispatch {dispatch_id!r} already belongs to another native attempt"
+                )
+            for lease in group:
+                if (
+                    lease.get("plan_sha256") != plan_sha256
+                    or lease.get("action_digest") != action_digest
+                    or lease.get("lease_digest") != lease_digest
+                    or lease.get("lease_attempts") != lease_attempts
+                ):
+                    raise LayoutError(
+                        f"Dispatch {dispatch_id!r} attempt identity changed after preparation"
+                    )
+            return {
+                "dispatch_id": dispatch_id,
+                "host_attempt_id": host_attempt_id,
+                "attempt_state": sorted(
+                    {lease.get("attempt_state", "prepared") for lease in group}
+                ),
+                "lease_generation": group[0].get("lease_generation", lease_generation),
+                "reused": True,
+            }
+        prepared_at = _now()
+        for lease in group:
+            lease["attempt_state"] = "prepared"
+            lease["host_attempt_id"] = host_attempt_id
+            lease["lease_generation"] = lease_generation
+            lease["launch_key"] = f"{dispatch_id}:{lease_generation}"
+            lease["lease_attempts"] = dict(lease_attempts)
+            lease["plan_sha256"] = plan_sha256
+            lease["action_digest"] = action_digest
+            lease["lease_digest"] = lease_digest
+            lease["prepared_at"] = prepared_at
+        _atomic_write(layout.leases_path, store)
+        return {
+            "dispatch_id": dispatch_id,
+            "host_attempt_id": host_attempt_id,
+            "attempt_state": "prepared",
+            "lease_generation": lease_generation,
+            "reused": False,
+        }
+
+
+def mark_attempt_starting(
+    layout: ResearchLayout,
+    dispatch_id: str,
+    host_attempt_id: str,
+    lease_generation: int | None = None,
+) -> dict[str, Any]:
+    """Conditional prepared -> starting transition at the spawn boundary."""
+    with _project_cwd(layout), _LOOP._queue_lock(layout.loop_skill()):
+        store = _read_store(layout)
+        group = _group_for(
+            store, dispatch_id, lease_generation if lease_generation is not None else current_generation(store, dispatch_id)
+        )
+        if not group:
+            raise LayoutError(f"Dispatch {dispatch_id!r} has no active lease group")
+        attempt = _attempt_identity(group)
+        if attempt != host_attempt_id:
+            raise LayoutError(
+                f"Dispatch {dispatch_id!r} belongs to a different native attempt"
+            )
+        states = {lease.get("attempt_state") for lease in group}
+        if states == {"starting"} or states == {"admitted"}:
+            return {
+                "dispatch_id": dispatch_id,
+                "host_attempt_id": host_attempt_id,
+                "attempt_state": states.pop(),
+                "reused": True,
+            }
+        if states != {"prepared"}:
+            raise LayoutError(
+                f"Dispatch {dispatch_id!r} attempt state is {sorted(states)} and cannot start"
+            )
+        started_at = _now()
+        for lease in group:
+            lease["attempt_state"] = "starting"
+            lease["starting_at"] = started_at
+        _atomic_write(layout.leases_path, store)
+        return {
+            "dispatch_id": dispatch_id,
+            "host_attempt_id": host_attempt_id,
+            "attempt_state": "starting",
+            "reused": False,
+        }
+
+
+def dispatch_attempt_state(layout: ResearchLayout, dispatch_id: str) -> dict[str, Any]:
+    """Read one dispatch attempt without starting or restarting anything."""
+    store = _read_store(layout)
+    group = _group_for(store, dispatch_id, current_generation(store, dispatch_id))
+    if not group:
+        raise LayoutError(f"Dispatch {dispatch_id!r} has no leases")
+    states = sorted({lease.get("attempt_state") for lease in group if lease.get("attempt_state")})
+    if any(lease.get("outcome") in COMPLETION_OUTCOMES for lease in group):
+        state = "completed"
+    elif any(lease.get("outcome") in TERMINAL_REQUEUE_OUTCOMES for lease in group):
+        state = "terminal"
+    else:
+        state = states[-1] if states else "pending"
+    return {
+        "dispatch_id": dispatch_id,
+        "state": state,
+        "host_attempt_id": _attempt_identity(group) if states else None,
+        "job_id": group[0].get("job_id"),
+        "lease_generation": group[0].get("lease_generation", 1),
+        "task_ids": sorted(lease["task_id"] for lease in group),
+        "effects": "unknown" if state in {"prepared", "starting"} else "known",
+    }
+
+
+def completed_group_evidence(
+    layout: ResearchLayout,
+    dispatch_id: str,
+    *,
+    lease_generation: int | None = None,
+    queue: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Rebuild one dispatch group from its durable queue/lease/evidence state.
+
+    The manifest is derived: every row is re-read from the queue's committed
+    digest and the exact evidence snapshot bytes, never from a cached manifest.
+    """
+    store = _read_store(layout)
+    group = _group_for(
+        store,
+        dispatch_id,
+        lease_generation if lease_generation is not None else current_generation(store, dispatch_id),
+    )
+    if not group:
+        raise LayoutError(f"Dispatch {dispatch_id!r} has no leases")
+    if queue is None:
+        queue = _LOOP._load(layout.loop_skill())
+    rows: list[dict[str, Any]] = []
+    for lease in group:
+        task_id = lease["task_id"]
+        row = _LOOP._find_task_by_id(queue, task_id)
+        if row is None:
+            raise LayoutError(f"Task {task_id!r} is missing from the research queue")
+        if row.get("status") != "completed":
+            raise LayoutError(
+                f"Task {task_id!r} is not completed; a group completion requires every task"
+            )
+        outcome = row.get("outcome", "completed")
+        if outcome not in COMPLETION_OUTCOMES:
+            raise LayoutError(f"Task {task_id!r} has an invalid completion outcome")
+        if lease.get("outcome") not in COMPLETION_OUTCOMES:
+            raise LayoutError(
+                f"Task {task_id!r} has no committed lease completion"
+            )
+        if lease.get("outcome") != outcome:
+            raise LayoutError(f"Task {task_id!r} queue and lease outcomes disagree")
+        digest = _row_digest(row) or _row_digest(lease)
+        if digest is None:
+            raise LayoutError(f"Task {task_id!r} has no committed evidence digest")
+        if _row_digest(lease) is not None and _row_digest(lease) != digest:
+            raise LayoutError(f"Task {task_id!r} lease and queue digests disagree")
+        contents = _snapshot_bytes(layout, task_id, digest, False)
+        rows.append(
+            {
+                "task_id": task_id,
+                "outcome": outcome,
+                "lease_attempt": lease.get("attempt", 1),
+                "evidence_sha256": digest,
+                "evidence_bytes": contents,
+                "evidence_path": _canonical_evidence_path(layout, task_id, False),
+            }
+        )
+    return rows
+
+
+def _repair_requeue_queue(
+    queue: dict[str, Any],
+    task_ids: list[str],
+    outcome: str,
+    requeued_at: str,
+) -> None:
+    """Idempotently apply the journaled queue half of a requeue transaction."""
+    changed = False
+    for task_id in task_ids:
+        row = _LOOP._find_task_by_id(queue, task_id)
+        if row is None:
+            raise LayoutError(f"Task {task_id} not found in research queue")
+        if row["status"] == "completed":
+            raise LayoutError(
+                f"Task {task_id} is already completed in the research queue; "
+                "requeue cannot overwrite validated coverage"
+            )
+        if (
+            row["status"] != "pending"
+            or row.get("attempts") != 0
+            or row.get("requeued_at") != requeued_at
+            or row.get("requeue_outcome") != outcome
+        ):
+            row["status"] = "pending"
+            row["attempts"] = 0
+            row.pop("error", None)
+            row.pop("last_error", None)
+            row["requeued_at"] = requeued_at
+            row["requeue_outcome"] = outcome
+            changed = True
+    if changed:
+        queue["updated_at"] = requeued_at
+
+
+def _create_generation_locked(
+    store: dict[str, Any],
+    task_ids: list[str],
+    dispatch_id: str,
+    lease_generation: int,
+) -> list[dict[str, Any]]:
+    """Create next-generation leases in memory; the caller persists once."""
+    dispatched_at = _now()
+    records: list[dict[str, Any]] = []
+    for task_id in task_ids:
+        previous = store["leases"].get(task_id)
+        if not previous:
+            raise LayoutError(f"Task {task_id!r} has no dispatch lease to advance")
+        if previous.get("outcome") == "pending":
+            raise LayoutError(f"Task {task_id!r} is still pending and cannot advance")
+        if previous.get("outcome") in COMPLETION_OUTCOMES:
+            raise LayoutError(
+                f"Task {task_id!r} is completed and cannot be redispatched"
+            )
+        attempt = previous.get("attempt", 0) + 1
+        if type(attempt) is not int or attempt < 1:
+            raise LayoutError(f"Task {task_id!r} has an invalid lease attempt")
+        lease = {
+            "task_id": task_id,
+            "attempt": attempt,
+            "dispatch_id": dispatch_id,
+            "dispatched_at": dispatched_at,
+            "outcome": "pending",
+            "lease_generation": lease_generation,
+            "job_id": None,
+            "history": list(previous.get("history", [])),
+        }
+        store["leases"][task_id] = lease
+        records.append(dict(lease))
+    return records
+
+
+def requeue_dispatch(
+    layout: ResearchLayout,
+    dispatch_id: str,
+    outcome: str,
+    reason: str,
+    host_attempt_id: str | None = None,
+) -> dict[str, Any]:
+    """Reconcile one authoritative native failure and open the next generation.
+
+    The old-generation reconciliation, next-generation creation, and the retry
+    journal are one durable write. A crash before the queue half is repaired
+    leaves a journal that names the exact already-created generation, so a retry
+    repairs the queue and returns the same generation instead of advancing.
+    """
+    if outcome not in TERMINAL_REQUEUE_OUTCOMES:
+        raise LayoutError(
+            f"Requeue outcome must be one of {sorted(TERMINAL_REQUEUE_OUTCOMES)}"
+        )
+    if not isinstance(reason, str) or not reason.strip():
+        raise LayoutError("Requeue requires an explicit native-outcome reason")
+    with _project_cwd(layout), _LOOP._queue_lock(layout.loop_skill()):
+        store = _read_store(layout)
+        group = _group_for(store, dispatch_id)
+        if not group:
+            raise LayoutError(f"Dispatch {dispatch_id!r} has no leases")
+        records = store.setdefault("requeue_records", {}).setdefault(dispatch_id, {})
+        journal_key = (
+            f"attempt:{host_attempt_id}"
+            if host_attempt_id is not None
+            else None
+        )
+        if journal_key is not None:
+            record = records.get(journal_key)
+            if record is not None:
+                if not record.get("queue_repaired"):
+                    queue = _LOOP._load(layout.loop_skill())
+                    _repair_requeue_queue(
+                        queue,
+                        list(record["task_ids"]),
+                        str(record["outcome"]),
+                        str(record["requeued_at"]),
+                    )
+                    _LOOP._save(layout.loop_skill(), queue)
+                    record["queue_repaired"] = True
+                    _atomic_write(layout.leases_path, store)
+                return {
+                    "dispatch_id": dispatch_id,
+                    "lease_generation": int(record["to_generation"]),
+                    "task_ids": list(record["task_ids"]),
+                    "lease_attempts": dict(record["lease_attempts"]),
+                    "requeued_task_ids": list(record["requeued_task_ids"]),
+                    "reused": True,
+                }
+        unfinished = [
+            lease for lease in group
+            if lease.get("outcome") not in COMPLETION_OUTCOMES
+        ]
+        if not unfinished:
+            return {
+                "dispatch_id": dispatch_id,
+                "lease_generation": current_generation(store, dispatch_id),
+                "task_ids": [],
+                "lease_attempts": {},
+                "requeued_task_ids": [],
+            }
+        from_generation = current_generation(store, dispatch_id)
+        generation = from_generation + 1
+        requeued_task_ids: list[str] = []
+        for lease in unfinished:
+            if lease.get("outcome") == "pending":
+                lease.setdefault("history", []).append(
+                    _history_snapshot(lease, outcome, reason.strip())
+                )
+            elif lease.get("outcome") != outcome:
+                raise LayoutError(
+                    f"Task {lease['task_id']!r} was already reconciled as {lease.get('outcome')!r}"
+                )
+            lease["outcome"] = outcome
+            lease["requeue_available"] = True
+            lease["requeue_reason"] = reason.strip()
+            requeued_task_ids.append(lease["task_id"])
+        remaining = sorted(lease["task_id"] for lease in unfinished)
+        new_leases = _create_generation_locked(
+            store, remaining, dispatch_id, generation
+        )
+        requeued_at = _now()
+        effective_key = journal_key or f"generation:{from_generation}"
+        lease_attempts = {
+            record["task_id"]: record["attempt"] for record in new_leases
+        }
+        records[effective_key] = {
+            "source_attempt": host_attempt_id,
+            "from_generation": from_generation,
+            "to_generation": generation,
+            "task_ids": remaining,
+            "lease_attempts": lease_attempts,
+            "requeued_task_ids": sorted(requeued_task_ids),
+            "outcome": outcome,
+            "reason": reason.strip(),
+            "requeued_at": requeued_at,
+            "queue_repaired": False,
+        }
+        # Durable write #1: reconciled old generation, created next generation,
+        # and the journal naming this exact generation.
+        _atomic_write(layout.leases_path, store)
+        queue = _LOOP._load(layout.loop_skill())
+        _repair_requeue_queue(queue, remaining, outcome, requeued_at)
+        # Durable write #2: the queue half. A crash here is repaired from the
+        # journal on retry without creating another generation.
+        _LOOP._save(layout.loop_skill(), queue)
+        records[effective_key]["queue_repaired"] = True
+        # Durable write #3: mark the journal complete.
+        _atomic_write(layout.leases_path, store)
+        return {
+            "dispatch_id": dispatch_id,
+            "lease_generation": generation,
+            "task_ids": remaining,
+            "lease_attempts": lease_attempts,
+            "requeued_task_ids": sorted(requeued_task_ids),
+        }

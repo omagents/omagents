@@ -1,10 +1,22 @@
 import type { Context } from "@deepseek-ai/cordis"
+import { Remote, TypertRemoteService, principalOf } from "@deepseek-ai/dsh-typert-protocol"
 import {
-  Remote,
-  TypertRemoteService,
-} from "@deepseek-ai/dsh-typert-protocol"
+  authorizeHealth,
+  createInvocationContext,
+  stableWatchProjectionHash,
+  view,
+} from "@omagents/core"
 
-import type { DshHealth } from "./health.js"
+const projectJobView = view as unknown as (
+  job: unknown,
+  invocation: unknown,
+  options?: Record<string, unknown>
+) => unknown
+const makeInvocation = createInvocationContext as unknown as (
+  options: Record<string, unknown>
+) => any
+
+import { sanitizeHealthDto, type DshHealth } from "./health.js"
 import {
   badJobRequest,
   cancellationFailed,
@@ -12,12 +24,7 @@ import {
   scopeDenied,
   type AuthorizeScope,
 } from "./remote-access.js"
-import type {
-  HealthDto,
-  JobDto,
-  JobScope,
-  JobWatchFrame,
-} from "./remote-types.js"
+import type { HealthDto, JobDto, JobScope, JobWatchFrame } from "./remote-types.js"
 import type { DshJobBoard, DshJobRecord } from "./runtime.js"
 import type { DshSubagentTracker } from "./subagent-tracker.js"
 
@@ -26,6 +33,63 @@ export interface OmAgentsRemoteOptions {
   tracker: DshSubagentTracker
   health: DshHealth
   authorizeScope: AuthorizeScope
+  profileId?: string
+  /** Host-approved health access. Remote principals are denied by default. */
+  authorizeHealthAccess?: (ctx: Context) => boolean
+  /** Bounded fallback that re-evaluates authorization without reading the Board. */
+  authorizationRecheckMs?: number
+}
+
+/** A single pending wake coalesces bursts without withholding the newest state. */
+class WakeSignal {
+  private pending = false
+  private failure: { error: unknown } | undefined
+  private closed = false
+  private wake: (() => void) | undefined
+
+  notify(): void {
+    if (this.closed) return
+    this.pending = true
+    this.resolve()
+  }
+
+  fail(error: unknown): void {
+    if (this.closed) return
+    this.failure = { error }
+    this.resolve()
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    this.resolve()
+  }
+
+  async wait(): Promise<"pending" | "closed"> {
+    while (!this.closed && !this.pending && !this.failure) {
+      let wake!: () => void
+      const waiting = new Promise<void>((resolve) => {
+        wake = resolve
+      })
+      this.wake = wake
+      await waiting
+      if (this.wake === wake) this.wake = undefined
+    }
+    if (this.failure) {
+      const failure = this.failure
+      this.failure = undefined
+      throw failure.error
+    }
+    if (this.closed) return "closed"
+    this.pending = false
+    return "pending"
+  }
+
+  private resolve(): void {
+    const wake = this.wake
+    this.wake = undefined
+    wake?.()
+  }
 }
 
 function normalizeScope(scope: JobScope): JobScope {
@@ -52,72 +116,17 @@ function normalizeJobId(jobId: string): string {
   return jobId
 }
 
-function cloneJob(job: DshJobRecord): JobDto {
-  return structuredClone(job)
-}
-
-/** A single pending slot coalesces bursts without ever withholding the newest frame. */
-class LatestFrameQueue {
-  private latest: JobWatchFrame | undefined
-  private failure: { error: unknown } | undefined
-  private wake: (() => void) | undefined
-  private closed = false
-
-  push(frame: JobWatchFrame): void {
-    if (this.closed) return
-    this.latest = frame
-    this.notify()
-  }
-
-  fail(error: unknown): void {
-    if (this.closed) return
-    this.failure = { error }
-    this.latest = undefined
-    this.notify()
-  }
-
-  discardThrough(revision: number): void {
-    if (this.latest && this.latest.revision <= revision) this.latest = undefined
-  }
-
-  close(): void {
-    if (this.closed) return
-    this.closed = true
-    this.latest = undefined
-    this.notify()
-  }
-
-  async take(): Promise<JobWatchFrame | undefined> {
-    while (!this.closed && !this.latest && !this.failure) {
-      let wake!: () => void
-      const waiting = new Promise<void>((resolve) => {
-        wake = resolve
-      })
-      this.wake = wake
-      await waiting
-      if (this.wake === wake) this.wake = undefined
-    }
-    if (this.failure) throw this.failure.error
-    if (this.closed) return undefined
-    const frame = this.latest
-    this.latest = undefined
-    return frame
-  }
-
-  private notify(): void {
-    const wake = this.wake
-    this.wake = undefined
-    wake?.()
-  }
-}
-
 /** Authorized Remote face of the active profile's Core Board. */
 export class OmAgentsRemote extends TypertRemoteService {
   private readonly board: DshJobBoard
   private readonly tracker: DshSubagentTracker
   private readonly health: DshHealth
   private readonly authorizeScope: AuthorizeScope
+  private readonly profileId: string
+  private readonly authorizeHealthAccess: (ctx: Context) => boolean
+  private readonly authorizationRecheckMs: number
   private readonly lifetime = new AbortController()
+  private connectionEpoch = 0
 
   constructor(ctx: Context, options: OmAgentsRemoteOptions) {
     // Keep the wire namespace distinct from the runtime's ctx.omagents service key.
@@ -126,6 +135,9 @@ export class OmAgentsRemote extends TypertRemoteService {
     this.tracker = options.tracker
     this.health = options.health
     this.authorizeScope = options.authorizeScope
+    this.profileId = options.profileId ?? options.board.profileId ?? "default"
+    this.authorizeHealthAccess = options.authorizeHealthAccess ?? (() => false)
+    this.authorizationRecheckMs = options.authorizationRecheckMs ?? 5_000
     ctx.effect(() => () => this.lifetime.abort(), "omagents Remote watch streams")
   }
 
@@ -134,6 +146,12 @@ export class OmAgentsRemote extends TypertRemoteService {
     const normalized = normalizeScope(scope)
     this.assertAuthorized(normalized, "omagents/listJobs", "session-scope-unauthorized")
     await this.reconcile(normalized)
+    // Reconciliation awaits native queries. The authorization decision that
+    // admitted this call must still hold afterwards: a revoked explicit scope
+    // fails closed instead of returning a successful filtered list.
+    if (!this.isScopeStillAuthorized(normalized)) {
+      throw scopeDenied("omagents/listJobs", "session-scope-unauthorized")
+    }
     return this.readJobs(normalized)
   }
 
@@ -142,11 +160,14 @@ export class OmAgentsRemote extends TypertRemoteService {
     const normalized = normalizeJobId(jobId)
     const job = this.board.get(normalized)
     if (!job) throw jobNotFound(normalized)
-    this.assertAuthorized(
-      { parentSessionId: job.parentSessionId },
-      "omagents/cancelJob",
-      "job-unauthorized"
-    )
+    if (!this.authorizeScope(this.ctx, { parentSessionId: job.parentSessionId })) {
+      // An unauthorized job is indistinguishable from an unknown one.
+      throw jobNotFound(normalized)
+    }
+
+    // Authorize through the Core DTO before any native side effect. The native
+    // scope check above and this job-bound check must both hold.
+    this.projectJob(job)
 
     if (job.executionState === "running") {
       try {
@@ -157,12 +178,22 @@ export class OmAgentsRemote extends TypertRemoteService {
     }
     const current = this.board.get(job.id)
     if (!current) throw jobNotFound(normalized)
-    return cloneJob(current)
+    // Reauthorize after awaited cancellation before returning a body.
+    return this.projectJob(current)
   }
 
   @Remote
   getHealth(): HealthDto {
-    return structuredClone(this.health)
+    const trustedLocal = principalOf(this.ctx.invocation) === undefined
+    const invocation = this.invocationFor("health")
+    if (
+      !authorizeHealth(invocation, {
+        hostApproved: trustedLocal || this.authorizeHealthAccess(this.ctx),
+      })
+    ) {
+      throw scopeDenied("omagents/getHealth", "session-scope-unauthorized")
+    }
+    return sanitizeHealthDto(this.health)
   }
 
   @Remote({ mode: "stream" })
@@ -200,47 +231,103 @@ export class OmAgentsRemote extends TypertRemoteService {
     const lifetime = AbortSignal.any([signal, this.lifetime.signal])
     if (lifetime.aborted) return
 
-    const queue = new LatestFrameQueue()
+    const epoch = ++this.connectionEpoch
+    const wake = new WakeSignal()
+    let admittedParents = new Set<string>()
     let closed = false
-    // Subscribe before reconciliation and the baseline. The pending slot retains
-    // any commit racing the baseline, while discardThrough suppresses stale duplicates.
-    const unsubscribe = this.board.subscribe(() => {
+    const unsubscribe = this.board.subscribe(() => wake.notify())
+    const recheck = setInterval(() => {
       try {
-        queue.push(this.frame(normalized))
+        // An unscoped watch must reauthorize every parent identity admitted into
+        // its current projection, not just the (always-admitted) empty scope.
+        const scopes = new Set(admittedParents)
+        if (normalized.parentSessionId !== undefined) {
+          scopes.add(normalized.parentSessionId)
+        }
+        let allowed = this.authorizeScope(this.ctx, normalized)
+        for (const parentSessionId of scopes) {
+          if (!this.authorizeScope(this.ctx, { parentSessionId })) allowed = false
+        }
+        if (!allowed) {
+          wake.fail(scopeDenied("omagents/watchJobs", "session-scope-unauthorized"))
+        }
       } catch (error) {
-        queue.fail(error)
+        wake.fail(error)
       }
-    })
+    }, this.authorizationRecheckMs)
+    recheck.unref?.()
+
     const close = () => {
+      if (closed) return
       closed = true
-      queue.close()
+      clearInterval(recheck)
+      wake.close()
       // An AsyncGenerator suspended at yield has no pending finally transition;
       // closure itself must still release the Core listener immediately.
       unsubscribe()
     }
     registerClose(close)
     lifetime.addEventListener("abort", close, { once: true })
+
     try {
       try {
         await this.reconcile(normalized)
       } catch (error) {
-        // A consumer that already closed must not receive a late native failure.
         if (lifetime.aborted || closed) return
         throw error
       }
       if (lifetime.aborted || closed) return
-      const baseline = this.frame(normalized)
-      queue.discardThrough(baseline.revision)
-      if (lifetime.aborted || closed) return
+      if (!this.isScopeStillAuthorized(normalized)) {
+        throw scopeDenied("omagents/watchJobs", "session-scope-unauthorized")
+      }
+
+      let sequence = 1
+      let lastHash: string | undefined
+      const baseline = this.buildFrame(normalized, epoch, sequence)
+      for (const job of baseline.jobs) admittedParents.add(job.parentSessionId)
+      lastHash = stableWatchProjectionHash(baseline.jobs)
       yield baseline
+
       while (!lifetime.aborted && !closed) {
-        const frame = await queue.take()
-        if (!frame) return
-        yield frame
+        const signalled = await wake.wait()
+        if (signalled === "closed" || lifetime.aborted) return
+        // Delivery-time reauthorization: the frame is rebuilt from the latest
+        // Board, so a revoked scope can never receive a stale captured payload.
+        if (!this.isScopeStillAuthorized(normalized)) {
+          throw scopeDenied("omagents/watchJobs", "session-scope-unauthorized")
+        }
+        // Every parent identity admitted into the current projection is
+        // reauthorized before this delivery. A revoked parent closes the stream
+        // with the structured denial instead of yielding a filtered or removal
+        // frame, and the admitted set is never cleared first.
+        for (const parentSessionId of admittedParents) {
+          if (!this.authorizeScope(this.ctx, { parentSessionId })) {
+            throw scopeDenied("omagents/watchJobs", "session-scope-unauthorized")
+          }
+        }
+        const jobs = this.readJobs(normalized)
+        admittedParents.clear()
+        for (const job of jobs) admittedParents.add(job.parentSessionId)
+        const hash = stableWatchProjectionHash(jobs)
+        // Only a stable public projection change yields a frame. Internal Board
+        // revisions, invisible jobs, and clock movement produce nothing.
+        if (hash === lastHash) continue
+        lastHash = hash
+        sequence += 1
+        yield { schemaVersion: 1, connectionEpoch: epoch, sequence, jobs }
       }
     } finally {
       lifetime.removeEventListener("abort", close)
       close()
+    }
+  }
+
+  private buildFrame(scope: JobScope, connectionEpoch: number, sequence: number): JobWatchFrame {
+    return {
+      schemaVersion: 1,
+      connectionEpoch,
+      sequence,
+      jobs: this.readJobs(scope),
     }
   }
 
@@ -261,6 +348,36 @@ export class OmAgentsRemote extends TypertRemoteService {
     })
   }
 
+  private invocationFor(parentSessionId: string) {
+    const kind = principalOf(this.ctx.invocation) === undefined ? "local" : "remote"
+    return makeInvocation({
+      principal: {
+        host: "dsh",
+        profileId: this.profileId,
+        sessionId: parentSessionId,
+        kind,
+      },
+      scope: { host: "dsh", profileId: this.profileId, parentSessionId },
+    })
+  }
+
+  private projectJob(job: DshJobRecord): JobDto {
+    if (!this.authorizeScope(this.ctx, { parentSessionId: job.parentSessionId })) {
+      throw jobNotFound(job.id)
+    }
+    const invocation = this.invocationFor(job.parentSessionId)
+    if (!this.isJobInScope(job, invocation)) throw jobNotFound(job.id)
+    return projectJobView(job, invocation, { now: this.board.now() }) as JobDto
+  }
+
+  private isJobInScope(job: DshJobRecord, invocation: ReturnType<typeof createInvocationContext>): boolean {
+    try {
+      return projectJobView(job, invocation, { now: this.board.now() }) !== undefined
+    } catch {
+      return false
+    }
+  }
+
   private assertAuthorized(
     scope: JobScope,
     action: string,
@@ -269,16 +386,23 @@ export class OmAgentsRemote extends TypertRemoteService {
     if (!this.authorizeScope(this.ctx, scope)) throw scopeDenied(action, reason)
   }
 
-  private readJobs(scope: JobScope): JobDto[] {
-    return this.board
-      .list(scope)
-      .filter((job) =>
-        this.authorizeScope(this.ctx, { parentSessionId: job.parentSessionId })
-      )
-      .map(cloneJob)
+  private isScopeStillAuthorized(scope: JobScope): boolean {
+    if (!this.authorizeScope(this.ctx, scope)) return false
+    // A watch must not outlive the authorization decision that admitted it.
+    return true
   }
 
-  private frame(scope: JobScope): JobWatchFrame {
-    return { revision: this.board.revision, jobs: this.readJobs(scope) }
+  private readJobs(scope: JobScope): JobDto[] {
+    const jobs: JobDto[] = []
+    for (const job of this.board.list(scope)) {
+      if (!this.authorizeScope(this.ctx, { parentSessionId: job.parentSessionId })) continue
+      const invocation = this.invocationFor(job.parentSessionId)
+      try {
+        jobs.push(projectJobView(job, invocation, { now: this.board.now() }) as JobDto)
+      } catch {
+        // A job outside the invocation scope is not visible; it is never counted.
+      }
+    }
+    return jobs
   }
 }

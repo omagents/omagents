@@ -1,5 +1,6 @@
 import { after, test } from "node:test"
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -8,15 +9,23 @@ import { Context } from "@deepseek-ai/cordis"
 import { SUBAGENT_DESCRIPTOR_VERSION } from "@deepseek-ai/dsh-subagent"
 import PersistedSessionDataService from "@deepseek-ai/dsh-session-data-persisted"
 import { renderContextSnapshot, renderPrompt } from "@deepseek-ai/dsh-system-prompt"
-import { getCorePaths, JobBoard, JsonJobStore } from "@omagents/core"
+import { getCorePaths, JobBoard, JsonJobStore, resolveHostCapabilities } from "@omagents/core"
 
 import { createHealthRecords } from "../dist/host/health.js"
 import {
   buildDshStatePreservationContext,
+  buildDshTopLevelInstructions,
   DSH_JOB_BOARD_CONTEXT_NAME,
+  DSH_PARALLEL_SECTION_NAME,
   matchCommittedOutcomeIds,
 } from "../dist/host/prompt.js"
-import { registerDshContext } from "../dist/host/register-context.js"
+import {
+  DSH_REQUEST_CONTRACT_VERSION,
+  readDshRequestManifest,
+  registerDshContext,
+  type DshRequestManifest,
+} from "../dist/host/register-context.js"
+import type { DshRuntime } from "../dist/host/runtime.js"
 import { createSubagentTracker } from "../dist/host/subagent-tracker.js"
 import { detachedSession, mountPromptStack, sessionWithEvents } from "./session-fixtures.js"
 
@@ -27,7 +36,7 @@ after(() => sessionDataRoot.fiber.dispose())
 
 function createBoard() {
   let nextId = 0
-  return new JobBoard({
+  return new JobBoard({ profileId: "default",
     clock: () => 1_000,
     idGenerator: () => `context-job-${++nextId}`,
   })
@@ -47,6 +56,37 @@ function launch(overrides = {}) {
 
 function healthyRecords() {
   return createHealthRecords(() => [])
+}
+
+function dshCapabilities() {
+  return resolveHostCapabilities({
+    host: "dsh",
+    hostVersion: "0.3.0",
+    evidence: {
+      ownership: "owned",
+      board: { status: "durable", writable: true, artifacts: true },
+      hooks: { "subagents.interrupt": true },
+    },
+  })
+}
+
+function provideRuntime(root: Context) {
+  root.provide("omagents", { capabilities: dshCapabilities() } as unknown as DshRuntime)
+}
+
+function provedManifest(root: Context, sessionId: string): DshRequestManifest {
+  const manifest = readDshRequestManifest(root, sessionId)
+  assert.ok(manifest, `missing request manifest for ${sessionId}`)
+  return manifest
+}
+
+function boardPartOf(manifest: DshRequestManifest) {
+  assert.notEqual(manifest.parts.board, "unknown")
+  return manifest.parts.board as { placement: string; injected: boolean; hash: string }
+}
+
+function sha256(text: string) {
+  return createHash("sha256").update(text).digest("hex")
 }
 
 function deferred() {
@@ -454,6 +494,7 @@ test("required state-preservation context is restored after compactable history 
 test("context projection failures degrade only context health and never reject model assembly", async (t) => {
   let fail = true
   const board = {
+    profileId: "default",
     list() {
       if (fail) throw new Error("Board projection exploded")
       return []
@@ -472,6 +513,11 @@ test("context projection failures degrade only context health and never reject m
   const failed = await root.systemPrompt.assemble({ agent, scope: agent })
   assert.match(renderContextSnapshot(failed), /OmAgents State Preservation/)
   assert.doesNotMatch(renderContextSnapshot(failed), /Background Job Board/)
+  assert.equal(
+    readDshRequestManifest(root, "parent-1"),
+    undefined,
+    "a failed assembly never leaves stale evidence behind"
+  )
   assert.equal(health.context.status, "degraded")
   assert.equal(health.context.diagnostics[0].code, "ERR_DSH_CONTEXT_ASSEMBLY")
   assert.match(health.context.diagnostics[0].message, /Board projection exploded/)
@@ -485,6 +531,7 @@ test("context projection failures degrade only context health and never reject m
   const recovered = await root.systemPrompt.assemble({ agent, scope: agent })
   assert.match(renderContextSnapshot(recovered), /OmAgents State Preservation/)
   assert.equal(health.context.status, "ready")
+  assert.ok(readDshRequestManifest(root, "parent-1"), "a successful assembly republishes evidence")
 })
 
 test("context registrar activates late prompt service and never leaks registrations", async (t) => {
@@ -555,7 +602,10 @@ test("a recovered outcome is injected once and acknowledged at the real parent t
   await seedStore.save({ version: 1, revision: seed.revision, jobs: seed.list() })
   await seedStore.close()
 
-  const board = await JobBoard.open({ store: new JsonJobStore({ filePath }) })
+  const board = await JobBoard.open({
+    store: new JsonJobStore({ filePath }),
+    profileId: "default",
+  })
   const sessions = new Map([
     [recovered.hostTaskId, completedSession(recovered.hostTaskId)],
     [otherParent.hostTaskId, completedSession(otherParent.hostTaskId)],
@@ -637,4 +687,196 @@ test("a recovered outcome is injected once and acknowledged at the real parent t
   )
   assert.equal(isolated.notificationState, "injected")
   assert.equal(restored.notificationState, "acknowledged")
+})
+
+test("DSH versions the system-context request manifest and preserves the snapshot prefix", async (t) => {
+  const board = createBoard()
+  board.registerLaunch(launch({ description: "Running objective" }))
+  const root = new Context()
+  await mountPromptStack(root)
+  t.after(() => root.fiber.dispose())
+  provideRuntime(root)
+  registerDshContext(root, board, healthyRecords())
+  const agent = {
+    id: "parent-1",
+    session: {
+      id: "parent-1",
+      header: { cwd: "/tmp/dsh-request-manifest" },
+    },
+  }
+  const first = await root.systemPrompt.assemble({ agent, scope: agent })
+  const firstManifest = provedManifest(root, "parent-1")
+
+  assert.equal(firstManifest.schemaVersion, 1)
+  assert.match(firstManifest.hash, /^[0-9a-f]{64}$/)
+  assert.equal(firstManifest.parts.host, "dsh")
+  assert.equal(firstManifest.parts.hostVersion, "0.3.0")
+  assert.equal(firstManifest.parts.lifecycle.cancel, "supported")
+  assert.equal(firstManifest.parts.lifecycle.continuation, "unsupported")
+  assert.equal(firstManifest.parts.lifecycle.input, "unsupported")
+
+  const boardPart = boardPartOf(firstManifest)
+  assert.equal(boardPart.placement, "system-context")
+  assert.equal(boardPart.injected, true)
+  assert.equal(boardPart.messageIndex, "unknown")
+  assert.equal(boardPart.atTail, false)
+
+  const contractPart = firstManifest.parts.contract
+  assert.notEqual(contractPart, "unknown")
+  const provedContract = contractPart as { marker: string; version: number; hash: string }
+  assert.equal(provedContract.marker, DSH_PARALLEL_SECTION_NAME)
+  assert.equal(provedContract.version, DSH_REQUEST_CONTRACT_VERSION)
+  assert.equal(DSH_REQUEST_CONTRACT_VERSION, 1)
+  assert.equal(provedContract.hash, sha256(buildDshTopLevelInstructions(false)))
+
+  const workspacePart = firstManifest.parts.workspace
+  assert.notEqual(workspacePart, "unknown")
+  assert.match((workspacePart as { identity: string }).identity, /^[0-9a-f]{64}$/)
+  assert.ok(
+    !JSON.stringify(firstManifest).includes("/tmp/dsh-request-manifest"),
+    "the physical cwd never enters the manifest"
+  )
+
+  const firstContext = renderContextSnapshot(first)
+  const firstPrefix = firstContext.split("### Background Job Board")[0]
+  assert.match(firstPrefix, /OmAgents State Preservation/)
+
+  // A Board update only rewrites the required snapshot; the stable preservation
+  // prefix and the resident contract never move.
+  board.registerLaunch(launch({ hostTaskId: "context-child-manifest", description: "Second" }))
+  const second = await root.systemPrompt.assemble({ agent, scope: agent })
+  const secondManifest = provedManifest(root, "parent-1")
+  assert.notEqual(boardPartOf(secondManifest).hash, boardPart.hash)
+  assert.equal(
+    renderContextSnapshot(second).split("### Background Job Board")[0],
+    firstPrefix,
+    "the state-preservation prefix survives a Board update"
+  )
+  assert.deepEqual(secondManifest.parts.contract, contractPart)
+
+  // Compaction drops compactable history but the regenerated required context
+  // keeps the same manifest placement and contract identity.
+  const compacted = root.systemPrompt.refreshContext({ ...second, contexts: [] }, { agent, scope: agent })
+  assert.match(renderContextSnapshot(compacted), /Second/)
+  const compactedManifest = provedManifest(root, "parent-1")
+  assert.deepEqual(compactedManifest.parts.contract, contractPart)
+  assert.deepEqual(compactedManifest.parts.lifecycle, firstManifest.parts.lifecycle)
+})
+
+test("DSH child sessions hash only their own resident contract", async (t) => {
+  const board = createBoard()
+  const root = new Context()
+  await mountPromptStack(root)
+  t.after(() => root.fiber.dispose())
+  provideRuntime(root)
+  registerDshContext(root, board, healthyRecords())
+  const child = {
+    id: "child-1",
+    session: { id: "child-1", header: { origin: "subagent", cwd: "/tmp/dsh-child-work" } },
+  }
+  await root.systemPrompt.assemble({ agent: child, scope: child })
+  const childManifest = provedManifest(root, "child-1")
+  const contractPart = childManifest.parts.contract
+  assert.notEqual(contractPart, "unknown")
+  assert.equal(
+    (contractPart as { hash: string }).hash,
+    sha256(buildDshTopLevelInstructions(true)),
+    "a child request hashes only the child resident contract"
+  )
+  assert.notEqual(
+    (contractPart as { hash: string }).hash,
+    sha256(buildDshTopLevelInstructions(false))
+  )
+})
+
+test("DSH request evidence is session-scoped and cleared on disposal", async (t) => {
+  const board = createBoard()
+  board.registerLaunch(launch({ description: "Parent objective" }))
+  board.registerLaunch(
+    launch({
+      hostTaskId: "context-child-other",
+      parentSessionId: "parent-2",
+      description: "Other objective",
+    })
+  )
+  const root = new Context()
+  await mountPromptStack(root)
+  t.after(() => root.fiber.dispose())
+  provideRuntime(root)
+  const dispose = registerDshContext(root, board, healthyRecords())
+  const parent = { id: "parent-1", session: { id: "parent-1" } }
+  const other = { id: "parent-2", session: { id: "parent-2" } }
+
+  await root.systemPrompt.assemble({ agent: parent, scope: parent })
+  const parentManifest = provedManifest(root, "parent-1")
+  assert.equal(
+    readDshRequestManifest(root, "parent-2"),
+    undefined,
+    "another session never inherits this session's evidence"
+  )
+
+  await root.systemPrompt.assemble({ agent: other, scope: other })
+  const otherManifest = provedManifest(root, "parent-2")
+  assert.notEqual(boardPartOf(otherManifest).hash, boardPartOf(parentManifest).hash)
+  assert.deepEqual(
+    provedManifest(root, "parent-1").parts,
+    parentManifest.parts,
+    "interleaved sessions keep independent evidence"
+  )
+
+  // A Board update for one parent leaves the other session's evidence untouched.
+  board.registerLaunch(launch({ hostTaskId: "context-child-parent", description: "Parent extra" }))
+  await root.systemPrompt.assemble({ agent: parent, scope: parent })
+  assert.notEqual(boardPartOf(provedManifest(root, "parent-1")).hash, boardPartOf(parentManifest).hash)
+  assert.deepEqual(provedManifest(root, "parent-2").parts, otherManifest.parts)
+
+  dispose()
+  assert.equal(readDshRequestManifest(root, "parent-1"), undefined)
+  assert.equal(readDshRequestManifest(root, "parent-2"), undefined)
+})
+
+test("DSH independent restarts keep request identity and real cwd evidence", async (t) => {
+  const runInstance = async (cwd: string) => {
+    const board = createBoard()
+    board.registerLaunch(launch({ description: "Running objective" }))
+    const root = new Context()
+    await mountPromptStack(root)
+    root.provide("omagents", { capabilities: dshCapabilities() } as unknown as DshRuntime)
+    const dispose = registerDshContext(root, board, healthyRecords())
+    const agent = { id: "parent-1", session: { id: "parent-1", header: { cwd } } }
+    const assembly = await root.systemPrompt.assemble({ agent, scope: agent })
+    return {
+      manifest: provedManifest(root, "parent-1"),
+      text: renderContextSnapshot(assembly),
+      close: async () => {
+        dispose()
+        await root.fiber.dispose()
+      },
+    }
+  }
+
+  const first = await runInstance("/tmp/dsh-restart-work")
+  const firstManifest = first.manifest
+  await first.close()
+
+  const second = await runInstance("/tmp/dsh-restart-work")
+  try {
+    assert.deepEqual(second.manifest.parts, firstManifest.parts)
+    assert.equal(second.manifest.hash, firstManifest.hash)
+    assert.equal(second.text, first.text)
+  } finally {
+    await second.close()
+  }
+
+  const elsewhere = await runInstance("/tmp/dsh-restart-other")
+  try {
+    assert.notEqual(
+      (elsewhere.manifest.parts.workspace as { identity: string }).identity,
+      (firstManifest.parts.workspace as { identity: string }).identity
+    )
+    assert.deepEqual(elsewhere.manifest.parts.contract, firstManifest.parts.contract)
+    assert.deepEqual(elsewhere.manifest.parts.lifecycle, firstManifest.parts.lifecycle)
+  } finally {
+    await elsewhere.close()
+  }
 })

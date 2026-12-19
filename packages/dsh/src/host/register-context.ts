@@ -1,6 +1,8 @@
 import type { Context } from "@deepseek-ai/cordis"
 import type { AssembleContext } from "@deepseek-ai/dsh-system-prompt"
 
+import { fingerprintRequestManifest } from "@omagents/core"
+
 import {
   appendDshCapabilityDiagnostic,
   setDshCapabilityDiagnostics,
@@ -19,6 +21,105 @@ import type { DshJobBoard } from "./runtime.js"
 const CONTEXT_ASSEMBLY_ERROR = "ERR_DSH_CONTEXT_ASSEMBLY"
 const CONTEXT_COMMIT_ERROR = "ERR_DSH_CONTEXT_COMMIT"
 
+/** Version of the request shape this adapter proves; carried only as evidence. */
+export const DSH_REQUEST_CONTRACT_VERSION = 1
+
+interface DshAssemblyAgent {
+  readonly session: {
+    readonly id: string
+    readonly header?: { readonly origin?: string; readonly cwd?: string }
+  }
+}
+
+/** Host-neutral manifest projection published for request/cache evidence. */
+export interface DshRequestManifest {
+  readonly schemaVersion: number
+  readonly hash: string
+  readonly parts: {
+    readonly host: string
+    readonly hostVersion: string
+    readonly contract:
+      | { readonly marker: string; readonly version: string | number; readonly hash: string }
+      | "unknown"
+    readonly workspace: { readonly identity: string } | "unknown"
+    readonly board:
+      { readonly placement: string; readonly injected: boolean; readonly hash: string } | "unknown"
+    readonly request:
+      | "unknown"
+      | { readonly messageCount: number; readonly prefixHash: string; readonly tailHash: string }
+    readonly lifecycle: {
+      readonly cancel: string
+      readonly continuation: string
+      readonly input: string
+    }
+    readonly skills: "unknown" | { readonly version: string; readonly count: number | string }
+    readonly mcp: "unknown" | { readonly servers: readonly string[] }
+  }
+}
+
+/**
+ * Request evidence per registrar context and session. DSH uses one registrar
+ * across sessions and has no acknowledgement boundary or message hook, so the
+ * required runtime context is the only place where evidence exists. Keying by
+ * session keeps interleaved parent/child assemblies independently readable.
+ */
+const requestManifests = new WeakMap<Context, Map<string, DshRequestManifest>>()
+
+export function readDshRequestManifest(
+  ctx: Context,
+  sessionId: string
+): DshRequestManifest | undefined {
+  if (typeof sessionId !== "string" || sessionId.length === 0) return undefined
+  return requestManifests.get(ctx)?.get(sessionId)
+}
+
+function clearRequestManifest(ctx: Context, sessionId?: string): void {
+  const sessions = requestManifests.get(ctx)
+  if (!sessions) return
+  if (typeof sessionId === "string") sessions.delete(sessionId)
+  else sessions.clear()
+}
+
+function recordRequestManifest(
+  ctx: Context,
+  scoped: Context,
+  assembly: AssembleContext,
+  text: string
+): void {
+  const agent = (assembly as AssembleContext & { agent?: DshAssemblyAgent }).agent
+  const sessionId = agent?.session.id
+  if (typeof sessionId !== "string" || sessionId.length === 0) return
+  try {
+    const runtime =
+      typeof scoped.get === "function"
+        ? (scoped.get("omagents") as { readonly capabilities?: unknown } | undefined)
+        : undefined
+    const isSubagent = agent?.session.header?.origin === "subagent"
+    const manifest = fingerprintRequestManifest({
+      host: "dsh",
+      hostVersion: (runtime?.capabilities as { readonly hostVersion?: unknown } | undefined)
+        ?.hostVersion,
+      capabilities: runtime?.capabilities,
+      cwd: agent?.session.header?.cwd,
+      contract: {
+        marker: DSH_PARALLEL_SECTION_NAME,
+        version: DSH_REQUEST_CONTRACT_VERSION,
+        text: buildDshTopLevelInstructions(isSubagent),
+      },
+      board: { placement: "system-context", text },
+    }) as DshRequestManifest
+    let sessions = requestManifests.get(ctx)
+    if (!sessions) {
+      sessions = new Map()
+      requestManifests.set(ctx, sessions)
+    }
+    sessions.set(sessionId, manifest)
+  } catch {
+    // Unprovable evidence supersedes any earlier manifest for this session.
+    clearRequestManifest(ctx, sessionId)
+  }
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -29,6 +130,8 @@ export function registerDshContext(
   board: DshJobBoard,
   health?: DshHealth
 ): () => void {
+  // A fresh registrar never exposes evidence from a previous life cycle.
+  clearRequestManifest(ctx)
   if (health) setDshCapabilityDiagnostics(health, "context", [])
   const disposers: Array<() => void> = []
   let capabilityFiber: ReturnType<Context["inject"]> | undefined
@@ -144,16 +247,16 @@ export function registerDshContext(
           required: true,
           interpolate: false,
           text: (assembly: AssembleContext) => {
+            const agent = (assembly as AssembleContext & { agent?: DshAssemblyAgent }).agent
+            const sessionId = agent?.session.id
             try {
-              const agent = (
-                assembly as AssembleContext & {
-                  agent?: { readonly session: { readonly id: string } }
-                }
-              ).agent
-              const text = buildDshStatePreservationContext(board, agent?.session.id)
+              const text = buildDshStatePreservationContext(board, sessionId)
+              // Manifest evidence is never part of the request path.
+              recordRequestManifest(ctx, inner, assembly, text)
               clearAssemblyFailure()
               return text
             } catch (error) {
+              clearRequestManifest(ctx, sessionId)
               reportAssemblyFailure(error)
               // A Board projection problem must never reject a model request.
               return DSH_STATE_PRESERVATION_NOTE
@@ -242,6 +345,7 @@ export function registerDshContext(
   return () => {
     if (disposed) return
     disposed = true
+    clearRequestManifest(ctx)
     activeCleanup?.()
     try {
       const capabilityDisposal = capabilityFiber?.dispose()

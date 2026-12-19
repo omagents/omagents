@@ -2,9 +2,45 @@ import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import { basename, dirname, resolve } from "node:path"
 
-import { emptyJobSnapshot, upgradeJobSnapshot, validateJobSnapshot } from "./schema.js"
+import {
+  emptyJobSnapshot,
+  SUPPORTED_JOB_SNAPSHOT_VERSIONS,
+  UnsupportedJobSnapshotVersionError,
+  upgradeJobSnapshot,
+  validateJobSnapshot,
+} from "./schema.js"
 
 const MAX_DIAGNOSTICS = 100
+
+const LATEST_JOB_SNAPSHOT_VERSION = SUPPORTED_JOB_SNAPSHOT_VERSIONS.at(-1)
+
+/**
+ * Read-only identification of a snapshot version.
+ *
+ * Hosts call this before any writer-window, ownership, or marker fallback so a
+ * file written by a newer Core always surfaces the specialized unsupported
+ * diagnosis instead of being hidden behind a writer-protocol check. It never
+ * writes, renames, quarantines, or opens a store, and every non-version outcome
+ * is deliberately uninformative so the normal load path stays authoritative.
+ */
+export async function inspectJobSnapshotVersion(filePath) {
+  let contents
+  try {
+    contents = await fs.readFile(filePath, "utf8")
+  } catch (error) {
+    return { status: error?.code === "ENOENT" ? "missing" : "unreadable" }
+  }
+  let snapshot
+  try {
+    snapshot = JSON.parse(contents)
+  } catch {
+    return { status: "corrupt" }
+  }
+  const version = snapshot?.version
+  if (!Number.isInteger(version)) return { status: "corrupt" }
+  if (version > LATEST_JOB_SNAPSHOT_VERSION) return { status: "unsupported", version }
+  return { status: "supported", version }
+}
 
 function normalizeClock(clock) {
   if (clock === undefined) return Date.now
@@ -24,6 +60,7 @@ export class JsonJobStore {
   #diagnostics = []
   #tail = Promise.resolve()
   #writeFailure
+  #readFailure
   #closed = false
   #closePromise
 
@@ -57,6 +94,22 @@ export class JsonJobStore {
     try {
       return upgradeJobSnapshot(JSON.parse(contents))
     } catch (error) {
+      if (error instanceof UnsupportedJobSnapshotVersionError) {
+        // Permanently fail closed: a newer Core owns this file, so it must keep its exact
+        // bytes and this store must never quarantine, rewrite, or replace it.
+        this.#readFailure ??= error
+        const unsupported = {
+          code: "ERR_JOB_STORE_UNSUPPORTED_VERSION",
+          message: `Unsupported job snapshot version ${error.version} preserved at ${this.#filePath}: ${error.message}`,
+          version: error.version,
+          supportedVersions: error.supportedVersions,
+          filePath: this.#filePath,
+          cause: error,
+        }
+        this.#recordDiagnostic(unsupported)
+        console.warn(`[JsonJobStore] ${unsupported.message}`)
+        throw this.#readFailure
+      }
       const backupPath = await this.#preserveCorruptFile()
       const diagnostic = {
         code: "ERR_JOB_STORE_CORRUPT",
@@ -74,6 +127,7 @@ export class JsonJobStore {
     if (this.#closed) {
       return Promise.reject(new Error("Cannot save a closed JsonJobStore"))
     }
+    if (this.#readFailure) return Promise.reject(this.#readFailure)
 
     let serialized
     try {
@@ -99,6 +153,7 @@ export class JsonJobStore {
 
   async flush() {
     await this.#tail
+    if (this.#readFailure) throw this.#readFailure
     if (this.#writeFailure) throw this.#writeFailure
   }
 

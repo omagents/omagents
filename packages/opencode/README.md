@@ -87,7 +87,13 @@ the durable layer without changing how OpenCode executes:
   than the legacy full-body resident bootstrap, while direct native tool use remains the default;
   V1 also receives the documentation-path preference through its system prompt.
 - **Parallel Job Board**: durable records, live status injection, completion notices, restart
-  reconciliation, `/ps`, `parallel_status`, and idempotent `cancel_task`.
+  reconciliation, `/ps`, `parallel_status`, idempotent `cancel_task`, and `read_artifact`. One
+  runtime owns a durable profile Board; a second runtime keeps an instance-local Board with
+  unkeyed children and bounded inline results, never writing the shared Board or artifacts.
+  `read_artifact` reads one authorized opaque artifact ID at a time (byte offsets, at most
+  64 KiB per call, and the same not-found for missing and out-of-scope IDs). `research_dispatch`
+  is registered only to return an explicit `unsupported` result: this host cannot prove the
+  durable pre-start research barrier.
 - **MCP catalog**: Context7, codegraph, agentmemory, GitHub (or grep.app without a token), and
   the automatic local Search Proxy. User configuration takes precedence and is never
   overwritten.
@@ -97,6 +103,20 @@ the durable layer without changing how OpenCode executes:
   URL to all three providers; explicit providers are single-provider opt-outs.
 - **Python tooling**: a persistent base at `~/.venvs/omagents` with only `jinja2` installed
   automatically; project overlays are created on demand. See the `agents-python-tools` skill.
+
+- **Native LSP tool (`lsp`)**: the shared Core engine, registered only when the workspace
+  resolves a server from `~/.omagents/lsp.json` or a trusted-project `.omagents/lsp.json`;
+  verified TypeScript 6.0.x and 7.1.x layouts are detected automatically, and language servers
+  are user-installed. Reads are authorized inside the workspace and re-hashed at settlement;
+  write actions return previews, and apply/rollback/recovery report `unsupported` unless the
+  host proves a secure mutation capability and supplies a matching out-of-band grant.
+  Secure document reads and secure mutation are Linux-only (`/proc/self/fd` descriptor-relative
+  opens). Registration, status, and capabilities can still work wherever a server resolves, but
+  navigation, hover, symbols, diagnostics verification, reload synchronization, and every edit
+  preview or apply return `unsupported` on macOS and Windows instead of a pathname fallback.
+
+Terminal state is not proof of process-tree reclamation, and a retried launch reuses its
+recorded attempt instead of claiming exactly-once execution.
 
 ## Honest notifications
 
@@ -134,14 +154,21 @@ fails to load. Remove the plugin entry from `opencode.json` and restart to unins
 ```bash
 node --check packages/opencode/src/index.js
 npm test
+npm run test:eval -- --suite all
+npm run cache:seal:offline
 npm run pack:all
 npm run test:packed
+npm run test:browser
 ```
 
-Current 0.21.3 release-candidate verification includes local **Linux x64** formatting, unit, pack,
-packed-install, and browser gates; the tag-triggered publish workflow reruns the complete release
-gate including browser verification with the default pinned **`chromium_headless_shell-1259`** on
-Ubuntu before publishing.
+Verification history: the released 0.21.3 candidate passed local **Linux x64** formatting, unit,
+pack, packed-install, and browser gates, and the tag-triggered publish workflow reruns the complete
+release gate including browser verification with the default pinned **`chromium_headless_shell-1259`**
+on Ubuntu. The current Unreleased integrated delivery also passed every local gate on **Linux x64
+with Node v24.22.3 and the pinned `chromium_headless_shell-1259`**, including the real browser/Web UI
+composition (`1 test / 1 pass / 0 fail`, all Host capability health records `ready`). Earlier blocked
+attempts on Node v24.14.0/Chromium 1255 are historical only; this result does not claim macOS or
+Windows browser verification.
 
 ## License
 

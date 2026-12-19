@@ -2098,3 +2098,30 @@ test("deferred admission retains typed capacity failure after delivered admissio
   )
   await assertOnlyTriggeredReplacementCanAcknowledge(current, original, "capacity")
 })
+
+test("OpenCode candidate launches record only a host-assigned admitted attempt", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-candidate-launch-"))
+  const filePath = path.join(directory, "job-board.json")
+  const { board } = await openBoard(filePath)
+  t.after(async () => {
+    await board.close().catch(() => {})
+    fs.rmSync(directory, { recursive: true, force: true })
+  })
+
+  await board.activateCandidateParent(PARENT)
+  const launch = {
+    host: "opencode",
+    hostTaskId: "ses-child-admitted",
+    parentSessionId: PARENT,
+    agent: "explore",
+    description: "Admitted candidate child",
+  }
+  const first = await board.appendSemanticEvent({ type: "launch", launch })
+  const duplicate = await board.appendSemanticEvent({ type: "launch", launch })
+  assert.equal(duplicate.job.id, first.job.id)
+  assert.equal(board.list().length, 1)
+  assert.equal(first.job.launch.admission, "admitted")
+  assert.equal(first.job.launch.binding, "host-assigned")
+  assert.equal(first.job.launch.hostAttemptId, "ses-child-admitted")
+  assert.equal(first.job.launch.launchKey, undefined)
+})

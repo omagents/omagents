@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url"
 import { getCorePaths, resolveMcpServers } from "../src/index.js"
 
 const CORE_CATALOG_URL = new URL("../mcp-servers/base.json", import.meta.url)
-const SEARCH_PROXY_ENTRY = fileURLToPath(new URL("../mcp-servers/search-proxy/index.mjs", import.meta.url))
+const SEARCH_PROXY_ENTRY = fileURLToPath(
+  new URL("../mcp-servers/search-proxy/index.mjs", import.meta.url)
+)
 const LEGACY_CATALOG_URL = new URL("../../../mcp-servers/base.json", import.meta.url)
 const OPENCODE_INDEX_URL = new URL("../../opencode/src/index.js", import.meta.url)
 
@@ -73,7 +75,11 @@ const environmentMatrix = [
   },
   {
     name: "anonymous Exa and GitHub with only GITHUB_TOKEN",
-    env: { OMAGENTS_SEARCH_PROVIDER: "exa", EXA_API_KEY: "", GITHUB_TOKEN: "example-github-secret" },
+    env: {
+      OMAGENTS_SEARCH_PROVIDER: "exa",
+      EXA_API_KEY: "",
+      GITHUB_TOKEN: "example-github-secret",
+    },
     exaApiKey: "",
     githubToken: "example-github-secret",
   },
@@ -132,11 +138,7 @@ for (const { name, env, exaApiKey, githubToken } of environmentMatrix) {
 
 test("unset and empty provider select the auto proxy", () => {
   const resolutions = []
-  const environments = [
-    {},
-    { OMAGENTS_SEARCH_PROVIDER: "" },
-    { OMAGENTS_SEARCH_PROVIDER: "auto" },
-  ]
+  const environments = [{}, { OMAGENTS_SEARCH_PROVIDER: "" }, { OMAGENTS_SEARCH_PROVIDER: "auto" }]
 
   for (const env of environments) {
     const servers = resolveMcpServers({ env })
@@ -147,7 +149,10 @@ test("unset and empty provider select the auto proxy", () => {
     })
     assert.equal(servers.websearch.command[0], "node")
     assert.equal(path.isAbsolute(servers.websearch.command[1]), true)
-    assert.equal(servers.websearch.command[1].endsWith(path.join("search-proxy", "index.mjs")), true)
+    assert.equal(
+      servers.websearch.command[1].endsWith(path.join("search-proxy", "index.mjs")),
+      true
+    )
     assert.equal(Object.hasOwn(servers.websearch, "environment"), false)
     assert.equal(servers.keenable, undefined)
     assertCanonicalServers(servers)
@@ -172,7 +177,9 @@ test("explicit auto passes optional You.com credentials to the proxy", () => {
     CONTEXT7_API_KEY: "example-context7-secret",
   }
   const envBefore = { ...env }
-  const searchProxyEntry = fileURLToPath(new URL("fixtures/custom-search-proxy.mjs", import.meta.url))
+  const searchProxyEntry = fileURLToPath(
+    new URL("fixtures/custom-search-proxy.mjs", import.meta.url)
+  )
 
   const servers = resolveMcpServers({ env, searchProxyEntry })
 

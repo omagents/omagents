@@ -1,4 +1,50 @@
+import { sanitizePublicText } from "@omagents/core";
 const capabilityUpdaters = new WeakMap();
+const HEALTH_RECORD_KEYS = [
+    "host",
+    "persistence",
+    "skills",
+    "mcp",
+    "python",
+    "tracking",
+    "tools",
+    "commands",
+    "context",
+];
+const MAX_HEALTH_DIAGNOSTICS = 20;
+const MAX_HEALTH_MESSAGE_BYTES = 512;
+const MAX_HEALTH_CODE_BYTES = 128;
+function boundedText(value, maxBytes) {
+    // One shared public-text boundary: bounded and free of URLs, credentials,
+    // query strings, stacks, and physical paths.
+    const redacted = sanitizePublicText(value, { maxBytes });
+    const bytes = Buffer.from(redacted, "utf8");
+    if (bytes.length <= maxBytes)
+        return redacted;
+    return bytes.subarray(0, maxBytes).toString("utf8").replace(/\uFFFD$/, "");
+}
+/**
+ * Public health is an allowlisted, bounded projection: only ready/degraded and
+ * code/message diagnostics survive. Raw messages, paths, stacks, and any extra
+ * diagnostic fields are dropped.
+ */
+export function sanitizeHealthDto(health) {
+    const output = {};
+    for (const key of HEALTH_RECORD_KEYS) {
+        const record = health?.[key];
+        const diagnostics = Array.isArray(record?.diagnostics)
+            ? record.diagnostics.slice(0, MAX_HEALTH_DIAGNOSTICS).map((diagnostic) => ({
+                code: boundedText(diagnostic?.code, MAX_HEALTH_CODE_BYTES),
+                message: boundedText(diagnostic?.message, MAX_HEALTH_MESSAGE_BYTES),
+            }))
+            : [];
+        output[key] = {
+            status: record?.status === "degraded" || diagnostics.length > 0 ? "degraded" : "ready",
+            diagnostics,
+        };
+    }
+    return output;
+}
 function healthRecord(diagnostics) {
     return {
         status: diagnostics.length === 0 ? "ready" : "degraded",

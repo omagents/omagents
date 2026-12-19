@@ -3,11 +3,14 @@ import path from "node:path"
 import {
   AGENT_VENV,
   buildJobBoardContext,
+  createInvocationContext,
   getCorePaths,
   getVenvPython,
   JOB_BOARD_ACK,
   JOB_BOARD_PENDING_HEADING,
   JOB_BOARD_SENTINEL,
+  renderHostToolPolicy,
+  resolveHostToolPolicy,
   SKILL_ROUTING_POLICY,
 } from "@omagents/core"
 
@@ -16,23 +19,10 @@ import type { DshJobBoard } from "./runtime.js"
 export const DSH_PARALLEL_SECTION_NAME = "omagents:parallel-execution"
 export const DSH_JOB_BOARD_CONTEXT_NAME = "omagents:job-board-state"
 
-export const DSH_PARALLEL_INSTRUCTIONS = `<Parallel_Execution>
-You can coordinate independent work with native DSH subagents and the shared Job Board.
-
-## When to parallelize
-- Research multiple independent questions.
-- Explore separate parts of a codebase.
-- Implement independent changes whose write scopes do not conflict.
-
-## How to parallelize
-1. Decompose the request into self-contained subtasks.
-2. Start native DSH \`subagent\` delegations concurrently and continue useful work while they run.
-3. Do not poll running jobs. Native lifecycle delivery reports completion; use \`parallel_status\` only when you need a read-only status snapshot.
-4. Acknowledge pending outcomes shown by the Job Board before your final response, then synthesize the results.
-5. For dependent work, use the first job's outcome as input to the next delegation.
-
-For trivial work or tiny mechanical edits, act directly instead of delegating.
-</Parallel_Execution>`
+/** Rendered by Core so DSH cannot drift from OpenCode, Codex, or Pi. */
+export const DSH_PARALLEL_INSTRUCTIONS = renderHostToolPolicy(
+  resolveHostToolPolicy({ host: "dsh" })
+)
 
 export const DSH_SUPERPOWERS_TOOL_MAPPING = `**Tool Mapping for DeepSeek Harness (DSH 0.3):**
 When Superpowers skills request actions, use these native DSH equivalents:
@@ -63,6 +53,19 @@ export function buildDshTopLevelInstructions(isSubagent = false): string {
   return bootstrap ? `${bootstrap}\n\n${DSH_PARALLEL_INSTRUCTIONS}` : DSH_PARALLEL_INSTRUCTIONS
 }
 
+const makeInvocation = createInvocationContext as unknown as (
+  options: Record<string, unknown>
+) => any
+
+function dshInvocation(board: DshJobBoard, parentSessionId: string) {
+  const profileId = board.profileId
+  if (!profileId) return undefined
+  return makeInvocation({
+    principal: { host: "dsh", profileId, sessionId: parentSessionId, kind: "local" },
+    scope: { host: "dsh", profileId, parentSessionId },
+  })
+}
+
 const DSH_LOOP_ENGINE = path.join(getCorePaths().skillsDir, "_shared", "scripts", "loop_engine.py")
 const DSH_BASE_PYTHON = getVenvPython(AGENT_VENV)
 
@@ -79,8 +82,9 @@ export function buildDshStatePreservationContext(
   board: DshJobBoard,
   parentSessionId?: string
 ): string {
-  const boardContext =
-    parentSessionId === undefined ? "" : buildJobBoardContext(board, parentSessionId)
+  const invocation =
+    parentSessionId === undefined ? undefined : dshInvocation(board, parentSessionId)
+  const boardContext = invocation ? buildJobBoardContext(board, invocation) : ""
   return boardContext
     ? `${DSH_STATE_PRESERVATION_NOTE}\n\n${boardContext}`
     : DSH_STATE_PRESERVATION_NOTE
@@ -102,7 +106,9 @@ export function matchCommittedOutcomeIds(
   const pending = board.listPendingOutcomes(parentSessionId)
   if (pending.length === 0) return []
 
-  const expected = buildJobBoardContext(board, parentSessionId)
+  const invocation = dshInvocation(board, parentSessionId)
+  if (!invocation) return []
+  const expected = buildJobBoardContext(board, invocation)
   const sectionStart = expected.indexOf(JOB_BOARD_PENDING_HEADING)
   if (sectionStart < 0) return []
   const pendingSection = expected.slice(sectionStart)

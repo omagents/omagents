@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Test fixture that speaks the Pi JSONL child protocol without a model.
 const mode = process.env.OMAGENTS_PI_FIXTURE_MODE ?? "ok"
+const { writeFileSync } = await import("node:fs")
 
 function emit(record) {
   process.stdout.write(`${JSON.stringify(record)}\n`)
@@ -20,6 +21,14 @@ if (mode === "hang") {
   // On POSIX, ignore SIGTERM so the runner must escalate to SIGKILL. Windows
   // terminates the process on kill("SIGTERM") regardless.
   process.on("SIGTERM", () => {})
+  setInterval(() => {}, 1000)
+} else if (mode === "pidfile") {
+  // Records its PID so a test can prove the leader reaped the group after the
+  // parent disappeared without a clean settlement.
+  process.on("SIGTERM", () => {})
+  if (process.env.OMAGENTS_PI_FIXTURE_PIDFILE) {
+    writeFileSync(process.env.OMAGENTS_PI_FIXTURE_PIDFILE, `${process.pid}\n`)
+  }
   setInterval(() => {}, 1000)
 } else if (mode === "silent") {
   emit({ type: "session", version: 3, id: "fixture", cwd: process.cwd() })

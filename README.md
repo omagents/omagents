@@ -36,7 +36,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 npx @omagents/omagents-pi
 ```
 
-Restart the host after installation. `@omagents/core` is installed automatically as a dependency; **do not install it separately as a plugin**. The current release candidate aligns all five packages at **0.21.3**.
+Restart the host after installation. `@omagents/core` is installed automatically as a dependency; **do not install it separately as a plugin**. The current release candidate aligns all five packages at **0.22.0**.
 
 Python 3.11+ must be available on PATH for Python-backed skills. DSH requires Node.js `^24.22.3 || >=26.13.1` and DSH `>=0.3.0-rc.3 <0.3.1-0`. Pi requires Pi `>=1.10.0 <2`.
 
@@ -105,12 +105,13 @@ OpenCode, DSH, and Pi keep large catalogs out of the resident prompt while retai
 | **Superpowers**             | Brainstorming, TDD, systematic debugging, plans, code review, worktrees, and verification                                           |
 | **Deep Research**           | Bounded `auto`/`quick`/`standard`/`deep` modes, lease-safe resume, source-backed evidence, deterministic audits, and Jinja2 reports |
 | **Parallel Execution**      | Host-native background agents with a shared Core execution model on OpenCode, DSH, and Pi                                           |
+| **Durable Job Board**       | One writer per profile, scoped `read_artifact` access, typed result identity, and explicit recovery/unsupported states                 |
 | **DSH Web Job Board**       | Native React filters, details, notification state, confirmed cancellation, reconnect, and health displays                           |
 | **Pi Background Subagents** | Real `pi` child processes, immediate Job Board IDs, cancellation escalation, and restart reconciliation                             |
 | **Built-in MCPs**           | agentmemory, codegraph, context7, websearch/keenable/youdotcom, and github/grep_app                                                 |
 | **Python Tooling**          | Persistent agent base and on-demand project overlays without modifying an existing project `.venv`                                  |
 | **Document and Web Tools**  | MarkItDown conversion, OfficeCLI documents, and Playwright scraping                                                                 |
-| **Code Intelligence**       | LSP where the host provides it, codegraph through MCP, and AST-aware search/rewrite with grep fallback                              |
+| **Code Intelligence**       | Shared native `lsp` tool (Codex: `mcp__lsp__lsp`) with preview-first edits, codegraph through MCP, and AST-aware search/rewrite     |
 | **Hyperplan and Refactor**  | Risk-adaptive plan review with 0-3 useful independent reviewers and evidence-bound behavior-preserving refactoring                  |
 
 ## Python Environments
@@ -144,13 +145,35 @@ Dispatch leases retain task, attempt, dispatch, and native-job identity so resum
 
 A task completes only with source-backed usable evidence or an explicit `no_evidence` outcome containing attempted queries, a reason, and validated search/fetch/elapsed `usage` within budget. A deterministic audit checks evidence before synthesis, and final validation checks citations, required sections, chart blocks, and checkpoint/run identity afterward. The parent model—not string comparison—judges semantic conflicts, source independence, and additional gaps.
 
+### Trusted Research Dispatch
+
+Pi also exposes the trusted research path as native tools: `research_create_run` registers an exact run identity inside the current project root, `research_seal_run` seals the canonical plan bytes, `research_dispatch` starts one immutable action on a keyed background child, and `research_status` reads registration and attempt state without starting work. Completion export revalidates findings and evidence before trusted ingestion records a typed result with a deterministic artifact identity; a repeated dispatch reuses its original attempt, and only an authoritative terminal outcome can open a new generation. OpenCode and DSH expose `research_dispatch` only as an explicit `unsupported` capability, because their model-invoked subagent surfaces cannot prove the durable pre-start barrier; the ordinary deep-research workflow above is unchanged.
+
+Trusted registered reads are Linux-only where they pin evidence and sealed plan bytes through descriptor-relative ancestor reads: the JavaScript reader requires Linux `/proc/self/fd`, and Python registered reads fail closed where ancestor pinning is unavailable, including Windows. On macOS and Windows the trusted registered path therefore returns `unsupported`; registration/status can still report existing state, but completion ingestion that needs a pinned read stays unavailable. Legacy non-registered deep-research keeps its single-FD fallback and is unchanged.
+
+### Board Ownership and Scoped Results
+
+Each durable profile Board has exactly one owner, acquired as a Core tenure directory. A runtime that acquires it is the durable writer. DSH uses one refcounted runtime per profile path inside a process, so a second loader joins the same Board instead of contending. A runtime that fails to acquire the tenure — typically another process, or a same-process host that does not join the singleton — keeps only an instance-local in-memory Board for unkeyed children and returns bounded inline results; it never writes the shared Board, writes or collects shared artifacts, or starts keyed or research work. A crash, unreadable owner file, or uncertain ownership leaves durable state read-only in `recovery_required`; this rollout has no automatic stale-lock or stale-tenure recovery. Recovery requires an operator-confirmed maintenance window with every possible writer stopped, and only that explicit maintenance action clears the tenure. Pi first takes its legacy `job-board.lock` and then the same `profile-tenure` directory, releasing in reverse order; only both locks make it the durable writer, and deleting only the legacy lock never restores durability after a tenure failure. Mixed-version concurrent writers are unsupported on every host.
+
+A result can reference artifacts by opaque ID, read through `read_artifact` on OpenCode, DSH, and Pi: offsets are byte-based, one call returns at most 64 KiB, every call re-checks job scope, and missing and out-of-scope IDs return the same not-found. A typed result is identified by a content hash, so a new payload with the same summary is delivered again, and a legacy summary never overwrites it. Terminal state is not proof that a process tree was reclaimed: Pi records the direct leader's evidence and keeps descendant status `unknown`.
+
+### Code Intelligence (LSP)
+
+One shared Core LSP engine backs every host: the native `lsp` tool on OpenCode, DSH, and Pi, and `mcp__lsp__lsp` on Codex. It provides `diagnostics`, `definition`, `type_definition`, `implementation`, `references`, `hover`, `symbols`, `status`, `capabilities`, and `reload`, plus the preview-first edit actions `format`, `rename`, `rename_file`, `code_actions`, and the durable `recovery` inspection. Requests never carry a principal, root, or grant: authority comes from the host session.
+
+Servers come from `~/.omagents/lsp.json` (user) or `<project>/.omagents/lsp.json` (trusted project only, with an approved command). Verified TypeScript 6.0.x and 7.1.x layouts are detected automatically. The language server itself is always user-installed, never downloaded, and a workspace that resolves no server gets no tool and no process. Reads are authorized inside the workspace and re-hashed at settlement, so a stale answer is reported instead of invented.
+
+Every write action returns a preview with an apply token. Applying additionally requires a host-issued grant bound to that exact preview and a host-proven secure mutation capability; without both, apply, rollback, and recovery return `unsupported` without touching the workspace, and there is no path-based fallback.
+
+Registration, `status`, and `capabilities` can be available wherever a server resolves. Actions that must read or re-hash workspace documents — navigation, hover, symbols, diagnostics verification, reload synchronization, and every edit preview or apply — require descriptor-relative secure reads, which the JavaScript engine provides only on Linux (`/proc/self/fd`); on macOS and Windows those actions return `unsupported` rather than falling back to a pathname check. Applying edits additionally requires the Linux-only secure mutation primitive and an out-of-band grant. Codex reaches the same engine through a stdio MCP server copied into its plugin cache, and exposes the tool only when the host explicitly attests that one stdio connection serves exactly one session with a session role and a canonical workspace root. The default installer supplies no such evidence, so Codex stays fail-closed until the host provides it.
+
 ## Skills and MCP Servers
 
 The 16 OmAgents skills are:
 
 `deep-research`, `privilege-escalation`, `agents-python-tools`, `markitdown-converter`, `officecli`, `playwright-web-scraping`, `init-deep`, `remove-ai-slops`, `remove-deadcode`, `github-triage`, `tech-debt-audit`, `ast-grep`, `work-with-pr`, `pre-publish-review`, `hyperplan`, and `refactor`.
 
-Diagnostics use deterministic standalone doctor/health CLIs: `omagents-doctor` for OpenCode, `omagents-codex-doctor` for Codex, `omagents-dsh-doctor` for DSH, and `omagents-pi-doctor` for Pi. They are read-only and offline by default, `--json` emits structured health output, and DSH also accepts `--runtime-health <path>` for exported native health; no model-invocable diagnostic skill is required. Native background execution, `/ps`, `parallel_status`, `cancel_task`, host-provided LSP where available, and codegraph through MCP remain available directly without a dedicated routing skill.
+Diagnostics use deterministic standalone doctor/health CLIs: `omagents-doctor` for OpenCode, `omagents-codex-doctor` for Codex, `omagents-dsh-doctor` for DSH, and `omagents-pi-doctor` for Pi. They are read-only and offline by default, `--json` emits structured health output, and DSH also accepts `--runtime-health <path>` for exported native health; no model-invocable diagnostic skill is required. Native background execution, `/ps`, `parallel_status`, `cancel_task`, the shared `lsp` tool, and codegraph through MCP remain available directly without a dedicated routing skill.
 
 Superpowers contributes 15 additional process skills. Core renders shared skills for `opencode-v1`, `opencode-v2`, `codex`, `dsh`, and `pi`, using complete host-specific overrides where control flow differs. For Superpowers skills, every `docs/superpowers` documentation root is rendered as `docs`, preserving all following directories (for example, `docs/specs/` and `docs/plans/`). Every rendered Superpowers skill also carries a documentation-path note: a legacy pre-flattening tree in a project is read-only history, so new documents always go under the flattened `docs/` paths. Existing documents are never migrated, moved, or deleted automatically. OpenCode V2, DSH, and Pi use native `subagent` semantics without a `background` argument.
 
@@ -217,7 +240,7 @@ The Pi package registers `subagent`, `wait_for_jobs`, `parallel_status`, `cancel
 
 `wait_for_jobs` blocks on the current session's jobs with a default 120000 ms timeout and returns `settled`, `timeout`, `aborted`, or `no-active`; a timeout is not a child failure. Board changes and a 15-second heartbeat update the tool row through partial results, which never enter the conversation; result bodies still arrive through the Board note. Aborting the wait never cancels children. Use it for an explicit join, or end a TUI turn and let wake-on-idle resume the workflow. Native `agent_start`/`agent_settled` tracking sends one deduplicated lightweight `omagents-board-wakeup` only to an idle TUI parent with pending outcomes; it contains aliases/states, never result bodies. Busy or waiting parents use the ordinary Board note, while non-TUI sessions and startup reconciliation never auto-wake. `sleep` polling is always prohibited.
 
-The actual child outcome determines completion; inactivity alone never marks a task complete. A child with no outcome within the explicit `OMAGENTS_PI_TASK_TIMEOUT_MS` deadline (default one hour; non-positive disables) is recorded as `failed` with `CHILD_TIMEOUT`: the deadline sends `SIGTERM`, then `SIGKILL` follows five seconds later. Cancellation sends `SIGTERM`, escalates to `SIGKILL` after five seconds, and remains `cancelling` until the child exits; admission alone is not `cancelled`. The profile has one durable writer: opening the Board claims `omagents/job-board.lock`, and a second live Pi process keeps an in-memory Board for its own jobs instead of reconciling or overwriting the profile file; a lock whose owner is gone is taken over. The lock is published atomically, and an unwritable config directory falls back to the same in-memory Board. A parent restart reconciles unfinished jobs to `interrupted`; OmAgents never reattaches to an old process or infers success. Pi has no acknowledgement boundary, so terminal outcomes are injected once and stay `injected`; `parallel_status` is the authoritative complete read.
+The actual child outcome determines completion; inactivity alone never marks a task complete. A child with no outcome within the explicit `OMAGENTS_PI_TASK_TIMEOUT_MS` deadline (default one hour; non-positive disables) is recorded as `failed` with `CHILD_TIMEOUT`: the deadline sends `SIGTERM`, then `SIGKILL` follows five seconds later. Cancellation sends `SIGTERM`, escalates to `SIGKILL` after five seconds, and remains `cancelling` until the child exits; admission alone is not `cancelled`. The profile has one durable writer: opening the Board claims the legacy `omagents/job-board.lock` and then the Core `omagents/profile-tenure` directory, releasing both in reverse order. A legacy lock whose owner is gone may be taken over, but that alone never restores durability: a leftover or unreadable Core tenure leaves the Board read-only in `recovery_required` until an operator confirms a quiescent maintenance window with every writer stopped and explicitly clears the tenure; deleting only `job-board.lock` is not recovery. A second live Pi process that does not hold both locks keeps an in-memory Board for its own jobs instead of reconciling or overwriting the profile file. An unwritable config directory falls back to the same in-memory Board. A parent restart reconciles unfinished jobs to `interrupted`; OmAgents never reattaches to an old process or infers success. Pi has no acknowledgement boundary, so terminal outcomes are injected once and stay `injected`; `parallel_status` is the authoritative complete read.
 
 ## Architecture
 
@@ -245,14 +268,20 @@ The repository is a private npm-workspaces root containing `packages/core`, `pac
 # All root and workspace tests
 npm test
 
+# Offline lifecycle evaluation (core, LSP navigation/recovery, or all)
+npm run test:eval -- --suite all
+
 # Build and test DSH
 npm run build --workspace @omagents/omagents-dsh && npm test --workspace @omagents/omagents-dsh
 
-# Packed-artifact and browser verification
+# Verify the offline cache seal, then packed artifacts and the browser flow
+npm run cache:seal:offline
 npm run pack:all
 npm run test:packed
 npm run test:browser
 ```
+
+Only the explicit preparation commands `npm run cache:seed` and `npm run browser:install` may use the network. `npm run test:packed` requires an existing offline seal and fails fast when a dependency or fingerprint is missing, and `npm run test:browser` accepts only `OMAGENTS_PLAYWRIGHT_EXECUTABLE` or the pinned pre-provisioned Chromium.
 
 Every release must use one aligned version and **build, test, pack, and publish all five packages together**, in this deterministic order:
 

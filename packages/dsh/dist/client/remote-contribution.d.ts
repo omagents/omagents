@@ -1,7 +1,7 @@
 import type { RemoteResult, RemoteStreamHandle } from "@deepseek-ai/dsh-typert-protocol";
 import type { HealthDto, JobDto, JobScope, JobWatchFrame } from "../host/remote-types.js";
 /** Host-for-Client Remote metadata mounted by the browser Client. */
-export declare const TYPERT_REMOTE: import("@deepseek-ai/dsh-typert-protocol").TypertRemoteInfo<Readonly<Record<string, import("@deepseek-ai/dsh-typert-protocol").TypertRemoteMethod<object, unknown, "stream", unknown, unknown> | import("@deepseek-ai/dsh-typert-protocol").TypertRemoteMethod<object, unknown, "unary", never, unknown>>>>;
+export declare const TYPERT_REMOTE: import("@deepseek-ai/dsh-typert-protocol").TypertRemoteInfo<Readonly<Record<string, import("@deepseek-ai/dsh-typert-protocol").TypertRemoteMethod<object, unknown, "unary", never, unknown> | import("@deepseek-ai/dsh-typert-protocol").TypertRemoteMethod<object, unknown, "stream", unknown, unknown>>>>;
 declare module "@deepseek-ai/dsh-typert-protocol" {
     interface TypertRemoteNamespace$6f6d6167656e7473 {
         listJobs(scope: JobScope): Promise<RemoteResult<JobDto[]>>;

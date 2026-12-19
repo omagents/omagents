@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://omagents.dev/schemas/job-result-v1.json",
+  "title": "OmAgents Job Result v1",
+  "description": "Typed artifacts and tasks authoritative for one terminal or active job. contentHash covers this object excluding legacyProjection; the legacy projection is never merged into typed fields.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "contentHash"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "contentHash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of canonical {schemaVersion,summary,tasks,artifacts,diagnostics}."
+    },
+    "summary": { "type": "string" },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["taskId", "outcome"],
+        "properties": {
+          "taskId": { "type": "string", "minLength": 1 },
+          "outcome": { "enum": ["completed", "failed", "no_evidence", "skipped"] },
+          "summary": { "type": "string" },
+          "artifacts": {
+            "type": "array",
+            "items": { "$ref": "https://omagents.dev/schemas/artifact-ref-v1.json" }
+          },
+          "attempts": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": { "$ref": "https://omagents.dev/schemas/artifact-ref-v1.json" }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message"],
+        "properties": {
+          "code": { "type": "string", "minLength": 1 },
+          "message": { "type": "string", "minLength": 1 },
+          "level": { "enum": ["info", "warning", "error"] },
+          "jobId": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "legacyProjection": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Bounded compatibility projection of the legacy resultSummary and execution state. Excluded from contentHash and never merged into typed fields.",
+      "properties": {
+        "resultSummary": { "type": "string" },
+        "executionState": {
+          "enum": ["running", "cancelling", "completed", "failed", "cancelled", "interrupted"]
+        }
+      }
+    }
+  }
+}

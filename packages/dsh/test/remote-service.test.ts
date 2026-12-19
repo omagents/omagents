@@ -21,11 +21,11 @@ function launch(overrides = {}) {
   }
 }
 
-function setup(t, { authorizeScope, cancel, query } = {}) {
+function setup(t, { authorizeScope, cancel, query, authorizeHealthAccess } = {}) {
   const root = new Context()
   t.after(() => root.fiber.dispose())
   let nextId = 0
-  const board = new JobBoard({ idGenerator: () => `remote-job-${++nextId}` })
+  const board = new JobBoard({ profileId: "default", idGenerator: () => `remote-job-${++nextId}` })
   const cancellations = []
   const queries = []
   const tracker = {
@@ -48,6 +48,7 @@ function setup(t, { authorizeScope, cancel, query } = {}) {
     authorizeScope:
       authorizeScope ??
       ((_ctx, scope) => scope.parentSessionId === undefined || scope.parentSessionId === "parent-1"),
+    ...(authorizeHealthAccess === undefined ? {} : { authorizeHealthAccess }),
   })
   return { root, board, remote, tracker, health, cancellations, queries }
 }
@@ -114,7 +115,7 @@ test("listJobs reconciles authorized active jobs before returning their current 
   const jobs = await remote.listJobs({ parentSessionId: "parent-1" })
   assert.deepEqual(queries, [own.id])
   assert.equal(jobs[0].executionState, "completed")
-  assert.equal(jobs[0].resultSummary, "manual refresh")
+  assert.equal(jobs[0].resultPreview, "manual refresh")
   assert.equal(other.executionState, "running", "another parent's job must not be reconciled")
 })
 
@@ -148,11 +149,9 @@ test("cancelJob authorizes the actual job owner and never interrupts another ses
     launch({ hostTaskId: "child-2", parentSessionId: "parent-2", description: "Secret other session" })
   )
 
+  // An invisible job and an unknown job share one not-found outcome.
   await assert.rejects(remote.cancelJob(other.id), (error) =>
-    assertRemoteError(error, "remote-access/denied", {
-      action: "omagents/cancelJob",
-      reason: "job-unauthorized",
-    })
+    assertRemoteError(error, "omagents/job-not-found", { jobId: other.id })
   )
   assert.deepEqual(cancellations, [])
   assert.equal(other.executionState, "running")
@@ -172,7 +171,7 @@ test("cancelJob reports acknowledgement versus settlement and returns current st
   board.markTerminal(job.id, { state: "cancelled", resultSummary: "native settlement" })
   const settled = await remote.cancelJob(job.id)
   assert.equal(settled.executionState, "cancelled")
-  assert.equal(settled.resultSummary, "native settlement")
+  assert.equal(settled.resultPreview, "native settlement")
   assert.deepEqual(cancellations, [job.id])
 })
 
@@ -194,6 +193,33 @@ test("missing jobs and cancellation failures retain structured Remote failures",
   )
   assert.equal(job.executionState, "running")
 })
+
+test("Remote job DTOs are strict, bounded, and exclude internal handles", async (t) => {
+  const { remote, board } = await setup(t)
+  const job = board.registerLaunch(launch())
+  board.markTerminal(job.id, { state: "completed", resultSummary: "x".repeat(5000) })
+  const [dto] = await remote.listJobs({ parentSessionId: "parent-1" })
+  assert.ok(dto)
+  assert.equal(dto.schemaVersion, 1)
+  assert.equal(dto.resultPreview.length > 0, true)
+  assert.equal(dto.resultPreviewTruncated, true)
+  assert.equal(Buffer.byteLength(dto.resultPreview, "utf8") <= 4096, true)
+  for (const forbidden of [
+    "hostTaskId",
+    "childName",
+    "resultSummary",
+    "revision",
+    "profileId",
+    "launch",
+    "reaping",
+    "owner",
+  ]) {
+    assert.equal(forbidden in dto, false, `${forbidden} must not cross the wire`)
+  }
+  assert.deepEqual(dto.artifacts, [])
+  assert.equal(typeof dto.elapsedSeconds, "number")
+})
+
 
 test("getHealth returns an independent snapshot and invalid inputs use gateway/bad-request", async (t) => {
   const { remote, health } = await setup(t)
@@ -247,4 +273,94 @@ test("remote-access adapter uses the invocation-derived Context and fails closed
     authorizeRemoteScope(withoutAccess.extend({ invocation }), { parentSessionId: "parent-1" }),
     false
   )
+})
+
+
+test("health is sanitized, bounded, and denied to an unapproved remote principal", async (t) => {
+  const { remote, root, board } = await setup(t)
+  const rawHealth = {
+    host: { status: "ready", diagnostics: [] },
+    persistence: {
+      status: "degraded",
+      diagnostics: [
+        {
+          code: "ERR_TEST",
+          message:
+            "failed at /home/secret/profile/job-board.json for https://api.example.com?token=sup3r-s3cret-token Authorization: Bearer sup3r-s3cret-token",
+          raw: { stack: "stack text" },
+        },
+      ],
+    },
+    tracking: { status: "ready", diagnostics: [] },
+    skills: { status: "ready", diagnostics: [] },
+    mcp: { status: "ready", diagnostics: [] },
+    python: { status: "ready", diagnostics: [] },
+    tools: { status: "ready", diagnostics: [] },
+    commands: { status: "ready", diagnostics: [] },
+    context: { status: "ready", diagnostics: [] },
+  }
+  const localRoot = new Context()
+  t.after(() => localRoot.fiber.dispose())
+  const sanitizedRemote = new OmAgentsRemote(localRoot, {
+    board,
+    tracker: { async query() { return { kind: "active" } }, async cancel() {} },
+    health: rawHealth,
+    authorizeScope: () => true,
+  })
+  const sanitized = await sanitizedRemote.getHealth()
+  assert.deepEqual(Object.keys(sanitized.persistence.diagnostics[0]).sort(), [
+    "code",
+    "message",
+  ])
+  assert.equal(sanitized.persistence.diagnostics[0].message.includes("/home/secret"), false)
+  assert.equal(
+    sanitized.persistence.diagnostics[0].message.includes("sup3r-s3cret-token"),
+    false
+  )
+  assert.equal(sanitized.persistence.diagnostics[0].message.includes("api.example.com"), false)
+  assert.equal(JSON.stringify(sanitized).includes("stack text"), false)
+  assert.equal(JSON.stringify(sanitized).includes("raw"), false)
+
+  const remoteRoot = new Context()
+  t.after(() => remoteRoot.fiber.dispose())
+  const caller = remoteRoot.extend({
+    invocation: { peer: { principal: { kind: "remote", id: "browser" } } },
+  })
+  const denied = new OmAgentsRemote(caller, {
+    board,
+    tracker: { async query() { return { kind: "active" } }, async cancel() {} },
+    health: rawHealth,
+    authorizeScope: () => true,
+    authorizeHealthAccess: () => false,
+  })
+  await assert.rejects(async () => denied.getHealth(), (error) =>
+    assertRemoteError(error, "remote-access/denied", {
+      action: "omagents/getHealth",
+      reason: "session-scope-unauthorized",
+    })
+  )
+})
+
+test("listJobs reasserts the explicit scope after its awaited reconciliation", async (t) => {
+  let allowed = true
+  const { remote, board, queries } = await setup(t, {
+    authorizeScope: (_ctx, scope) =>
+      scope.parentSessionId === undefined || (allowed && scope.parentSessionId === "parent-1"),
+    query: async () => {
+      // Permission is revoked while the native reconciliation query is awaited.
+      allowed = false
+      return { kind: "active" }
+    },
+  })
+  board.registerLaunch(launch())
+
+  await assert.rejects(
+    remote.listJobs({ parentSessionId: "parent-1" }),
+    (error) =>
+      assertRemoteError(error, "remote-access/denied", {
+        action: "omagents/listJobs",
+        reason: "session-scope-unauthorized",
+      })
+  )
+  assert.deepEqual(queries.length, 1, "the native query ran before the recheck")
 })

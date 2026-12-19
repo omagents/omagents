@@ -1,12 +1,14 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { SKILL_ROUTING_POLICY } from "@omagents/core"
+import { fingerprintRequestManifest, SKILL_ROUTING_POLICY } from "@omagents/core"
 
 import {
   buildPiContract,
   CONTRACT_MARKER,
   injectContract,
   insertNote,
+  PI_CHILD_LIFECYCLE,
+  PI_CONTRACT_VERSION,
   SUPERPOWERS_BOOTSTRAP_MARKER,
 } from "../src/contract.js"
 
@@ -50,6 +52,37 @@ test("the compact contract composes the shared guided policy and Pi tool mapping
   assert.match(contract, /explicit user request to skip/i)
   assert.doesNotMatch(contract, /1%|might apply|BEFORE any response|ABSOLUTELY|EXTREMELY/i)
   assert.doesNotMatch(contract, /docs\/superpowers/)
+})
+
+test("the contract tells the model when and how to run parallel lanes", () => {
+  const contract = buildPiContract()
+
+  assert.match(contract, /<Parallel_Execution>/)
+  assert.match(contract, /<\/Parallel_Execution>/)
+  // The concurrency fact is what keeps a model from launching one lane per turn.
+  assert.match(contract, /multiple `subagent` calls in one message run concurrently/i)
+  assert.match(contract, /## When to parallelize/)
+  assert.match(contract, /## How to parallelize/)
+  assert.match(contract, /Join once, not every turn/i)
+  assert.match(contract, /dependent work[^\n]*result in the next lane's prompt/i)
+  // Every registered background/navigation tool must stay reachable from the
+  // resident text; a tool a model never reads about is a tool it never calls.
+  for (const tool of [
+    "subagent",
+    "wait_for_jobs",
+    "parallel_status",
+    "cancel_task",
+    "read_artifact",
+    "research_create_run",
+    "research_seal_run",
+    "research_dispatch",
+    "research_status",
+    "`lsp`",
+  ]) {
+    assert.ok(contract.includes(tool), `contract must mention ${tool}`)
+  }
+  // A child owns no Board tools, so nested lanes must stay explicitly refuted.
+  assert.match(contract, /child role registers no Board tools/i)
 })
 
 test("injects one contract and refuses to duplicate it on the next request", () => {
@@ -194,6 +227,104 @@ test("an empty history still receives the contract", () => {
   assert.ok(injected)
   assert.equal(injected.messages.length, 1)
   assert.match(injected.messages[0].content[0].text, new RegExp(CONTRACT_MARKER))
+})
+
+function assistantMessage(text) {
+  return { role: "assistant", content: [{ type: "text", text }] }
+}
+
+/** Drop transient assembly metadata exactly like the manifest fingerprint does. */
+function providerVisible(messages) {
+  return JSON.parse(
+    JSON.stringify(messages, (key, value) => (key === "timestamp" ? undefined : value))
+  )
+}
+
+function compose(messages, note) {
+  const withContract = injectContract(messages)?.messages ?? messages
+  return note === undefined ? withContract : insertNote(withContract, note)
+}
+
+test("the Pi contract states the real one-shot child lifecycle", () => {
+  const contract = buildPiContract()
+
+  assert.equal(PI_CONTRACT_VERSION, 2)
+  assert.deepEqual(PI_CHILD_LIFECYCLE, {
+    continuation: "unsupported",
+    steer: "unsupported",
+    resume: "unsupported",
+    input: "unsupported",
+  })
+  assert.match(contract, /one-shot/i)
+  assert.match(contract, /--no-session/)
+  assert.match(contract, /there is no steer, resume, or input/i)
+  assert.doesNotMatch(contract, /resume the child|steer the child|send input to the child/i)
+  assert.doesNotMatch(contract, /createWorkspace|create_workspace|new worktree/i)
+})
+
+test("a Board update only rewrites the request tail and keeps the cached prefix", () => {
+  const history = [userMessage("start"), assistantMessage("ok"), userMessage("now")]
+  const first = compose(history, "OUTCOME A")
+  const second = compose(history, "OUTCOME B")
+
+  assert.deepEqual(providerVisible(first.slice(0, -1)), providerVisible(second.slice(0, -1)))
+  const board = (text, messages) => ({
+    placement: "request-tail",
+    text,
+    messageIndex: messages.length - 1,
+    messageCount: messages.length,
+  })
+  const firstManifest = fingerprintRequestManifest({
+    messages: first,
+    board: board("OUTCOME A", first),
+  })
+  const secondManifest = fingerprintRequestManifest({
+    messages: second,
+    board: board("OUTCOME B", second),
+  })
+  assert.equal(firstManifest.parts.request.prefixHash, secondManifest.parts.request.prefixHash)
+  assert.notEqual(firstManifest.parts.request.tailHash, secondManifest.parts.request.tailHash)
+  assert.notEqual(firstManifest.parts.board.hash, secondManifest.parts.board.hash)
+  assert.notEqual(firstManifest.hash, secondManifest.hash)
+})
+
+test("a tool result appends the note without touching the retained transcript", () => {
+  const transcript = [
+    userMessage("start"),
+    assistantMessage("call"),
+    { role: "toolResult", content: [{ type: "text", text: "done" }] },
+  ]
+  const withContract = injectContract(transcript)?.messages ?? transcript
+  const composed = insertNote(withContract, "BOARD")
+
+  assert.deepEqual(composed.slice(0, -1), withContract, "only a new tail message is added")
+  assert.equal(composed.at(-1).role, "user")
+  const manifest = fingerprintRequestManifest({
+    messages: composed,
+    board: {
+      placement: "request-tail",
+      text: "BOARD",
+      messageIndex: composed.length - 1,
+      messageCount: composed.length,
+    },
+  })
+  assert.equal(manifest.parts.board.placement, "request-tail")
+  assert.equal(manifest.parts.board.injected, true)
+})
+
+test("a compaction summary stays at the head and the contract never rewrites it", () => {
+  const summary = { role: "compactionSummary", content: [{ type: "text", text: "summary" }] }
+  const history = [summary, userMessage("continue")]
+  const first = compose(history, "OUTCOME A")
+  const second = compose(history, "OUTCOME B")
+
+  assert.equal(first[0], summary)
+  assert.equal(second[0], summary)
+  assert.deepEqual(providerVisible(first.slice(1, -1)), providerVisible(second.slice(1, -1)))
+  assert.equal(
+    fingerprintRequestManifest({ messages: first }).parts.request.prefixHash,
+    fingerprintRequestManifest({ messages: second }).parts.request.prefixHash
+  )
 })
 
 test("attaches the note to the final user turn so earlier messages never move", () => {

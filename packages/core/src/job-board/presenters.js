@@ -1,3 +1,6 @@
+import { authorizeHealth, createInvocationContext, isInvocationContext } from "../authorization.js"
+import { buildScopedJobStatus, view, viewMany } from "../job-dto.js"
+
 // Canonical Board anchors. Host adapters (DSH, OpenCode) must import these
 // instead of re-declaring the literals, so a wording change here can never
 // silently desynchronize notification matching.
@@ -6,14 +9,11 @@ export const JOB_BOARD_SENTINEL = "SENTINEL: omagents-job-board-v1"
 export const JOB_BOARD_PENDING_HEADING = "#### Pending outcomes"
 export const JOB_BOARD_ACK = "Acknowledge completed jobs before your final response."
 
-function selectJobs(board, scope) {
-  if (typeof scope === "string") return board.list({ parentSessionId: scope })
-  return board.list(scope || {})
-}
-
-function elapsedSeconds(job, now) {
-  const end = job.terminalAt ?? now
-  return Math.max(0, Math.round((end - job.launchedAt) / 1000))
+function assertInvocation(invocation) {
+  if (!isInvocationContext(invocation)) {
+    throw new TypeError("A scoped host invocation is required for public presenters")
+  }
+  return invocation
 }
 
 function formatTableCell(value) {
@@ -23,35 +23,31 @@ function formatTableCell(value) {
 }
 
 function formatError(error) {
-  if (typeof error === "string") return error
-  return JSON.stringify(error)
+  if (error === undefined) return ""
+  return typeof error === "string" ? error : (error.message ?? JSON.stringify(error))
 }
 
-export function buildParallelStatus(board, scope) {
-  const jobs = selectJobs(board, scope)
-  const now = board.now()
-  const counts = {
-    running: 0,
-    cancelling: 0,
-    completed: 0,
-    failed: 0,
-    cancelled: 0,
-    interrupted: 0,
+function projectCapture(capture, invocation) {
+  const active = []
+  const outcomes = []
+  for (const job of capture.active ?? []) {
+    try {
+      active.push(view(job, invocation, { now: job.updatedAt }))
+    } catch {
+      // Invisible captured jobs never enter the rendered public note.
+    }
   }
-
-  for (const job of jobs) counts[job.executionState] += 1
-
-  return {
-    revision: board.revision,
-    total: jobs.length,
-    ...counts,
-    pendingOutcomes: jobs.filter((job) => job.notificationState === "pending").length,
-    ...(jobs.length === 0 ? { message: "No background tasks found." } : {}),
-    tasks: jobs.map((job) => ({
-      ...job,
-      elapsedSeconds: elapsedSeconds(job, now),
-    })),
+  for (const outcome of capture.outcomes ?? []) {
+    try {
+      outcomes.push({
+        job: view(outcome.job, invocation, { now: outcome.job.updatedAt }),
+        fingerprint: outcome.fingerprint,
+      })
+    } catch {
+      // Invisible captured outcomes are dropped.
+    }
   }
+  return { active, outcomes }
 }
 
 function formatJobBoardContext(active, outcomes) {
@@ -78,8 +74,8 @@ function formatJobBoardContext(active, outcomes) {
     for (const job of outcomes) {
       lines.push(`- ${job.alias} / ${job.id} / ${job.agent} / ${job.executionState}`)
       lines.push(`  Objective: ${job.description}`)
-      if (job.resultSummary !== undefined) {
-        lines.push(`  Result: ${String(job.resultSummary).slice(0, 500)}`)
+      if (job.resultPreview.length > 0) {
+        lines.push(`  Result: ${job.resultPreview.slice(0, 500)}`)
       }
       if (job.error !== undefined) lines.push(`  Error: ${formatError(job.error)}`)
     }
@@ -89,24 +85,46 @@ function formatJobBoardContext(active, outcomes) {
   return lines.join("\n")
 }
 
-export function buildJobBoardContext(board, parentSessionId) {
-  const jobs = board.list({ parentSessionId })
+/**
+ * Public status is a scoped `viewStatus` read. Internal Board revision and
+ * record fields never leave Core through this presenter.
+ */
+export function buildParallelStatus(board, invocation, { now = board.now?.() ?? Date.now() } = {}) {
+  assertInvocation(invocation)
+  return buildScopedJobStatus(board, invocation, { now })
+}
+
+export function buildJobBoardContext(board, invocation) {
+  assertInvocation(invocation)
+  const jobs = viewMany(
+    board.list({ parentSessionId: invocation.scope.parentSessionId }),
+    invocation,
+    {
+      now: board.now?.() ?? Date.now(),
+    }
+  )
   const active = jobs.filter(
     (job) => job.executionState === "running" || job.executionState === "cancelling"
   )
-  const pending = board.listPendingOutcomes(parentSessionId)
+  const pending = jobs.filter(
+    (job) =>
+      job.notificationState === "pending" &&
+      ["completed", "failed", "cancelled", "interrupted"].includes(job.executionState)
+  )
   return formatJobBoardContext(active, pending)
 }
 
-export function buildCapturedJobBoardContext(capture) {
+export function buildCapturedJobBoardContext(capture, invocation) {
+  assertInvocation(invocation)
+  const projected = projectCapture(capture, invocation)
   return formatJobBoardContext(
-    capture.active,
-    capture.outcomes.map(({ job }) => job)
+    projected.active,
+    projected.outcomes.map(({ job }) => job)
   )
 }
 
-export function buildPsText(board, scope) {
-  const status = buildParallelStatus(board, scope)
+export function buildPsText(board, invocation, { now = board.now?.() ?? Date.now() } = {}) {
+  const status = buildParallelStatus(board, invocation, { now })
   if (status.total === 0) return "No background tasks."
 
   const lines = [
@@ -122,3 +140,10 @@ export function buildPsText(board, scope) {
 
   return lines.join("\n")
 }
+
+/** Health is a host-management surface, never an ordinary model read. */
+export function authorizePublicHealth(invocation, options = {}) {
+  return authorizeHealth(invocation, options)
+}
+
+export { createInvocationContext }

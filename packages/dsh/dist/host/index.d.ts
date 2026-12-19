@@ -1,10 +1,12 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { type DshRuntime } from "./runtime.js";
 import { OmAgentsRemote } from "./remote-service.js";
-export { createDshRuntime } from "./runtime.js";
+export { createDshRuntime, registerDshAdmissionGuard } from "./runtime.js";
 export type { DshRuntime } from "./runtime.js";
 export { registerDshCommands } from "./register-commands.js";
 export { registerDshContext } from "./register-context.js";
+export { registerDshLsp } from "./register-lsp.js";
+export type { DshLspOptions } from "./register-lsp.js";
 export { registerDshMcp } from "./register-mcp.js";
 export { provisionDshPython } from "./register-python.js";
 export { registerDshSkills } from "./register-skills.js";

@@ -23,11 +23,10 @@ const readyHealth: HealthDto = {
 
 function job(id: string, patch: Partial<JobDto> = {}): JobDto {
   return {
+    schemaVersion: 1,
     id,
     host: "dsh",
-    hostTaskId: `child-${id}`,
     parentSessionId: "parent-1",
-    childName: `worker-${id}`,
     alias: id,
     agent: "explore",
     description: `Task ${id}`,
@@ -35,13 +34,17 @@ function job(id: string, patch: Partial<JobDto> = {}): JobDto {
     notificationState: "pending",
     launchedAt: 1_000,
     updatedAt: 1_000,
-    revision: 1,
+    elapsedSeconds: 0,
+    resultPreview: "",
+    resultPreviewTruncated: false,
+    projectionConflict: false,
+    artifacts: [],
     ...patch,
   }
 }
 
-function frame(revision: number, jobs: JobDto[]): JobWatchFrame {
-  return { revision, jobs }
+function frame(sequence: number, jobs: JobDto[], connectionEpoch = 1): JobWatchFrame {
+  return { schemaVersion: 1, connectionEpoch, sequence, jobs }
 }
 
 function deferred<T>() {
@@ -246,10 +249,10 @@ test("watch baselines and whole-set frames replace jobs without reads or acknowl
     store.getSnapshot().jobs.map((item) => item.id),
     ["one", "two"]
   )
-  assert.equal(store.getSnapshot().revision, 4)
+  assert.equal(store.getSnapshot().sequence, 4)
 
   remote.channels[0].push(frame(5, [job("three")]))
-  await eventually(() => assert.equal(store.getSnapshot().revision, 5))
+  await eventually(() => assert.equal(store.getSnapshot().sequence, 5))
   assert.deepEqual(
     store.getSnapshot().jobs.map((item) => item.id),
     ["three"]
@@ -291,7 +294,7 @@ test("a failed stream is stale, reconnects to a fresh baseline, and closes the r
   await eventually(() => assert.equal(remote.channels.length, 2))
   remote.channels[1].push(frame(2, [job("after")]))
   await eventually(() => assert.equal(store.getSnapshot().status, "ready"))
-  assert.equal(store.getSnapshot().revision, 2)
+  assert.equal(store.getSnapshot().sequence, 2)
   assert.deepEqual(
     store.getSnapshot().jobs.map((item) => item.id),
     ["after"]
@@ -427,7 +430,7 @@ test("a stale cancellation response cannot resurrect a terminal job from a newer
   remote.cancelJob.mock.mockImplementation(() => cancellation.promise)
   const { store } = start(remote)
   await eventually(() => assert.equal(remote.channels.length, 1))
-  remote.channels[0].push(frame(1, [job("one", { revision: 1 })]))
+  remote.channels[0].push(frame(1, [job("one")]))
   await eventually(() => assert.equal(store.getSnapshot().status, "ready"))
 
   const pending = store.cancelJob("one")
@@ -438,7 +441,6 @@ test("a stale cancellation response cannot resurrect a terminal job from a newer
         notificationState: "injected",
         terminalAt: 3_000,
         updatedAt: 3_000,
-        revision: 3,
       }),
     ])
   )
@@ -450,13 +452,13 @@ test("a stale cancellation response cannot resurrect a terminal job from a newer
     value: job("one", {
       executionState: "cancelling",
       cancelRequestedAt: 2_000,
-      revision: 2,
+      updatedAt: 2_000,
     }),
   })
   await pending
   assert.equal(store.getSnapshot().jobs[0].executionState, "completed")
-  assert.equal(store.getSnapshot().jobs[0].revision, 3)
-  assert.equal(store.getSnapshot().revision, 3)
+  assert.equal(store.getSnapshot().jobs[0].updatedAt, 3_000)
+  assert.equal(store.getSnapshot().sequence, 3)
   assert.equal(store.getSnapshot().lastUpdatedAt, updatedAt)
   assert.deepEqual(store.getSnapshot().cancellingIds, [])
   store.dispose()
@@ -473,7 +475,7 @@ test("an older cancellation DTO is ignored even without a watch mutation", async
       job("one", {
         executionState: "completed",
         terminalAt: 3_000,
-        revision: 3,
+        updatedAt: 3_000,
       }),
     ])
   )
@@ -482,11 +484,11 @@ test("an older cancellation DTO is ignored even without a watch mutation", async
   const pending = store.cancelJob("one")
   cancellation.resolve({
     ok: true,
-    value: job("one", { executionState: "cancelling", revision: 2 }),
+    value: job("one", { executionState: "cancelling", updatedAt: 2_000 }),
   })
   await pending
   assert.equal(store.getSnapshot().jobs[0].executionState, "completed")
-  assert.equal(store.getSnapshot().jobs[0].revision, 3)
+  assert.equal(store.getSnapshot().jobs[0].updatedAt, 3_000)
   store.dispose()
 })
 
@@ -496,7 +498,7 @@ test("a stale manual refresh cannot overwrite a newer whole-set watch frame", as
   const health = deferred<Awaited<ReturnType<OmAgentsJobRemote["getHealth"]>>>()
   const { store } = start(remote)
   await eventually(() => assert.equal(remote.channels.length, 1))
-  remote.channels[0].push(frame(1, [job("one", { revision: 1 })]))
+  remote.channels[0].push(frame(1, [job("one")]))
   await eventually(() => assert.equal(store.getSnapshot().status, "ready"))
   await flush()
   remote.listJobs.mock.mockImplementationOnce(() => listed.promise)
@@ -508,19 +510,19 @@ test("a stale manual refresh cannot overwrite a newer whole-set watch frame", as
       job("one", {
         executionState: "completed",
         terminalAt: 3_000,
-        revision: 3,
+        updatedAt: 3_000,
       }),
     ])
   )
   await eventually(() => assert.equal(store.getSnapshot().jobs[0].executionState, "completed"))
   const updatedAt = store.getSnapshot().lastUpdatedAt
-  listed.resolve({ ok: true, value: [job("one", { revision: 1 })] })
+  listed.resolve({ ok: true, value: [job("one")] })
   health.resolve({ ok: true, value: readyHealth })
   await refreshing
 
   assert.equal(store.getSnapshot().jobs[0].executionState, "completed")
-  assert.equal(store.getSnapshot().jobs[0].revision, 3)
-  assert.equal(store.getSnapshot().revision, 3)
+  assert.equal(store.getSnapshot().jobs[0].updatedAt, 3_000)
+  assert.equal(store.getSnapshot().sequence, 3)
   assert.equal(store.getSnapshot().lastUpdatedAt, updatedAt)
   store.dispose()
 })
@@ -531,7 +533,7 @@ test("a stale refresh health denial cannot replace a newer valid watch frame", a
   const health = deferred<Awaited<ReturnType<OmAgentsJobRemote["getHealth"]>>>()
   const { store } = start(remote)
   await eventually(() => assert.equal(remote.channels.length, 1))
-  remote.channels[0].push(frame(1, [job("one", { revision: 1 })]))
+  remote.channels[0].push(frame(1, [job("one")]))
   await eventually(() => assert.equal(store.getSnapshot().status, "ready"))
   await flush()
   remote.listJobs.mock.mockImplementationOnce(() => listed.promise)
@@ -543,12 +545,12 @@ test("a stale refresh health denial cannot replace a newer valid watch frame", a
       job("one", {
         executionState: "completed",
         terminalAt: 3_000,
-        revision: 3,
+        updatedAt: 3_000,
       }),
     ])
   )
   await eventually(() => assert.equal(store.getSnapshot().jobs[0].executionState, "completed"))
-  listed.resolve({ ok: true, value: [job("one", { revision: 1 })] })
+  listed.resolve({ ok: true, value: [job("one")] })
   health.resolve({
     ok: false,
     error: { code: "remote-access/denied", message: "Stale health denial" },
@@ -557,8 +559,8 @@ test("a stale refresh health denial cannot replace a newer valid watch frame", a
 
   assert.equal(store.getSnapshot().status, "ready")
   assert.equal(store.getSnapshot().jobs[0].executionState, "completed")
-  assert.equal(store.getSnapshot().jobs[0].revision, 3)
-  assert.equal(store.getSnapshot().revision, 3)
+  assert.equal(store.getSnapshot().jobs[0].updatedAt, 3_000)
+  assert.equal(store.getSnapshot().sequence, 3)
   assert.equal(store.getSnapshot().error, undefined)
   assert.equal(store.getSnapshot().actionError, undefined)
   store.dispose()

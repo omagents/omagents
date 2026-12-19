@@ -191,14 +191,19 @@ export function createSubagentTracker(
       const start = starts.shift()!
       const result = results.shift()!
       const { run } = start
-      const job = board.registerLaunch({
+      const binding = {
         host: "dsh",
         hostTaskId: run.info.id,
         parentSessionId: result.parentSessionId,
         childName: run.info.id,
         agent: run.info.provider,
         description: activationDescription(result.exec, run.info.id),
-      })
+        attemptId: run.info.id,
+      }
+      const job =
+        typeof board.bindHostTask === "function"
+          ? board.bindHostTask(binding)
+          : board.registerLaunch(binding)
       jobByRun.set(run.info.runId, job.id)
       runByJob.set(job.id, run)
       const end = ends.get(run.info.runId)
@@ -271,7 +276,7 @@ export function createSubagentTracker(
               ? { error: previous.error ?? next.error }
               : {}),
           }
-        : previous ?? next
+        : (previous ?? next)
     ends.set(info.runId, outcome)
     applyTerminal(info.runId, outcome)
   }
@@ -302,12 +307,14 @@ export function createSubagentTracker(
     if (disposed) return
     if (!jobByRun.has(info.runId)) {
       const parentSessionId = info.parentSessionId
-      const existing = board.list().find(
-        (job) =>
-          job.host === "dsh" &&
-          job.hostTaskId === info.id &&
-          (!parentSessionId || job.parentSessionId === parentSessionId)
-      )
+      const existing = board
+        .list()
+        .find(
+          (job) =>
+            job.host === "dsh" &&
+            job.hostTaskId === info.id &&
+            (!parentSessionId || job.parentSessionId === parentSessionId)
+        )
       if (existing) {
         const run: DshObservedRun = {
           info: {

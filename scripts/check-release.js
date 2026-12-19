@@ -30,6 +30,9 @@ export async function checkRelease({
   await runStep(["run", "format:check"])
   await runStep(["run", "build", "--workspace", "@omagents/omagents-dsh"])
   await runStep(["test"])
+  // The full lifecycle evidence runs before packing so unproven suites can
+  // never be hidden behind a successful pack or install step.
+  await runStep(["run", "test:eval", "--", "--suite", "all"])
   await runStep(["run", "pack:all"])
   const artifacts = await inspectArtifacts(plan)
   await runStep(["run", "test:packed"])

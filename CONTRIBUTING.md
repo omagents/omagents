@@ -127,14 +127,23 @@ Only `jinja2` is automatically provisioned. Optional Python tools are installed 
 ### Packed Artifacts and Browser
 
 ```bash
+# Offline lifecycle evaluation (core, LSP navigation/recovery, or all)
+npm run test:eval -- --suite all
+
+# Recompute the offline seal, then pack and verify
+npm run cache:seal:offline
 npm run pack:all
 npm run test:packed
+
+# Browser/Web UI composition (requires a compliant Node and pinned browser)
 npm run test:browser
 ```
 
-These commands build and inspect the five aligned tarballs, install them into isolated homes/profiles, and exercise the real DSH Host/Web composition and the packed Pi extension without external model credentials. DSH users must receive built artifacts and never need to compile TypeScript or React source.
+These commands build and inspect the five aligned tarballs, install them into isolated homes/profiles, and exercise the real DSH Host/Web composition and the packed Pi extension without external model credentials. DSH users must receive built artifacts and never need to compile TypeScript or React source. Only the explicit preparation commands `npm run cache:seed` and `npm run browser:install` may use the network; the verification sequence above must stay offline.
 
-**Current release-candidate verification scope:** the 0.21.3 candidate was verified locally on Linux x64 with the formatting, unit, pack, packed-install, and browser gates; the tag-triggered publish workflow reruns the complete release gate including browser verification with the default pinned `chromium_headless_shell-1259` on Ubuntu before publishing. The prior 0.18.2 candidate passed PR CI run **`46791326081`** on Linux, macOS, and Windows with the default pinned Chromium.
+**Verification history:** the released 0.21.3 candidate passed local Linux x64 formatting, unit, pack, packed-install, and browser gates; the tag-triggered publish workflow reruns the complete release gate including browser verification with the default pinned `chromium_headless_shell-1259` on Ubuntu. The prior 0.18.2 candidate passed PR CI run **`46791326081`** on Linux, macOS, and Windows with the default pinned Chromium.
+
+**Current Unreleased integrated delivery:** every gate passes locally on **Linux x64 with Node v24.22.3 and the pinned `chromium_headless_shell-1259`**: format, syntax/typecheck, full unit and Python suites, `test:eval --suite all`, offline seal, pack, packed, and the real browser/Web UI composition (`1 test / 1 pass / 0 fail`, all Host capability health records `ready`). The Chromium 1259 browser was provisioned through the explicit `npm run browser:install` preparation step, and verification itself ran offline. Earlier blocked browser attempts on Node v24.14.0/Chromium 1255 are historical only. This local result covers Linux x64; the release workflow reruns the complete gate on Ubuntu, and macOS/Windows remain CI-covered.
 
 ## Documentation Changes
 

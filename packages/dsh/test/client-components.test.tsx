@@ -62,11 +62,10 @@ const healthy: HealthDto = {
 
 function job(id: string, patch: Partial<JobDto> = {}): JobDto {
   return {
+    schemaVersion: 1,
     id,
     host: "dsh",
-    hostTaskId: `child-session-${id}`,
     parentSessionId: `parent-session-${id}`,
-    childName: `child-name-${id}`,
     alias: `alias-${id}`,
     agent: "explore",
     description: `Research ${id}`,
@@ -74,7 +73,11 @@ function job(id: string, patch: Partial<JobDto> = {}): JobDto {
     notificationState: "pending",
     launchedAt: 1_000,
     updatedAt: 2_000,
-    revision: 1,
+    elapsedSeconds: 1,
+    resultPreview: "",
+    resultPreviewTruncated: false,
+    projectionConflict: false,
+    artifacts: [],
     ...patch,
   }
 }
@@ -82,7 +85,8 @@ function job(id: string, patch: Partial<JobDto> = {}): JobDto {
 function snapshot(patch: Partial<JobBoardSnapshot> = {}): JobBoardSnapshot {
   return {
     jobs: [],
-    revision: 0,
+    connectionEpoch: 1,
+    sequence: 0,
     status: "ready",
     health: healthy,
     now: 61_000,
@@ -237,19 +241,35 @@ test("StatusBadge and table copy cover every execution and notification state", 
   assert.ok(screen.getByText("No notification"))
 })
 
-test("details expose result/error and parent/child identity without changing notification state", () => {
+test("details expose the bounded result, artifacts, and error without internal handles", () => {
   const value = job("one", {
     executionState: "failed",
     notificationState: "injected",
-    resultSummary: { files: 3, summary: "Partial result" },
+    resultPreview: "Partial result",
+    resultPreviewTruncated: true,
+    projectionConflict: true,
+    artifacts: [
+      {
+        schemaVersion: 1,
+        id: "a".repeat(64),
+        mediaType: "text/plain",
+        sha256: "b".repeat(64),
+        sourceBytes: 4,
+        storedBytes: 4,
+        complete: true,
+      },
+    ],
     error: { code: "native-error", message: "Model stopped" },
   })
   render(<JobDetails job={value} />)
   assert.ok(screen.getByText("parent-session-one"))
-  assert.ok(screen.getByText("child-session-one"))
-  assert.ok(screen.getByText("child-name-one"))
   assert.ok(screen.getByText(/Partial result/))
+  assert.ok(screen.getByText(/Result preview is truncated/))
+  assert.ok(screen.getByText(/typed result is authoritative/i))
+  assert.ok(screen.getByText(/text\/plain/))
   assert.ok(screen.getByText(/Model stopped/))
+  assert.equal(screen.queryByText(/child-session-one/), null)
+  assert.equal(screen.queryByText(/child-name-one/), null)
   assert.equal(value.notificationState, "injected")
 })
 
@@ -272,7 +292,7 @@ test("details disclosure is keyboard accessible and viewing never acknowledges a
 test("a real Remote store does not restart its watch across baseline renders", async (t) => {
   const remote = {
     watchJobs: mock.fn(async function* () {
-      yield { revision: 0, jobs: [] }
+      yield { schemaVersion: 1, connectionEpoch: 1, sequence: 1, jobs: [] }
       await new Promise(() => {})
     }),
     listJobs: mock.fn(async () => ({ ok: true, value: [] })),

@@ -722,7 +722,7 @@ test("retention evicts only bounded acknowledged terminal history", async () => 
   ]
   const { board, store } = await openBoard(snapshotWith(jobs))
 
-  const removed = board.prune({ maxAcknowledged: 1 })
+  const removed = await board.prune({ maxAcknowledged: 1 })
 
   assert.deepEqual(
     removed.map((job) => job.id),
@@ -736,7 +736,7 @@ test("retention evicts only bounded acknowledged terminal history", async () => 
   assert.equal(board.revision, 51)
   assert.deepEqual(store.saves.at(-1).jobs, board.list())
 
-  assert.deepEqual(board.prune({ maxAcknowledged: 1 }), [])
+  assert.deepEqual(await board.prune({ maxAcknowledged: 1 }), [])
   assert.equal(board.revision, 51)
   assert.equal(store.saves.length, 1)
   await board.close()

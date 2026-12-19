@@ -28,14 +28,17 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from layout import LayoutError, ResearchLayout
+from layout import LayoutError, ResearchLayout, resolve_registered_layout
 from leases import (
     LoopEngineError,
     bind_job,
     complete_task,
+    prepare_attempt,
+    mark_attempt_starting,
     reconcile_completion_state,
-    require_no_active_leases,
     requeue,
+    requeue_dispatch,
+    require_no_active_leases,
 )
 from validate import validate_findings
 
@@ -51,7 +54,19 @@ def resolve_workspace(args: argparse.Namespace) -> Path:
     return Path.cwd()
 
 
+def resolve_registration_continuation(
+    registration_path: str | Path,
+) -> tuple[dict[str, Any], Path]:
+    from layout import read_registration_continuation
+
+    return read_registration_continuation(registration_path)
+
+
 def resolve_layout(args: argparse.Namespace) -> ResearchLayout:
+    registration_path = getattr(args, "registration", None)
+    if registration_path:
+        registration, absolute = resolve_registration_continuation(registration_path)
+        return resolve_registered_layout(registration, registration_path=absolute)
     return ResearchLayout.resolve(resolve_workspace(args))
 
 
@@ -71,6 +86,7 @@ def run_script(script_name: str, extra_args: list[str]) -> int:
 def run_plan(args: argparse.Namespace) -> int:
     layout = resolve_layout(args)
     layout.workspace.mkdir(parents=True, exist_ok=True)
+    layout.storage_dir.mkdir(parents=True, exist_ok=True)
     plan_path = layout.plan_path
 
     cmd_args: list[str] = [
@@ -236,10 +252,22 @@ def run_complete(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        raw_bytes = (
-            sys.stdin.buffer.read() if getattr(args, "stdin", False)
-            else input_path.read_bytes()
-        )
+        if getattr(args, "stdin", False):
+            raw_bytes = sys.stdin.buffer.read()
+        else:
+            absolute_input = Path(os.path.abspath(input_path))
+            storage_root = Path(os.path.abspath(layout.storage_dir))
+            try:
+                absolute_input.relative_to(storage_root)
+                from artifact_result import secure_read_file
+
+                raw_bytes = secure_read_file(
+                    absolute_input, allowed_root=storage_root, label="Findings evidence"
+                )
+            except ValueError:
+                # An explicitly supplied external --input is validated before
+                # any commit; the committed snapshot is re-read securely.
+                raw_bytes = input_path.read_bytes()
         raw = raw_bytes.decode("utf-8")
         evidence = json.loads(raw)
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
@@ -277,7 +305,10 @@ def run_complete(args: argparse.Namespace) -> int:
 def run_bind(args: argparse.Namespace) -> int:
     layout = resolve_layout(args)
     try:
-        lease = bind_job(layout, args.task_id, args.dispatch_id, args.job_id)
+        lease = bind_job(
+            layout, args.task_id, args.dispatch_id, args.job_id,
+            host_attempt_id=getattr(args, "host_attempt_id", None),
+        )
     except LayoutError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -296,6 +327,147 @@ def run_requeue(args: argparse.Namespace) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     print(json.dumps({"action": "task_requeued", "lease": lease}, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _read_plan_bytes_once(args: argparse.Namespace) -> bytes:
+    """Read the sealed plan exactly once, preferring the host-provided stdin."""
+    if getattr(args, "plan_stdin", False):
+        return sys.stdin.buffer.read()
+    plan_input = getattr(args, "plan_input", None)
+    if not plan_input:
+        raise LayoutError("A trusted dispatch requires sealed plan bytes")
+    from orchestrate import read_sealed_plan
+
+    return read_sealed_plan(
+        plan_input, require_pinned_parents=getattr(args, "registration", None) is not None
+    )
+
+
+def _require_plan_input(args: argparse.Namespace) -> bytes:
+    return _read_plan_bytes_once(args)
+
+
+def run_dispatch_action(args: argparse.Namespace) -> int:
+    layout = resolve_layout(args)
+    try:
+        plan_bytes = _read_plan_bytes_once(args)
+        from orchestrate import build_dispatch_action
+        action = build_dispatch_action(
+            layout,
+            args.dispatch_id,
+            plan_bytes,
+            lease_generation=args.lease_generation,
+        )
+    except (LayoutError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(action, indent=2, ensure_ascii=False))
+    return 0
+
+
+def run_dispatch_prepare(args: argparse.Namespace) -> int:
+    layout = resolve_layout(args)
+    try:
+        from leases import read_action
+        action = read_action(layout, args.dispatch_id, args.lease_generation)
+        if action is None:
+            raise LayoutError(
+                f"Dispatch {args.dispatch_id!r} has no prepared action snapshot"
+            )
+        prepared = prepare_attempt(
+            layout,
+            args.dispatch_id,
+            host_attempt_id=args.host_attempt_id,
+            lease_attempts=action["lease_attempts"],
+            plan_sha256=action["plan_sha256"],
+            action_digest=action["action_digest"],
+            lease_digest=action["lease_digest"],
+            lease_generation=args.lease_generation,
+        )
+    except (LayoutError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(prepared, indent=2, ensure_ascii=False))
+    return 0
+
+
+def run_dispatch_starting(args: argparse.Namespace) -> int:
+    layout = resolve_layout(args)
+    try:
+        starting = mark_attempt_starting(
+            layout,
+            args.dispatch_id,
+            args.host_attempt_id,
+            lease_generation=getattr(args, "lease_generation", None),
+        )
+    except LayoutError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(starting, indent=2, ensure_ascii=False))
+    return 0
+
+
+def run_dispatch(args: argparse.Namespace) -> int:
+    """Lease the next batch for a registered run from exactly one sealed read."""
+    layout = resolve_layout(args)
+    try:
+        plan_bytes = _read_plan_bytes_once(args)
+        from orchestrate import dispatch_ready
+
+        return dispatch_ready(layout, plan_bytes)
+    except (LayoutError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+def run_dispatch_requeue(args: argparse.Namespace) -> int:
+    layout = resolve_layout(args)
+    try:
+        result = requeue_dispatch(
+            layout,
+            args.dispatch_id,
+            args.outcome,
+            args.reason,
+            host_attempt_id=getattr(args, "host_attempt_id", None),
+        )
+    except (LayoutError, LoopEngineError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps({"action": "dispatch_requeued", **result}, indent=2, ensure_ascii=False))
+    return 0
+
+
+def run_export_completion(args: argparse.Namespace) -> int:
+    """Deterministically rebuild and stage one trusted completion result."""
+    layout = resolve_layout(args)
+    try:
+        plan_bytes = _require_plan_input(args)
+        from artifact_result import (
+            rebuild_completion,
+            stage_completion,
+            write_manifest_cache,
+        )
+        manifest = rebuild_completion(layout, args.dispatch_id, plan_bytes=plan_bytes)
+        staging = Path(args.staging_dir)
+        staged = stage_completion(
+            layout,
+            manifest,
+            staging_dir=staging,
+            plan_bytes=plan_bytes,
+            require_pinned_parents=getattr(args, "registration", None) is not None,
+        )
+        write_manifest_cache(layout, manifest)
+    except (LayoutError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps({
+        "action": "completion_exported",
+        "run_id": layout.run_id,
+        "dispatch_id": args.dispatch_id,
+        "manifest": manifest,
+        "staging": staged,
+    }, indent=2, ensure_ascii=False))
     return 0
 
 
@@ -432,9 +604,10 @@ def run_provenance(args: argparse.Namespace) -> int:
 
 def run_status(args: argparse.Namespace) -> int:
     layout = resolve_layout(args)
-    return run_script("orchestrate.py", [
-        "status", "--workspace", str(layout.workspace),
-    ])
+    status_args = ["status", "--workspace", str(layout.workspace)]
+    if getattr(layout, "registration_path", None) is not None:
+        status_args.extend(["--registration", str(layout.registration_path)])
+    return run_script("orchestrate.py", status_args)
 
 
 def run_pipeline(args: argparse.Namespace) -> int:
@@ -467,6 +640,8 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
     layout = resolve_layout(args)
     extra_args = ["run-all", "--workspace", str(layout.workspace)]
+    if getattr(layout, "registration_path", None) is not None:
+        extra_args.extend(["--registration", str(layout.registration_path)])
     if args.resume:
         extra_args.append("--resume")
     elif args.query:
@@ -628,7 +803,75 @@ def main() -> int:
     bind_parser.add_argument("--workspace", "-w", required=True, help="Working directory")
     bind_parser.add_argument("--dispatch-id", required=True, help="Pending dispatch identity")
     bind_parser.add_argument("--job-id", required=True, help="Native host Job Board ID")
+    bind_parser.add_argument("--host-attempt-id", help="Expected prepared native attempt")
+    bind_parser.add_argument("--registration", help="Trusted run registration JSON")
     bind_parser.set_defaults(func=run_bind)
+
+    dispatch_action_parser = subparsers.add_parser(
+        "dispatch-action", help="Build or reuse one immutable dispatch action snapshot"
+    )
+    dispatch_action_parser.add_argument("--workspace", "-w", required=True, help="Working directory")
+    dispatch_action_parser.add_argument("--dispatch-id", required=True, help="Leased dispatch identity")
+    plan_source = dispatch_action_parser.add_mutually_exclusive_group(required=True)
+    plan_source.add_argument("--plan-input", help="Profile-owned sealed plan bytes")
+    plan_source.add_argument("--plan-stdin", action="store_true", help="Read the sealed plan bytes once from stdin")
+    dispatch_action_parser.add_argument("--lease-generation", type=int, default=1)
+    dispatch_action_parser.add_argument("--registration", help="Trusted run registration JSON")
+    dispatch_action_parser.set_defaults(func=run_dispatch_action)
+
+    dispatch_prepare_parser = subparsers.add_parser(
+        "dispatch-prepare", help="Mark the run-scoped lease prepared before the native call"
+    )
+    dispatch_prepare_parser.add_argument("--workspace", "-w", required=True, help="Working directory")
+    dispatch_prepare_parser.add_argument("--dispatch-id", required=True, help="Leased dispatch identity")
+    dispatch_prepare_parser.add_argument("--host-attempt-id", required=True, help="Trusted native attempt identity")
+    dispatch_prepare_parser.add_argument("--plan-input", help="Profile-owned sealed plan bytes")
+    dispatch_prepare_parser.add_argument("--lease-generation", type=int, default=1)
+    dispatch_prepare_parser.add_argument("--registration", help="Trusted run registration JSON")
+    dispatch_prepare_parser.set_defaults(func=run_dispatch_prepare)
+
+    dispatch_starting_parser = subparsers.add_parser(
+        "dispatch-starting", help="Conditionally enter the native start boundary"
+    )
+    dispatch_starting_parser.add_argument("--workspace", "-w", required=True, help="Working directory")
+    dispatch_starting_parser.add_argument("--dispatch-id", required=True, help="Leased dispatch identity")
+    dispatch_starting_parser.add_argument("--host-attempt-id", required=True, help="Trusted native attempt identity")
+    dispatch_starting_parser.add_argument("--lease-generation", type=int, default=None)
+    dispatch_starting_parser.add_argument("--registration", help="Trusted run registration JSON")
+    dispatch_starting_parser.set_defaults(func=run_dispatch_starting)
+
+    dispatch_parser = subparsers.add_parser(
+        "dispatch", help="Lease the next batch for a registered run and emit its action"
+    )
+    dispatch_parser.add_argument("--workspace", "-w", required=True, help="Working directory")
+    dispatch_plan_source = dispatch_parser.add_mutually_exclusive_group(required=True)
+    dispatch_plan_source.add_argument("--plan-input", help="Profile-owned sealed plan bytes")
+    dispatch_plan_source.add_argument("--plan-stdin", action="store_true", help="Read the sealed plan once from stdin")
+    dispatch_parser.add_argument("--registration", help="Trusted run registration JSON")
+    dispatch_parser.set_defaults(func=run_dispatch)
+
+    dispatch_requeue_parser = subparsers.add_parser(
+        "dispatch-requeue", help="Reconcile an authoritative native failure and open the next generation"
+    )
+    dispatch_requeue_parser.add_argument("--workspace", "-w", required=True, help="Working directory")
+    dispatch_requeue_parser.add_argument("--dispatch-id", required=True, help="Leased dispatch identity")
+    dispatch_requeue_parser.add_argument("--outcome", required=True, choices=["failed", "interrupted", "cancelled"])
+    dispatch_requeue_parser.add_argument("--reason", required=True, help="Observed native terminal outcome")
+    dispatch_requeue_parser.add_argument("--host-attempt-id", help="Native attempt that settled")
+    dispatch_requeue_parser.add_argument("--registration", help="Trusted run registration JSON")
+    dispatch_requeue_parser.set_defaults(func=run_dispatch_requeue)
+
+    export_parser = subparsers.add_parser(
+        "export-completion", help="Deterministically rebuild and stage one completion result"
+    )
+    export_parser.add_argument("--workspace", "-w", required=True, help="Working directory")
+    export_parser.add_argument("--dispatch-id", required=True, help="Completed dispatch identity")
+    export_plan_source = export_parser.add_mutually_exclusive_group(required=True)
+    export_plan_source.add_argument("--plan-input", help="Profile-owned sealed plan bytes")
+    export_plan_source.add_argument("--plan-stdin", action="store_true", help="Read the sealed plan bytes once from stdin")
+    export_parser.add_argument("--staging-dir", required=True, help="Owner-reserved staging directory")
+    export_parser.add_argument("--registration", help="Trusted run registration JSON")
+    export_parser.set_defaults(func=run_export_completion)
 
     requeue_parser = subparsers.add_parser("requeue", help="Requeue only after an explicit native terminal/interrupted outcome")
     requeue_parser.add_argument("task_id", help="Research task ID")
@@ -737,6 +980,12 @@ def main() -> int:
                            help="Report template (default: survey)")
     run_parser.add_argument("--workspace", "-w", help="Working directory")
     run_parser.set_defaults(func=run_all)
+
+    for command_parser in subparsers.choices.values():
+        if not any(action.dest == "registration" for action in command_parser._actions):
+            command_parser.add_argument(
+                "--registration", help="Trusted research registration continuation"
+            )
 
     args = parser.parse_args()
     return args.func(args)

@@ -1,12 +1,31 @@
-import { SKILL_ROUTING_POLICY } from "@omagents/core"
+import { renderHostToolPolicy, resolveHostToolPolicy, SKILL_ROUTING_POLICY } from "@omagents/core"
 
 export const CONTRACT_MARKER = "omagents:pi-routing-contract"
+
+/** Version of the resident contract text, carried in request-manifest evidence. */
+export const PI_CONTRACT_VERSION = 2
+
+/**
+ * The real Pi child lifecycle. A child is a one-shot `-p --no-session` process,
+ * so the adapter has no steer, resume, or input delivery and never claims one.
+ */
+export const PI_CHILD_LIFECYCLE = Object.freeze({
+  continuation: "unsupported",
+  steer: "unsupported",
+  resume: "unsupported",
+  input: "unsupported",
+})
 
 // Upstream Superpowers ships a Pi extension that injects the full
 // `using-superpowers` body on every provider request. Carrying its stable marker
 // makes upstream yield after OmAgents; the reverse order removes its legacy
 // bootstrap before inserting the compact contract.
 export const SUPERPOWERS_BOOTSTRAP_MARKER = "superpowers:using-superpowers bootstrap for pi"
+
+// The parallel policy is authored once in Core and rendered for Pi here. Pi has
+// no system-prompt surface, so the block rides in the injected contract; that
+// placement is declared in the policy, not implied by this file.
+const PARALLEL_POLICY = renderHostToolPolicy(resolveHostToolPolicy({ host: "pi" }))
 
 const CONTRACT = `${CONTRACT_MARKER}
 ${SUPERPOWERS_BOOTSTRAP_MARKER}
@@ -17,8 +36,10 @@ Tool mapping for this host:
 - Pi lists each skill's name, description, and path. Read its \`SKILL.md\` only when you select it; bodies are not resident.
 - Native tools are lowercase: \`read\`, \`write\`, \`edit\`, \`bash\`, \`grep\`, \`find\`, \`ls\`. There is no \`Task\` tool and no \`TodoWrite\`; track a plan in a file when one is needed.
 - MCP server tools are \`mcp__<server>__<tool>\`. A \`deferred\` server stays out of the tool list until \`tool_search\` loads a match; a \`codemode\` server is reached from \`codemode\` scripts.
-- Background work uses the OmAgents \`subagent\` tool, which returns a Job Board ID immediately. Continue independent work. For a join, call \`wait_for_jobs\`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call \`wait_for_jobs\` before ending the turn. Never use \`sleep\` to poll. Use \`parallel_status\` for the authoritative complete read, \`cancel_task\` to cancel, and \`/ps\` for a human view.
-- Terminal outcomes are injected once and marked \`injected\`. Pi has no acknowledgement boundary, so an outcome is not acknowledged and may not have been read; check \`parallel_status\` before relying on a result.`
+
+${PARALLEL_POLICY}
+
+Terminal outcomes are injected once and marked \`injected\`. Pi has no acknowledgement boundary, so an outcome is not acknowledged and may not have been read; check \`parallel_status\` before relying on a result.`
 
 export function buildPiContract() {
   return CONTRACT

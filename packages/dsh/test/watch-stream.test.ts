@@ -33,10 +33,10 @@ async function within(promise, label) {
   }
 }
 
-function setup(t, { onSubscribe, query } = {}) {
+function setup(t, { onSubscribe, query, authorizationRecheckMs } = {}) {
   const root = new Context()
   let nextId = 0
-  const board = new JobBoard({ idGenerator: () => `watch-job-${++nextId}` })
+  const board = new JobBoard({ profileId: "default", idGenerator: () => `watch-job-${++nextId}` })
   const queries = []
   let activeSubscriptions = 0
   const subscribe = board.subscribe.bind(board)
@@ -68,6 +68,7 @@ function setup(t, { onSubscribe, query } = {}) {
     },
     health: createHealthRecords(() => []),
     authorizeScope: () => true,
+    ...(authorizationRecheckMs === undefined ? {} : { authorizationRecheckMs }),
   })
   t.after(() => root.fiber.dispose())
   return {
@@ -85,7 +86,10 @@ test("watchJobs yields an empty baseline and abort resolves a pending iteration 
   const stream = remote.watchJobs({}, controller.signal)[Symbol.asyncIterator]()
 
   const baseline = await within(stream.next(), "empty baseline")
-  assert.deepEqual(baseline, { done: false, value: { revision: 0, jobs: [] } })
+  assert.deepEqual(baseline, {
+    done: false,
+    value: { schemaVersion: 1, connectionEpoch: 1, sequence: 1, jobs: [] },
+  })
   assert.equal(activeSubscriptions(), 1)
   const pending = stream.next()
   controller.abort()
@@ -251,9 +255,9 @@ test("watchJobs subscribes before its baseline so a change during subscription i
   const stream = remote.watchJobs({}, controller.signal)[Symbol.asyncIterator]()
 
   const baseline = await stream.next()
-  assert.equal(baseline.value.revision, board.revision)
+  assert.equal(baseline.value.sequence, 1)
   assert.equal(baseline.value.jobs[0].executionState, "completed")
-  assert.equal(baseline.value.jobs[0].resultSummary, "done")
+  assert.equal(baseline.value.jobs[0].resultPreview, "done")
   assert.equal(activeSubscriptions(), 1)
 
   const pending = stream.next()
@@ -276,8 +280,9 @@ test("watchJobs yields a baseline and does not lose a change during subscription
   assert.equal(baseline.value.jobs[0].executionState, "running")
   board.markTerminal(job.id, { state: "completed", resultSummary: "done" })
   const changed = await within(stream.next(), "terminal frame")
-  assert.equal(changed.value.revision > baseline.value.revision, true)
-  assert.deepEqual(changed.value.jobs[0].resultSummary, "done")
+  assert.equal(changed.value.sequence > baseline.value.sequence, true)
+  assert.equal(changed.value.connectionEpoch, baseline.value.connectionEpoch)
+  assert.deepEqual(changed.value.jobs[0].resultPreview, "done")
   assert.equal(changed.value.jobs[0].executionState, "completed")
 
   await stream.return()
@@ -301,7 +306,7 @@ test("watchJobs reconciles initial and reconnect baselines without polling later
 
   const baseline = await within(first.next(), "reconciled initial baseline")
   assert.equal(baseline.value.jobs[0].executionState, "completed")
-  assert.equal(baseline.value.jobs[0].resultSummary, "native-1")
+  assert.equal(baseline.value.jobs[0].resultPreview, "native-1")
   assert.deepEqual(queries, [firstJob.id])
 
   const pending = first.next()
@@ -320,7 +325,7 @@ test("watchJobs reconciles initial and reconnect baselines without polling later
   const reconnectBaseline = await within(second.next(), "reconciled reconnect baseline")
   assert.deepEqual(queries, [firstJob.id, secondJob.id], "terminal jobs are not queried again")
   assert.equal(reconnectBaseline.value.jobs[1].executionState, "completed")
-  assert.equal(reconnectBaseline.value.jobs[1].resultSummary, "native-2")
+  assert.equal(reconnectBaseline.value.jobs[1].resultPreview, "native-2")
   await second.return()
 })
 
@@ -335,15 +340,15 @@ test("watchJobs coalesces bursts into the latest whole-set frame", async (t) => 
   board.markInjected([job.id])
   board.acknowledgeInjected(job.parentSessionId)
   const coalesced = await within(stream.next(), "coalesced burst")
-  assert.equal(coalesced.value.revision, board.revision)
+  assert.equal(coalesced.value.sequence, 2)
   assert.equal(coalesced.value.jobs.length, 1)
-  assert.equal(coalesced.value.jobs[0].resultSummary, "done")
+  assert.equal(coalesced.value.jobs[0].resultPreview, "done")
   assert.equal(coalesced.value.jobs[0].notificationState, "acknowledged")
 
   board.registerLaunch(launch({ hostTaskId: "child-2", description: "Second" }))
   board.registerLaunch(launch({ hostTaskId: "child-3", description: "Third" }))
   const secondBurst = await within(stream.next(), "second burst")
-  assert.equal(secondBurst.value.revision, board.revision)
+  assert.equal(secondBurst.value.sequence, 3)
   assert.deepEqual(
     secondBurst.value.jobs.map((item) => item.description),
     ["Inspect the current project", "Second", "Third"]
@@ -363,8 +368,8 @@ test("watchJobs reconnect starts with a fresh baseline and independent listener 
   board.markTerminal(job.id, { state: "completed", resultSummary: "before reconnect" })
   const second = remote.watchJobs({}, new AbortController().signal)[Symbol.asyncIterator]()
   const baseline = await second.next()
-  assert.equal(baseline.value.revision, board.revision)
-  assert.equal(baseline.value.jobs[0].resultSummary, "before reconnect")
+  assert.equal(baseline.value.sequence, 1)
+  assert.equal(baseline.value.jobs[0].resultPreview, "before reconnect")
   assert.equal(activeSubscriptions(), 1)
   assert.deepEqual(await first.next(), { done: true, value: undefined })
 
@@ -418,4 +423,203 @@ test("an already-aborted watch does not subscribe or yield a frame", async (t) =
   const stream = remote.watchJobs({}, controller.signal)[Symbol.asyncIterator]()
   assert.deepEqual(await stream.next(), { done: true, value: undefined })
   assert.equal(activeSubscriptions(), 0)
+})
+
+test("invisible job activity never produces a watch frame", async (t) => {
+  const { remote, board } = setup(t)
+  const own = board.registerLaunch(launch())
+  const controller = new AbortController()
+  const stream = remote.watchJobs(
+    { parentSessionId: "parent-1" },
+    controller.signal
+  )[Symbol.asyncIterator]()
+  const baseline = await stream.next()
+  assert.deepEqual(baseline.value.jobs.map((job) => job.id), [own.id])
+  const revision = board.revision
+
+  // Another parent's job changes the internal Board revision, but the stable
+  // public projection for this scope is unchanged.
+  board.registerLaunch(
+    launch({ hostTaskId: "child-2", parentSessionId: "parent-2", description: "Hidden" })
+  )
+  assert.ok(board.revision > revision)
+  const pending = stream.next()
+  const settled = await Promise.race([
+    pending.then(() => "frame"),
+    new Promise((resolve) => setTimeout(() => resolve("quiet"), 60)),
+  ])
+  assert.equal(settled, "quiet", "an invisible revision must not yield a frame")
+  controller.abort()
+  await pending
+})
+
+test("watch delivery reauthorizes before yielding a changed frame", async (t) => {
+  let allowed = true
+  const { remote, board } = setup(t)
+  remote["authorizeScope"] = (_ctx: unknown, scope: { parentSessionId?: string }) =>
+    scope.parentSessionId === undefined ? true : allowed
+  const job = board.registerLaunch(launch())
+  const controller = new AbortController()
+  const stream = remote.watchJobs(
+    { parentSessionId: "parent-1" },
+    controller.signal
+  )[Symbol.asyncIterator]()
+  await stream.next()
+
+  const pending = stream.next()
+  allowed = false
+  board.markTerminal(job.id, { state: "completed", resultSummary: "revoked" })
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.code, "remote-access/denied")
+    return true
+  })
+})
+
+test("watch closes an idle stream when the bounded authorization recheck is revoked", async (t) => {
+  let allowed = true
+  const { remote } = setup(t, { authorizationRecheckMs: 20 })
+  remote["authorizeScope"] = (_ctx: unknown, scope: { parentSessionId?: string }) =>
+    scope.parentSessionId === undefined ? true : allowed
+  const controller = new AbortController()
+  const stream = remote.watchJobs(
+    { parentSessionId: "parent-1" },
+    controller.signal
+  )[Symbol.asyncIterator]()
+  await stream.next()
+
+  const pending = stream.next()
+  allowed = false
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.code, "remote-access/denied")
+    return true
+  })
+  await stream.return()
+})
+
+
+test("an unscoped idle watch reauthorizes every admitted parent and closes", async (t) => {
+  let allowedParent: string | undefined = undefined
+  const { remote, board } = setup(t, { authorizationRecheckMs: 20 })
+  remote["authorizeScope"] = (_ctx: unknown, scope: { parentSessionId?: string }) => {
+    if (scope.parentSessionId === undefined) return true
+    if (allowedParent === undefined) return true
+    return scope.parentSessionId === allowedParent
+  }
+  board.registerLaunch(launch())
+  board.registerLaunch(
+    launch({ hostTaskId: "child-2", parentSessionId: "parent-2", description: "Other" })
+  )
+  const controller = new AbortController()
+  const stream = remote.watchJobs({}, controller.signal)[Symbol.asyncIterator]()
+  const baseline = await stream.next()
+  assert.deepEqual(baseline.value.jobs.map((job) => job.parentSessionId).sort(), [
+    "parent-1",
+    "parent-2",
+  ])
+
+  const pending = stream.next()
+  allowedParent = "parent-1"
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.code, "remote-access/denied")
+    return true
+  })
+  await stream.return()
+  controller.abort()
+})
+
+test("reaping evidence never produces a watch frame even as the clock advances", async (t) => {
+  let now = 1_000
+  const root = new Context()
+  const board = new JobBoard({
+    profileId: "default",
+    idGenerator: () => "watch-reaping-job",
+    clock: () => now,
+  })
+  const remote = new OmAgentsRemote(root, {
+    board,
+    tracker: {
+      async query() {
+        return { kind: "active" as const }
+      },
+      async cancel() {},
+    },
+    health: createHealthRecords(() => []),
+    authorizeScope: () => true,
+  })
+  t.after(() => root.fiber.dispose())
+
+  const job = board.registerLaunch(launch())
+  const controller = new AbortController()
+  const stream = remote.watchJobs(
+    { parentSessionId: "parent-1" },
+    controller.signal
+  )[Symbol.asyncIterator]()
+  const baseline = await stream.next()
+  assert.deepEqual(
+    baseline.value.jobs.map((entry) => entry.id),
+    [job.id]
+  )
+
+  // The mutable clock would change elapsedSeconds, and reaping is a durable
+  // mutation with a newer revision -- neither may produce a frame.
+  const pending = stream.next()
+  now += 600_000
+  await board.updateReaping(job.id, {
+    schemaVersion: 1,
+    direct: "exited",
+    stdout: "clean",
+    problems: ["ERR_STDIO_EOF_MISSING"],
+  })
+  assert.equal(board.get(job.id).reaping.problems[0], "ERR_STDIO_EOF_MISSING")
+  const settled = await Promise.race([
+    pending.then(() => "frame"),
+    new Promise((resolve) => setTimeout(() => resolve("quiet"), 60)),
+  ])
+  assert.equal(settled, "quiet", "internal reaping evidence must not yield a frame")
+
+  // A genuine public mutation still yields exactly the post-mutation frame.
+  board.markTerminal(job.id, { state: "completed", resultSummary: "visible outcome" })
+  const frame = await within(pending, "post-mutation frame")
+  const delivered = frame.value.jobs[0]
+  assert.equal(delivered.executionState, "completed")
+  assert.equal(delivered.resultPreview, "visible outcome")
+  assert.equal(delivered.updatedAt, board.get(job.id).updatedAt)
+  assert.equal(JSON.stringify(frame).includes("ERR_STDIO_EOF_MISSING"), false)
+  controller.abort()
+  await stream.next()
+})
+
+test("an unscoped watch denies a revoked parent at Board-driven delivery", async (t) => {
+  const allowed = new Map<string, boolean>([
+    ["parent-1", true],
+    ["parent-2", true],
+  ])
+  const { remote, board } = setup(t)
+  remote["authorizeScope"] = (_ctx: unknown, scope: { parentSessionId?: string }) =>
+    scope.parentSessionId === undefined ? true : allowed.get(scope.parentSessionId) !== false
+  const own = board.registerLaunch(launch())
+  const other = board.registerLaunch(
+    launch({ hostTaskId: "child-2", parentSessionId: "parent-2", description: "Other" })
+  )
+
+  const controller = new AbortController()
+  const stream = remote.watchJobs({}, controller.signal)[Symbol.asyncIterator]()
+  const baseline = await stream.next()
+  assert.deepEqual(baseline.value.jobs.map((job) => job.id).sort(), [own.id, other.id].sort())
+
+  // No periodic recheck can fire inside this window (default 5s). The only
+  // trigger is a real Board mutation, so this pins delivery-time authorization.
+  const pending = stream.next()
+  allowed.set("parent-1", false)
+  board.markTerminal(other.id, { state: "completed", resultSummary: "other outcome" })
+  await assert.rejects(
+    within(pending, "delivery-time denial"),
+    (error: any) => {
+      assert.equal(error.code, "remote-access/denied")
+      assert.equal(error.details.action, "omagents/watchJobs")
+      return true
+    }
+  )
+  await stream.return()
+  controller.abort()
 })

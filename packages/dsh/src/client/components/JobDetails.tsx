@@ -23,8 +23,6 @@ export function JobDetails({ job, id }: JobDetailsProps) {
     ["Job ID", job.id],
     ["Alias", job.alias],
     ["Parent session", job.parentSessionId],
-    ["Child session", job.hostTaskId],
-    ["Child name", job.childName ?? "Not supplied"],
     ["Agent", job.agent],
     ["Host", job.host],
     ["Notification", job.notificationState ?? "None"],
@@ -39,8 +37,29 @@ export function JobDetails({ job, id }: JobDetailsProps) {
           </div>
         ))}
       </dl>
+      {job.projectionConflict && (
+        <p role="status" className={styles.degraded}>
+          The legacy result summary disagrees with the typed result. The typed result is
+          authoritative; the legacy projection is kept only for older readers.
+        </p>
+      )}
       <h3>Result</h3>
-      <pre>{printable(job.resultSummary)}</pre>
+      <pre>{job.resultPreview.length > 0 ? job.resultPreview : "None"}</pre>
+      {job.resultPreviewTruncated && <p className={styles.notice}>Result preview is truncated.</p>}
+      <h3>Artifacts</h3>
+      {job.artifacts.length === 0 ? (
+        <p>No artifacts.</p>
+      ) : (
+        <ul aria-label={`Artifacts for ${job.description}`}>
+          {job.artifacts.map((artifact) => (
+            <li key={artifact.id}>
+              <code>{artifact.mediaType}</code> / {artifact.storedBytes} bytes /{" "}
+              {artifact.complete ? "complete" : "incomplete"} /{" "}
+              <span title={artifact.sha256}>{artifact.id.slice(0, 12)}…</span>
+            </li>
+          ))}
+        </ul>
+      )}
       <h3>Error</h3>
       <pre>{printable(job.error)}</pre>
     </section>

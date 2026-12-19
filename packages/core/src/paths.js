@@ -39,14 +39,18 @@ export function getCorePaths() {
   const root = path.resolve(fileURLToPath(new URL("../", import.meta.url)))
   const superpowersDir = resolveOptionalSuperpowersDir(root)
   const searchProxyDir = path.join(root, "mcp-servers", "search-proxy")
+  const lspMcpDir = path.join(root, "mcp-servers", "lsp")
 
   return {
     root,
+    schemasDir: path.join(root, "schemas"),
     skillsDir: path.join(root, "skills"),
     superpowersDir,
     hooksDir: path.join(root, "hooks"),
     mcpCatalogPath: path.join(root, "mcp-servers", "base.json"),
     searchProxyDir,
     searchProxyEntry: path.join(searchProxyDir, "index.mjs"),
+    lspMcpDir,
+    lspMcpEntry: path.join(lspMcpDir, "index.mjs"),
   }
 }

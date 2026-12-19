@@ -53,7 +53,12 @@ test("ProxyFailure exposes stable fields and classifiers preserve existing failu
 
 test("fallback-eligible structured HTTP statuses use stable codes", () => {
   for (const status of [408, 429, 503]) {
-    assertCategory(classifyFailure(httpError(status), { provider: "exa" }), `http_${status}`, true, status)
+    assertCategory(
+      classifyFailure(httpError(status), { provider: "exa" }),
+      `http_${status}`,
+      true,
+      status
+    )
   }
 
   const nested = new Error("backend response")
@@ -63,7 +68,12 @@ test("fallback-eligible structured HTTP statuses use stable codes", () => {
 
 test("known non-fallback structured HTTP statuses do not fall back", () => {
   for (const status of [400, 401, 403, 422]) {
-    assertCategory(classifyFailure(httpError(status), { provider: "exa" }), `http_${status}`, false, status)
+    assertCategory(
+      classifyFailure(httpError(status), { provider: "exa" }),
+      `http_${status}`,
+      false,
+      status
+    )
   }
 })
 
@@ -72,7 +82,7 @@ test("tool and page 404 do not fall back but session 404 is transport", () => {
     classifyToolResult(toolError("HTTP 404: target page was not found"), { provider: "exa" }),
     "http_404",
     false,
-    404,
+    404
   )
   assertCategory(classifyFailure(httpError(404), { provider: "exa" }), "transport", true, 404)
 })
@@ -91,7 +101,7 @@ test("unprefixed textual HTTP statuses classify explicitly without matching arbi
   assertCategory(
     classifyToolResult(toolError("The backend returned 400 items"), { provider: "exa" }),
     "backend_error",
-    true,
+    true
   )
 })
 
@@ -99,12 +109,12 @@ test("explicit retryability markers control otherwise unknown tool errors", () =
   assertCategory(
     classifyToolResult(toolError("Temporary backend failure; Retryable: yes"), { provider: "exa" }),
     "backend_error",
-    true,
+    true
   )
   assertCategory(
     classifyToolResult(toolError("Permanent backend failure; Retryable: no"), { provider: "exa" }),
     "backend_error",
-    false,
+    false
   )
 })
 
@@ -117,9 +127,11 @@ test("Retryable no takes precedence over fallback status heuristics", () => {
 
 test("unknown tool errors fall back but explicit client failures do not", () => {
   assertCategory(
-    classifyToolResult(toolError("The backend could not complete this operation"), { provider: "exa" }),
+    classifyToolResult(toolError("The backend could not complete this operation"), {
+      provider: "exa",
+    }),
     "backend_error",
-    true,
+    true
   )
 
   const cases = [
@@ -134,10 +146,12 @@ test("unknown tool errors fall back but explicit client failures do not", () => 
   }
 
   assertCategory(
-    classifyToolResult(toolError("HTTP 503; Authentication failed: invalid API key"), { provider: "exa" }),
+    classifyToolResult(toolError("HTTP 503; Authentication failed: invalid API key"), {
+      provider: "exa",
+    }),
     "authentication",
     false,
-    503,
+    503
   )
 })
 
@@ -221,7 +235,9 @@ test("API key assignment variants redact unconfigured secrets from text and Prox
     "unconfigured-underscore-equals-secret",
     "unconfigured-camel-equals-secret",
   ]
-  const input = [`api_key: ${secrets[0]}`, `api_key=${secrets[1]}`, `apiKey=${secrets[2]}`].join("\n")
+  const input = [`api_key: ${secrets[0]}`, `api_key=${secrets[1]}`, `apiKey=${secrets[2]}`].join(
+    "\n"
+  )
   const failure = new ProxyFailure({
     code: "backend_error",
     message: input,
@@ -258,7 +274,14 @@ test("public messages use summaries without backend bodies or cause objects", ()
   assert.equal(httpFailure.message, "exa http_503 failure (HTTP 503)")
   assert.equal(toolFailure.message, "keenable backend_error failure")
   for (const failure of [httpFailure, toolFailure]) {
-    for (const sensitive of [exaKey, query, objective, targetUrl, "raw backend body", "[object Object]"]) {
+    for (const sensitive of [
+      exaKey,
+      query,
+      objective,
+      targetUrl,
+      "raw backend body",
+      "[object Object]",
+    ]) {
       assert.equal(failure.message.includes(sensitive), false)
     }
     assert.ok(failure.message.length <= 500)

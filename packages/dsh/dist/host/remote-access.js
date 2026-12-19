@@ -1,5 +1,6 @@
 import { SessionId } from "@deepseek-ai/dsh-session";
 import { principalOf, RemoteError } from "@deepseek-ai/dsh-typert-protocol";
+import { sanitizePublicText } from "@omagents/core";
 /**
  * Adapt DSH's real remote-access rules to Job Board parent-session scopes.
  * Unscoped reads are admitted here and filtered per job by the Remote service.
@@ -22,7 +23,10 @@ export function jobNotFound(jobId) {
     return new RemoteError("omagents/job-not-found", "No OmAgents background job exists for the supplied ID", { jobId });
 }
 export function cancellationFailed(jobId, cause) {
-    return new RemoteError("omagents/cancel-failed", "The native subagent cancellation could not be admitted", { jobId }, { cause });
+    // A raw host exception is internal evidence: only a bounded, sanitized reason
+    // may cross the Remote boundary.
+    const raw = cause instanceof Error ? cause.message : String(cause ?? "");
+    return new RemoteError("omagents/cancel-failed", "The native subagent cancellation could not be admitted", { jobId, reason: sanitizePublicText(raw) });
 }
 export function badJobRequest(path, message) {
     return new RemoteError("gateway/bad-request", message, {

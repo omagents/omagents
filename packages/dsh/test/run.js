@@ -9,6 +9,7 @@ const files = [
   "mcp.test.ts",
   "python.test.ts",
   "tools.test.ts",
+  "lsp.test.ts",
   "subagent-lifecycle.test.ts",
   "subagent-recovery.test.ts",
   "context.test.ts",

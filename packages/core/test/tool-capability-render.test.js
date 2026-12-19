@@ -142,11 +142,7 @@ test("quoted packaged script tokens are replaced exactly once in command positio
 
   for (const host of RENDERED_HOSTS) {
     const content = renderSkillForHost(definition, host).content
-    assert.equal(
-      content.split(`${quotedPython} ${quotedScript} <URL>`).length - 1,
-      2,
-      host
-    )
+    assert.equal(content.split(`${quotedPython} ${quotedScript} <URL>`).length - 1, 2, host)
     assert.equal(content.split(`${quotedScript} <URL>`).length - 1, 4, host)
     assert.ok(content.includes("node /opt/existing/scripts/fetch_page.py --help"), host)
     assert.ok(content.includes("/opt/existing/scripts/fetch_page.py --help"), host)
@@ -247,6 +243,25 @@ test("the full rendered catalog has no Core/Python placeholders or cwd-relative 
       }
     }
   }
+})
+
+test("the shared lsp tool keeps its native name except on Codex's MCP transport", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-render-lsp-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const directory = path.join(root, "lsp-fixture")
+  fs.mkdirSync(directory, { recursive: true })
+  fs.writeFileSync(
+    path.join(directory, "SKILL.md"),
+    "---\nname: lsp-fixture\n---\nUse `lsp` for semantic navigation; grep stays text search.\n"
+  )
+  const definition = { id: "lsp-fixture", name: "lsp-fixture", source: "omagents", directory }
+  for (const host of ["opencode-v2", "dsh", "pi"]) {
+    assert.match(renderSkillForHost(definition, host).content, /Use `lsp` for semantic navigation/)
+  }
+  assert.match(
+    renderSkillForHost(definition, "codex").content,
+    /Use `mcp__lsp__lsp` for semantic navigation/
+  )
 })
 
 test("host-specific full overrides keep their native content and receive absolute resources", () => {

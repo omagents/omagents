@@ -98,13 +98,40 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
   unifies duplicate guidance rather than merely skipping OmAgents whenever a marker
   is present.
 - **Background subagents:** `subagent`, `wait_for_jobs`, `parallel_status`,
-  `cancel_task`, and `/ps`. Each `subagent` call starts a real background `pi`
+  `cancel_task`, `read_artifact`, and `/ps`. Each `subagent` call starts a real background `pi`
   child session and returns a Job Board ID immediately. Use `wait_for_jobs` for
   an explicit join, or end a TUI turn and let wake-on-idle deliver completion.
+  `read_artifact` reads one authorized opaque artifact ID with byte offsets and at most 64 KiB
+  per call, re-checking scope every time and returning the same not-found for missing and
+  out-of-scope IDs.
+- **Trusted research tools:** `research_create_run`, `research_seal_run`, `research_dispatch`,
+  and `research_status` register an exact run identity inside the current project root, seal
+  canonical plan bytes, start one immutable action on a keyed background child, and read
+  registration/attempt state without starting work. A repeated dispatch reuses its original
+  attempt; only an authoritative terminal outcome opens a new generation, and crash-unknown
+  effects are reconciled instead of retried. Trusted evidence/plan reads that pin every
+  ancestor through descriptor-relative opens are Linux-only; the JavaScript reader requires
+  `/proc/self/fd`, and Python registered reads fail closed where ancestor pinning is
+  unavailable (including Windows). On macOS and Windows registration/status still report
+  existing state, but completion ingestion that needs a pinned read returns `unsupported`;
+  legacy non-registered deep-research keeps its single-FD fallback.
 - **Cache-friendly Board delivery:** the Board note is re-injected per request at the
   tail (inside the final user turn, or appended after a tool result), so a Board update
   changes only the request tail instead of shifting the conversation. Earlier messages
   stay byte-identical, which keeps the provider's cached history prefix intact.
+
+- **Shared LSP tool (`lsp`):** registered from the real `session_start` context, never at
+  extension load, so a project configuration only activates after Pi proves the project is
+  trusted. Servers come from `~/.omagents/lsp.json` or a trusted-project `.omagents/lsp.json`
+  (trust plus an approved command), and verified TypeScript 6.0.x/7.1.x layouts are detected
+  automatically; language servers are user-installed. A workspace that resolves no server gets
+  no tool and starts no process. Reads stay inside the workspace and are re-hashed at
+  settlement; write actions return previews, and apply/rollback/recovery report `unsupported`
+  unless the host also proves a secure mutation capability and issues a matching grant.
+  Secure document reads and secure mutation are Linux-only (`/proc/self/fd` descriptor-relative
+  opens). Registration, status, and capabilities can still work wherever a server resolves, but
+  navigation, hover, symbols, diagnostics verification, reload synchronization, and every edit
+  preview or apply return `unsupported` on macOS and Windows instead of using a pathname fallback.
 
 ## Background Job Board
 
@@ -139,17 +166,25 @@ startup reconciliation never auto-wake. Wake acceptance is not acknowledgement.
   explicit `OMAGENTS_PI_TASK_TIMEOUT_MS` deadline (default one hour; non-positive
   disables) is recorded as `failed` with `CHILD_TIMEOUT`: the deadline sends
   `SIGTERM`, then `SIGKILL` follows five seconds later.
+- Child output is bounded: a JSONL parser applies backpressure, rejects malformed or oversized
+  records, and keeps stdout artifacts separate from stderr. A per-job supervisor proves
+  `not_created` versus a real direct exit and never signals an unproven process group. Terminal
+  state is not proof of process-tree reclamation, so the Board records direct-leader evidence
+  while descendant status stays `unknown`.
 - Cancellation sends `SIGTERM`, escalates to `SIGKILL` after five seconds, and stays
   `cancelling` until the child exits; cancellation admission alone is not `cancelled`.
-- The profile has one durable writer: opening the Board claims
-  `omagents/job-board.lock`. The lock is published atomically, and an unwritable
-  config directory falls back to the same in-memory Board. Every save re-reads the
-  lock and refuses to write when it names another process, so a lost lock degrades
-  that Board instead of overwriting the owner's file. A second live Pi process keeps
-  an in-memory Board for its own jobs instead of reconciling or overwriting the
-  profile file. A lock whose owner is gone is taken over; if a crash on another host
-  leaves a lock that cannot be probed, delete `omagents/job-board.lock` manually once
-  no Pi process is running.
+- The profile has one durable writer: opening the Board claims the legacy
+  `omagents/job-board.lock` and then the Core `omagents/profile-tenure` directory, releasing
+  both in reverse order. A legacy lock whose owner is gone may be taken over, but that alone
+  never restores durability: a leftover or unreadable Core tenure leaves the Board read-only in
+  `recovery_required` until an operator confirms a quiescent maintenance window with every
+  writer stopped and explicitly clears the tenure. Deleting only `job-board.lock` is not
+  recovery. Every save re-reads the legacy compatibility lock and refuses to write when it
+  names another process, so a lost lock degrades that Board instead of overwriting the owner's
+  file. Core tenure loss is a separate recovery condition and is not re-verified on each save. A second live Pi
+  process that does not hold both locks keeps an in-memory Board for its own jobs instead of
+  reconciling or overwriting the profile file. An unwritable config directory falls back to the
+  same in-memory Board.
 - A parent restart reconciles unfinished jobs to `interrupted`; OmAgents never
   reattaches to an old process or infers success.
 - Terminal outcomes are injected once and marked `injected`. Pi has no

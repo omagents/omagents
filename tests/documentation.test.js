@@ -81,7 +81,7 @@ test("every README language has exactly the approved host installation surface",
     assert.doesNotMatch(text, /npx\s+@omagents\/omagents\s+codex\b/, file)
     assert.doesNotMatch(text, /npx\s+@omagents\/omagents\s+opencode\b/, file)
     assert.ok(text.includes("@omagents/core"), `${file} must identify the shared Core package`)
-    assert.ok(text.includes("0.21.3"), `${file} must identify the aligned release candidate`)
+    assert.ok(text.includes("0.22.0"), `${file} must identify the aligned release candidate`)
   }
 })
 
@@ -1054,11 +1054,11 @@ test("public-rollout guard rejects spaced Durable V2 claims only in candidate sc
 test("release guidance keeps five versions aligned and publishes Core before sequential hosts", () => {
   assert.deepEqual(
     PACKAGE_MANIFESTS.map((file) => readJson(file).version),
-    ["0.21.3", "0.21.3", "0.21.3", "0.21.3", "0.21.3"]
+    ["0.22.0", "0.22.0", "0.22.0", "0.22.0", "0.22.0"]
   )
   for (const file of HOST_MANIFESTS) {
     const pkg = readJson(file)
-    assert.equal(pkg.dependencies["@omagents/core"], "0.21.3", file)
+    assert.equal(pkg.dependencies["@omagents/core"], "0.22.0", file)
     for (const otherHost of PACKAGE_NAMES.slice(1)) {
       assert.equal(
         pkg.dependencies[otherHost],
@@ -1527,5 +1527,112 @@ test("verification notes include the confirmed cross-platform CI run", () => {
       /require first CI confirmation|still require first CI confirmation/,
       file
     )
+  }
+})
+
+test("secure LSP and research reads document their platform limits", () => {
+  const platformMarkers = {
+    "README.md": ["Linux-only", "macOS and Windows", "`recovery_required`", "profile-tenure"],
+    "README.zh-cn.md": ["仅限 Linux", "macOS 和 Windows", "`recovery_required`", "profile-tenure"],
+    "README.ja.md": ["Linux限定", "macOSとWindows", "`recovery_required`", "profile-tenure"],
+    "README.ko.md": ["Linux 전용", "macOS와 Windows", "`recovery_required`", "profile-tenure"],
+    "README.tr.md": ["yalnızca Linux", "macOS ve Windows", "`recovery_required`", "profile-tenure"],
+  }
+  for (const [file, markers] of Object.entries(platformMarkers)) {
+    const text = read(file)
+    for (const marker of markers) {
+      assert.ok(text.includes(marker), `${file} omits platform/recovery marker: ${marker}`)
+    }
+  }
+  for (const file of [
+    "AGENTS.md",
+    "packages/core/AGENTS.md",
+    "packages/opencode/README.md",
+    "packages/opencode/AGENTS.md",
+    "packages/codex/README.md",
+    "packages/codex/AGENTS.md",
+    "packages/dsh/README.md",
+    "packages/dsh/AGENTS.md",
+    "packages/pi/README.md",
+    "packages/pi/AGENTS.md",
+  ]) {
+    const text = read(file)
+    for (const marker of ["Linux-only", "macOS", "Windows", "unsupported"]) {
+      assert.ok(text.includes(marker), `${file} omits secure-read platform marker: ${marker}`)
+    }
+  }
+})
+
+test("durable Board recovery and refcounted singleton are documented", () => {
+  const recoveryMarkers = {
+    "README.md": ["refcounted runtime", "profile-tenure", "recovery_required"],
+    "README.zh-cn.md": ["带引用计数的 singleton", "profile-tenure", "recovery_required"],
+    "README.ja.md": ["参照カウント付きsingleton", "profile-tenure", "recovery_required"],
+    "README.ko.md": ["참조 카운트 singleton", "profile-tenure", "recovery_required"],
+    "README.tr.md": ["referans sayımlı singleton", "profile-tenure", "recovery_required"],
+  }
+  for (const [file, markers] of Object.entries(recoveryMarkers)) {
+    const text = read(file)
+    for (const marker of markers) {
+      assert.ok(text.includes(marker), `${file} omits Board recovery marker: ${marker}`)
+    }
+    assert.doesNotMatch(
+      text,
+      /second runtime, in the same process or another, keeps an instance-local/i,
+      `${file} must not describe every same-process runtime as a non-owner`
+    )
+  }
+  for (const file of ["AGENTS.md", "packages/pi/README.md", "packages/pi/AGENTS.md"]) {
+    const text = read(file)
+    assert.ok(text.includes("profile-tenure"), file)
+    assert.ok(text.includes("recovery_required"), file)
+    assert.doesNotMatch(text, /delete only `job-board\.lock`/i, file)
+  }
+})
+
+test("current verification lists the eval/seal sequence and records the passing browser gate", () => {
+  for (const file of [
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "packages/opencode/README.md",
+    "packages/codex/README.md",
+    "packages/dsh/README.md",
+    "packages/dsh/AGENTS.md",
+  ]) {
+    const text = read(file)
+    for (const command of [
+      "npm run test:eval -- --suite all",
+      "npm run cache:seal:offline",
+      "npm run pack:all",
+      "npm run test:packed",
+      "npm run test:browser",
+    ]) {
+      assert.ok(text.includes(command), `${file} omits final gate command: ${command}`)
+    }
+  }
+  for (const file of [
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "packages/opencode/README.md",
+    "packages/codex/README.md",
+    "packages/dsh/README.md",
+    "packages/dsh/AGENTS.md",
+  ]) {
+    const text = read(file)
+    for (const marker of [
+      "Node v24.22.3",
+      "chromium_headless_shell-1259",
+      "1 test / 1 pass / 0 fail",
+    ]) {
+      assert.ok(text.includes(marker), `${file} omits current browser evidence: ${marker}`)
+    }
+    assert.ok(!text.includes("UNPROVEN"), `${file} still marks the current browser gate unproven`)
+  }
+})
+
+test("DSH publish allowlist documentation includes the doctor bin surface", () => {
+  for (const file of ["AGENTS.md", "packages/dsh/AGENTS.md"]) {
+    const text = read(file)
+    assert.ok(text.includes("`dist/`, `bin/`, and `cordis.patch.yml`"), file)
   }
 })

@@ -6,20 +6,40 @@
  * and durable JSON persistence are owned by Core.
  */
 
+import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
 import {
+  acquireProfileOwnership,
+  assertProfileWriterWindow,
+  createArtifactStore,
+  createInvocationContext,
+  createProfileMutationQueue,
+  createTrustedResultWriter,
+  describeUnsupportedJobSnapshot,
+  fingerprintCurrentOutcome,
+  fingerprintRequestManifest,
+  inspectJobSnapshotVersion,
+  isJobBoardPersistenceDegraded,
+  isUnsupportedJobSnapshotVersionError,
   JOB_BOARD_ACK,
   JOB_BOARD_HEADING,
   JOB_BOARD_SENTINEL,
   JobBoard,
   JsonJobStore,
+  renderHostToolPolicy,
+  resolveHostCapabilities,
+  resolveHostToolPolicy,
+  sanitizePublicText,
+  unsupportedResearchNativeEntry,
+  view,
+  writeProfileWriterMarker,
 } from "../../core/src/index.js"
 import {
-  buildLegacyParallelStatus,
   buildOpenCodeJobBoardContext,
+  buildOpenCodeParallelStatus,
   buildTuiState,
   matchOpenCodePresentedOutcomes,
 } from "./job-presenters.js"
@@ -28,63 +48,102 @@ import { DURABLE_V2_SYSTEM_PROMPT } from "./durable-v2/instructions.js"
 import { getJobStorePath, getTuiStatePath } from "./job-store-paths.js"
 
 const HOST = "opencode"
-const PARALLEL_SYSTEM_PROMPT = `<Parallel_Execution>
-You have parallel execution capabilities via background tasks.
 
-## When to parallelize
-- Researching multiple items (e.g., "compare frameworks A, B, C" -> 3 parallel research tasks)
-- Exploring different parts of a codebase simultaneously
-- Implementing independent features or fixes in different files/modules
-- Any work where subtasks don't depend on each other
+/**
+ * Request-composition evidence owned by the plugin entry: the resident
+ * contract text, the registered skill count, and the MCP server names.
+ * `setupParallelV2()` keeps its single-argument production call shape (the
+ * inactive-durable guard pins it), so evidence travels beside the call instead
+ * of through an options port that could mask candidate activation.
+ */
+const requestEvidenceByContext = new WeakMap()
 
-## How to parallelize
-1. Decompose the user's request into independent subtasks
-2. Call \`task(subagent_type, description, prompt, background: true)\` for each - multiple calls in one response run in parallel
-3. Continue working on other things while they run
-4. Background task completions are automatically injected into your context via the Background Job Board - do NOT poll
-5. When all background tasks are done, synthesize their results
+export function setRequestEvidence(ctx, evidence) {
+  if (ctx === null || typeof ctx !== "object") return
+  requestEvidenceByContext.set(ctx, evidence ?? {})
+}
 
-## For dependent tasks
-If task B needs results from task A: launch A with \`background: true\`, continue other work, and when A's result appears in the Job Board, launch B with A's results in the prompt.
+function readRequestEvidence(ctx) {
+  if (ctx === null || typeof ctx !== "object") return {}
+  return requestEvidenceByContext.get(ctx) ?? {}
+}
 
-## Rules
-- Prefer \`task(..., background: true)\` for delegated work that can run independently
-- Do NOT poll running tasks. The plugin notifies you when they complete.
-- Acknowledge completed tasks from the Job Board before your final response.
-- Parallel background tasks are allowed only when their write scopes do not conflict.
-- You can launch up to 5-8 parallel tasks. For more, batch them.
-- Use \`cancel_task\` only when the user asks, or when a running lane is obsolete or wrong.
-- For trivial tasks or tiny mechanical edits, direct execution is fine.
-</Parallel_Execution>`
+/**
+ * A newer file's custody is closed: no durable write, launch admission, replay,
+ * or artifact write is possible while it stands.
+ */
+function isUnsupportedCustody(entry) {
+  return entry.storageUnsupported !== undefined
+}
 
-const PARALLEL_SYSTEM_PROMPT_V2 = `<Parallel_Execution>
-You have parallel execution capabilities via background tasks.
+/**
+ * Live persistence evidence: an initialization failure, a lost fence, or a
+ * rejected save/flush all withdraw durable admission immediately.
+ */
+function persistenceDegraded(entry) {
+  if (entry.storageUnsupported !== undefined) return true
+  if (entry.jobStore?.degraded === true) return true
+  if (entry.storageDurable !== true) return false
+  return isJobBoardPersistenceDegraded(entry.board?.diagnostics)
+}
 
-## When to parallelize
-- Researching multiple items (e.g., "compare frameworks A, B, C" -> 3 parallel research tasks)
-- Exploring different parts of a codebase simultaneously
-- Implementing independent features or fixes in different files/modules
-- Any work where subtasks don't depend on each other
+function durableAdmissionOpen(entry) {
+  return (
+    entry.owned === true &&
+    entry.ownership?.status === "owned" &&
+    entry.storageDurable === true &&
+    !persistenceDegraded(entry)
+  )
+}
 
-## How to parallelize
-1. Decompose the user's request into independent subtasks
-2. Call \`subagent(agent, description, prompt)\` for each - multiple calls in one response run in parallel; every subagent runs in the background
-3. Continue working on other things while they run
-4. Background task completions are automatically delivered to you and tracked on the Background Job Board - do NOT poll
-5. When all background tasks are done, synthesize their results
+/**
+ * Runtime capability evidence for this storage entry. Everything the adapter
+ * cannot prove stays `unknown`, and an unproven operation is refused. The
+ * projection is recomputed on every read so a post-start persistence failure
+ * withdraws durable launch admission, replay, and artifact writes.
+ */
+function resolveEntryCapabilities(entry) {
+  const durable = entry.storageDurable === true && !persistenceDegraded(entry)
+  const boardStatus = isUnsupportedCustody(entry) ? "unsupported" : durable ? "durable" : "inline"
+  return resolveHostCapabilities({
+    host: "opencode-v2",
+    hostVersion: entry.hostVersion,
+    evidence: {
+      ownership: isUnsupportedCustody(entry) ? "not-owner" : entry.ownership?.status,
+      board: {
+        status: boardStatus,
+        writable: durable,
+        artifacts: durable && entry.artifacts !== undefined,
+      },
+      hooks: {
+        "session.interrupt": entry.hostHooks?.interrupt === true,
+        // Continuation exists only through the native `subagent` follow-up
+        // surface, and only a real host session ID observed on that surface
+        // proves it. A prompt/text reference is never evidence.
+        "session.followup": entry.hostHooks?.followup === true ? true : undefined,
+      },
+      activation: { tools: entry.hostHooks?.tools === true },
+    },
+  })
+}
 
-## For dependent tasks
-If task B needs results from task A: launch A with \`subagent(...)\`, continue other work, and when A's result appears in the Job Board, launch B with A's results in the prompt.
-
-## Rules
-- Prefer \`subagent(...)\` for delegated work that can run independently
-- Do NOT poll running tasks. Completion notifications arrive automatically.
-- Acknowledge completed tasks from the Job Board before your final response.
-- Parallel background tasks are allowed only when their write scopes do not conflict.
-- You can launch up to 5-8 parallel tasks. For more, batch them.
-- Use \`cancel_task\` only when the user asks, or when a running lane is obsolete or wrong.
-- For trivial tasks or tiny mechanical edits, direct execution is fine.
-</Parallel_Execution>`
+/** The specialized refusal for native admission while custody is unsupported. */
+function unsupportedCustodyError(entry) {
+  const error = new Error(
+    entry.storageUnsupported?.message ??
+      "This Job Board was written by a newer OmAgents Core and cannot admit launches"
+  )
+  error.code = "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION"
+  error.version = entry.storageUnsupported?.version
+  return error
+}
+// Both OpenCode generations share one authored policy. Core renders it per
+// generation so the V1 `task(..., background: true)` spelling and the V2 native
+// `subagent` spelling can never drift apart again.
+const PARALLEL_SYSTEM_PROMPT = renderHostToolPolicy(resolveHostToolPolicy({ host: "opencode-v1" }))
+const PARALLEL_SYSTEM_PROMPT_V2 = renderHostToolPolicy(
+  resolveHostToolPolicy({ host: "opencode-v2" })
+)
 
 const PS_COMMAND_TEMPLATE =
   "List all background tasks for the current session. Use the parallel_status tool to get the current status, then display as a concise table with columns: Alias | Agent | Status | Elapsed | Description. If no tasks are running, say 'No background tasks.'"
@@ -207,6 +266,106 @@ function reportAdapterDiagnostic(entry, { code, message }) {
   if (diagnostics.length > MAX_ADAPTER_DIAGNOSTICS) diagnostics.shift()
 }
 
+const TENURE_LOST_CODE = "ERR_OPENCODE_PROFILE_TENURE_LOST"
+
+/**
+ * Fence every durable OpenCode Board save/flush with the profile tenure.
+ *
+ * Core's `JobBoard` calls its store directly, so without this wrapper a runtime
+ * that lost custody could keep replacing the owner's profile file and could keep
+ * treating `flush()` as durable evidence. Each admitted save re-verifies the
+ * tenure; the first verification or write failure is sticky, records one
+ * bounded adapter diagnostic, withdraws durable admission immediately, and can
+ * never touch the owner's file again. There is no takeover and no second writer.
+ */
+function createFencedJobStore(store, ownership, entry) {
+  let failure
+  let tail = Promise.resolve()
+  const record = (operation, error) => {
+    failure ??= error
+    reportAdapterDiagnostic(entry, {
+      code: TENURE_LOST_CODE,
+      message: `Profile tenure is no longer provable; durable Job Board ${operation} is closed`,
+    })
+  }
+  const assertFence = async () => {
+    if (failure !== undefined) throw failure
+    try {
+      await ownership.verify()
+    } catch (error) {
+      record("verify", error)
+      throw failure
+    }
+  }
+  const settle = async () => {
+    while (true) {
+      const pending = tail
+      await pending
+      if (pending === tail) return
+    }
+  }
+
+  return {
+    get filePath() {
+      return store.filePath
+    },
+    get diagnostics() {
+      return store.diagnostics
+    },
+    get degraded() {
+      return failure !== undefined
+    },
+    async load() {
+      await assertFence()
+      return store.load()
+    },
+    save(snapshot) {
+      const admitted = tail.then(async () => {
+        if (failure !== undefined) throw failure
+        try {
+          await ownership.verify()
+        } catch (error) {
+          record("verify", error)
+          throw failure
+        }
+        try {
+          await store.save(snapshot)
+        } catch (error) {
+          record("write", error)
+          throw failure
+        }
+      })
+      tail = admitted.then(
+        () => {},
+        () => {}
+      )
+      return admitted
+    },
+    async flush() {
+      await settle()
+      await assertFence()
+      try {
+        await store.flush()
+      } catch (error) {
+        record("flush", error)
+        throw failure
+      }
+    },
+    async close() {
+      // Drain every admitted save before the underlying writer closes, so a
+      // concurrent commit never becomes a spurious "closed store" failure. The
+      // entry owns tenure release; a fenced store never rewrites lost evidence.
+      await settle()
+      if (failure !== undefined) return
+      try {
+        await store.close()
+      } catch {
+        // Board.close() reports its own persistence failure.
+      }
+    },
+  }
+}
+
 function recordLegacyPresentation(entry, parentSessionId, presented) {
   if (presented.length === 0) return
   const presentations = (entry.legacyPresentations ||= new Map())
@@ -229,21 +388,102 @@ function clearLegacyPresentation(entry, parentSessionId) {
   entry.legacyPresentations?.delete(parentSessionId)
 }
 
+/**
+ * Forget only the exact presented fingerprints one acknowledgement attempt
+ * consumed. Evidence a later primary recorded during the asynchronous attempt
+ * must survive, so a whole-parent clear would drop unacknowledged outcomes.
+ */
+function forgetLegacyPresentation(entry, parentSessionId, entries) {
+  const jobs = entry.legacyPresentations?.get(parentSessionId)
+  if (!jobs) return
+  for (const { jobId, fingerprint } of entries ?? []) {
+    const fingerprints = jobs.get(jobId)
+    if (!fingerprints) continue
+    fingerprints.delete(fingerprint)
+    if (fingerprints.size === 0) jobs.delete(jobId)
+  }
+  if (jobs.size === 0) entry.legacyPresentations.delete(parentSessionId)
+}
+
 function clearAllLegacyPresentations(entry) {
   entry.legacyPresentations?.clear()
 }
 
-function acknowledgeLegacyPresentation(entry, parentSessionId) {
+/**
+ * Heuristic acknowledgement is a durable transition, not an in-memory label.
+ *
+ * Tenure is revalidated (and any previously queued write confirmed) immediately
+ * before the mutation, and the acknowledgement's own fenced write is confirmed
+ * afterwards. On any failure the unacknowledged notification state is restored
+ * for exactly the fingerprints this runtime acknowledged, the runtime-presented
+ * evidence is cleared, and no durable acknowledgement is claimed.
+ */
+function fencedPersistenceAvailable(entry) {
+  return entry.jobStore?.degraded !== true && !persistenceDegraded(entry)
+}
+
+async function confirmLegacyDurability(entry) {
+  if (!fencedPersistenceAvailable(entry)) return false
+  try {
+    await entry.ownership?.verify?.()
+  } catch {
+    return false
+  }
+  if (entry.storageDurable === true) {
+    try {
+      await entry.board.flush()
+    } catch {
+      return false
+    }
+  }
+  return fencedPersistenceAvailable(entry)
+}
+
+async function commitLegacyAcknowledgement(entry, parentSessionId, entries) {
+  if (entries.length === 0) return []
+  if (!(await confirmLegacyDurability(entry))) return []
+  const acknowledged = entry.board.acknowledgePresentedOutcomes(parentSessionId, entries)
+  if (acknowledged.length === 0) return []
+  try {
+    await entry.board.flush()
+  } catch {
+    try {
+      entry.board.restorePresentedOutcomes?.(parentSessionId, acknowledged)
+    } catch {
+      // The public restore never depends on durable success.
+    }
+    try {
+      // Best effort: persist the rollback so the durable record also stops
+      // claiming the unconfirmed acknowledgement.
+      await entry.board.flush()
+    } catch {
+      // Persistence is already failing; the public state is restored above.
+    }
+    return []
+  }
+  return acknowledged
+}
+
+async function acknowledgeLegacyPresentation(entry, parentSessionId) {
   const jobs = entry.legacyPresentations?.get(parentSessionId)
   if (!jobs) return []
   const entries = [...jobs].flatMap(([jobId, fingerprints]) =>
     [...fingerprints].map((fingerprint) => ({ jobId, fingerprint }))
   )
   try {
-    return entry.board.acknowledgePresentedOutcomes(parentSessionId, entries)
+    return await commitLegacyAcknowledgement(entry, parentSessionId, entries)
   } finally {
-    clearLegacyPresentation(entry, parentSessionId)
+    forgetLegacyPresentation(entry, parentSessionId, entries)
   }
+}
+
+/** The deprecated `session.idle` fallback acknowledges the parent's injected set. */
+async function acknowledgeLegacyInjected(entry, parentSessionId) {
+  const entries = entry.board
+    .list({ parentSessionId })
+    .filter((job) => job.notificationState === "injected")
+    .map((job) => ({ jobId: job.id, fingerprint: fingerprintCurrentOutcome(job) }))
+  return commitLegacyAcknowledgement(entry, parentSessionId, entries)
 }
 
 function getBoardEntry(ctx) {
@@ -264,12 +504,95 @@ function getBoardEntry(ctx) {
   const filePath = path.resolve(ctx?.omagents?.jobStorePath || getJobStorePath())
   if (boardEntriesByPath.has(filePath)) return boardEntriesByPath.get(filePath)
 
+  // OpenCode has no compatible legacy cross-process lock. Older and newer
+  // writers must not run concurrently; a confirmed maintenance window is the
+  // documented upgrade/downgrade boundary.
+  const storageRoot = path.dirname(filePath)
+  const profileId = crypto.createHash("sha256").update(storageRoot).digest("hex")
+  const mutationQueue = createProfileMutationQueue()
   const entry = {
     filePath,
+    profileId,
+    mutationQueue,
     owned: true,
-    promise: JobBoard.open({ store: new JsonJobStore({ filePath }) }),
     references: 0,
+    hostVersion: ctx?.omagents?.hostVersion,
+    hostHooks: {
+      interrupt: typeof ctx?.session?.interrupt === "function",
+      tools: typeof ctx?.tool?.transform === "function",
+    },
   }
+  entry.promise = (async () => {
+    const ownership = await acquireProfileOwnership({
+      lockDirectory: path.join(storageRoot, "profile-tenure"),
+    })
+    entry.ownership = ownership
+    if (ownership.status === "owned") {
+      // Identify a newer snapshot read-only *before* any writer-window check, so
+      // the specialized unsupported diagnosis is never hidden behind a missing
+      // or different writer marker. Nothing is written on this path.
+      const inspected = await inspectJobSnapshotVersion(filePath)
+      if (inspected.status === "unsupported") {
+        const described = describeUnsupportedJobSnapshot(inspected)
+        entry.storageUnsupported = described
+        entry.storageDurable = false
+        entry.inlineOnly = true
+        await ownership.close?.()
+        entry.ownership = undefined
+        return new JobBoard({ profileId, mutationQueue })
+      }
+      try {
+        // Older OpenCode writers have no tenure. Upgrading or downgrading the
+        // writer protocol requires an externally confirmed maintenance window.
+        await assertProfileWriterWindow({
+          boardPath: filePath,
+          host: HOST,
+          confirmMaintenanceWindow: process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW === "1",
+        })
+      } catch (error) {
+        if (error?.code !== "ERR_PROFILE_WRITER_UNSUPPORTED") throw error
+        reportAdapterDiagnostic(entry, {
+          code: "ERR_OPENCODE_WRITER_WINDOW_REQUIRED",
+          message:
+            "OpenCode profile writer upgrade requires a confirmed maintenance window; using an inline-only Board",
+        })
+        await ownership.close?.()
+        entry.ownership = undefined
+        entry.storageDurable = false
+        entry.inlineOnly = true
+        return new JobBoard({ profileId, mutationQueue })
+      }
+    }
+    if (ownership.status !== "owned" || entry.inlineOnly) {
+      // A non-owner keeps an in-memory, inline-only Board for its own unkeyed
+      // children and never opens the durable profile file.
+      entry.storageDurable = false
+      entry.inlineOnly = true
+      return new JobBoard({ profileId, mutationQueue })
+    }
+    const fencedStore = createFencedJobStore(new JsonJobStore({ filePath }), ownership, entry)
+    entry.jobStore = fencedStore
+    const board = await JobBoard.open({
+      store: fencedStore,
+      profileId,
+      mutationQueue,
+      ownership,
+    })
+    await board.adoptLegacyJobs({ profileId, host: HOST })
+    await writeProfileWriterMarker({ boardPath: filePath, host: HOST })
+    entry.artifacts = createArtifactStore({
+      root: path.join(storageRoot, "artifacts"),
+      ownership,
+      mutationQueue,
+      authorize: { job: (owner) => board.get(owner.jobId) },
+    })
+    entry.resultWriter = createTrustedResultWriter({
+      host: HOST,
+      profileId,
+      kind: "runner",
+    })
+    return board
+  })()
   boardEntriesByPath.set(filePath, entry)
   return entry
 }
@@ -280,19 +603,73 @@ function acquireBoardRuntime(entry, ctx, query) {
   entry.runtimePromise ??= entry.promise
     .then(async (board) => {
       entry.board = board
-      entry.storageDurable = entry.owned
+      entry.storageDurable ??= entry.owned && entry.ownership?.status === "owned"
       entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
-      try {
-        await board.reconcile({ query })
-      } catch (error) {
-        warnIfDebug("[omagents] job recovery failed:", error.message)
+      // A newer snapshot is never reconciled: unknown jobs are not replayed.
+      if (entry.storageUnsupported === undefined) {
+        try {
+          await board.reconcile({ query })
+        } catch (error) {
+          warnIfDebug("[omagents] job recovery failed:", error.message)
+        }
+      } else {
+        reportAdapterDiagnostic(entry, {
+          code: "ERR_OPENCODE_JOB_STORE_UNSUPPORTED_VERSION",
+          message: entry.storageUnsupported.message,
+        })
       }
-      return { board }
+      return { board, entry }
     })
-    .catch((error) => {
+    .catch(async (error) => {
+      // A newer Core owns the file. That is not corruption and not an empty
+      // Board: preserve the bytes, keep custody unsupported, and refuse durable
+      // writes, launch admission, replay, and artifact writes.
+      const unsupportedSnapshot = isUnsupportedJobSnapshotVersionError(error)
+      if (unsupportedSnapshot) {
+        const described = describeUnsupportedJobSnapshot(error)
+        entry.storageUnsupported = described
+        entry.storageDurable = false
+        entry.inlineOnly = true
+        try {
+          await entry.artifacts?.close()
+        } catch {
+          // Preserve the original initialization failure.
+        }
+        entry.artifacts = undefined
+        try {
+          await entry.ownership?.close?.()
+        } catch {
+          // Preserve the original initialization failure.
+        }
+        entry.ownership = undefined
+        const board = new JobBoard({
+          profileId: entry.profileId,
+          mutationQueue: entry.mutationQueue,
+        })
+        entry.board = board
+        reportAdapterDiagnostic(entry, {
+          code: "ERR_OPENCODE_JOB_STORE_UNSUPPORTED_VERSION",
+          message: described.message,
+        })
+        entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
+        return { board, entry, unsupportedSnapshot: described }
+      }
+
       // An unreadable store must not reject every model-context transformation.
       warnIfDebug("[omagents] job store initialization failed:", error.message)
-      const board = new JobBoard()
+      try {
+        await entry.artifacts?.close()
+      } catch {
+        // Preserve the original initialization failure.
+      }
+      entry.artifacts = undefined
+      try {
+        await entry.ownership?.close?.()
+      } catch {
+        // Preserve the original initialization failure.
+      }
+      entry.ownership = undefined
+      const board = new JobBoard({ profileId: entry.profileId })
       entry.board = board
       entry.storageDurable = false
       reportAdapterDiagnostic(entry, {
@@ -301,7 +678,7 @@ function acquireBoardRuntime(entry, ctx, query) {
           "Job store initialization failed; using best-effort in-memory Board records that are not durable",
       })
       entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
-      return { board }
+      return { board, entry }
     })
   return { entry, ready: entry.runtimePromise, tuiStatePath: entry.tuiStatePath }
 }
@@ -449,7 +826,8 @@ async function attachCandidateHost(runtime, host) {
     onDiagnostic: (diagnostic) => reportCandidateDiagnostic(entry, diagnostic),
   })
   const requireDurable = () => {
-    if (entry.storageDurable !== true) throw durableStoreRequiredError()
+    // Live evidence: a post-start persistence failure closes durable admission.
+    if (!durableAdmissionOpen(entry)) throw durableStoreRequiredError()
   }
   entry.candidateController = {
     async activate(parentSessionId) {
@@ -544,12 +922,65 @@ async function releaseBoardRuntime(runtime) {
       await entry.candidateController?.dispose()
       await board.close()
     } finally {
-      if (boardEntriesByPath.get(entry.filePath) === entry) {
-        boardEntriesByPath.delete(entry.filePath)
+      try {
+        await entry.artifacts?.close()
+      } finally {
+        try {
+          await entry.ownership?.close?.()
+        } catch {
+          // The profile tenure is cleaned up by the next maintenance window.
+        } finally {
+          if (boardEntriesByPath.get(entry.filePath) === entry) {
+            boardEntriesByPath.delete(entry.filePath)
+          }
+        }
       }
     }
   })()
   await entry.closingPromise
+}
+
+function sessionIdFromToolContext(context) {
+  const id =
+    context?.sessionID ??
+    context?.session?.id ??
+    context?.session?.sessionID ??
+    context?.info?.sessionID
+  return typeof id === "string" && id.length > 0 ? id : undefined
+}
+
+function sessionInvocation(entry, parentSessionId) {
+  const profileId = entry?.profileId ?? entry?.board?.profileId
+  if (!parentSessionId || !profileId) return undefined
+  return createInvocationContext({
+    principal: {
+      host: HOST,
+      profileId,
+      sessionId: parentSessionId,
+      kind: "local",
+    },
+    scope: { host: HOST, profileId, parentSessionId },
+  })
+}
+
+async function readArtifact(entry, args = {}, parentSessionId) {
+  const invocation = sessionInvocation(entry, parentSessionId)
+  if (!invocation || !entry.artifacts) {
+    return "Error: artifact reads require a real session-scoped invocation."
+  }
+  try {
+    const read = await entry.artifacts.readArtifact(
+      {
+        artifactId: args.artifact_id,
+        offsetBytes: args.offset_bytes ?? 0,
+        maxBytes: args.max_bytes ?? 65536,
+      },
+      invocation
+    )
+    return read.bytes.toString("utf8")
+  } catch (error) {
+    return `Error reading artifact: ${sanitizePublicText(error.message)}`
+  }
 }
 
 function findJob(board, idOrAlias) {
@@ -561,6 +992,16 @@ function findHostJob(board, hostTaskId) {
 }
 
 function registerLaunch(board, hostTaskId, parentSessionId, agent, description) {
+  if (typeof board.bindHostTask === "function") {
+    return board.bindHostTask({
+      host: HOST,
+      hostTaskId,
+      parentSessionId,
+      agent,
+      description,
+      attemptId: hostTaskId,
+    })
+  }
   return board.registerLaunch({
     host: HOST,
     hostTaskId,
@@ -793,13 +1234,15 @@ function updateBoardPart(parts, boardText, { cloneReferencePart = false } = {}) 
   return { updated: true, contextText: ownedAfter ? ownedAfter.text : "" }
 }
 
-function injectBoardIntoParts(board, sessionID, parts, { cloneReferencePart = false } = {}) {
-  const boardText = buildOpenCodeJobBoardContext(board, sessionID)
+function injectBoardIntoParts(entry, board, sessionID, parts, { cloneReferencePart = false } = {}) {
+  const invocation = sessionInvocation(entry, sessionID)
+  if (!invocation) return
+  const boardText = buildOpenCodeJobBoardContext(board, invocation)
   const { updated, contextText } = updateBoardPart(parts, boardText, { cloneReferencePart })
   if (!updated) return
   const injectedIds = board
     .listPendingOutcomes(sessionID)
-    .filter((job) => contextText.includes(`- ${job.alias} / ${job.hostTaskId} /`))
+    .filter((job) => contextText.includes(`- ${job.alias} / ${job.id} /`))
     .map((job) => job.id)
   if (injectedIds.length > 0) board.markInjected(injectedIds)
 }
@@ -818,14 +1261,20 @@ async function injectCurrentBoardIntoParts({ board, entry, parentSessionId, part
       await board.flush()
     } catch {
       clearLegacyPresentation(entry, parentSessionId)
-      return []
+      return { presented: [], contextText: "" }
     }
+  }
+
+  const invocation = sessionInvocation(entry, parentSessionId)
+  if (!invocation) {
+    clearLegacyPresentation(entry, parentSessionId)
+    return { presented: [], contextText: "" }
   }
 
   let updated
   let contextText
   try {
-    const boardText = buildOpenCodeJobBoardContext(board, parentSessionId, capture)
+    const boardText = buildOpenCodeJobBoardContext(board, invocation, capture)
     ;({ updated, contextText } = updateBoardPart(parts, boardText))
   } catch (error) {
     clearLegacyPresentation(entry, parentSessionId)
@@ -833,19 +1282,120 @@ async function injectCurrentBoardIntoParts({ board, entry, parentSessionId, part
   }
   if (!updated) {
     clearLegacyPresentation(entry, parentSessionId)
-    return []
+    return { presented: [], contextText: "" }
   }
 
   let presented
   try {
-    const matches = matchOpenCodePresentedOutcomes(capture, contextText)
+    const matches = matchOpenCodePresentedOutcomes(capture, contextText, invocation)
     presented = board.observePresentedOutcomes(parentSessionId, matches)
   } catch {
     clearLegacyPresentation(entry, parentSessionId)
-    return []
+    return { presented: [], contextText: "" }
   }
   recordLegacyPresentation(entry, parentSessionId, presented)
-  return presented
+  return { presented, contextText }
+}
+
+const PARALLEL_PROMPT_MARKER = "omagents:opencode-parallel-prompt"
+const STATE_NOTE_MARKER = "omagents:opencode-state-preservation"
+
+/**
+ * Contract evidence is read back from the text actually assembled into this
+ * request — the guided bootstrap carried by a message part, the parallel system
+ * prompt, and the state-preservation note — instead of from a static
+ * expectation. A request kind that carries none of them reports `unknown`.
+ */
+function contractEvidence(event, evidence) {
+  const messages = Array.isArray(event?.messages) ? event.messages : []
+  const system = Array.isArray(event?.system) ? event.system : []
+  const texts = []
+  let marker
+
+  for (const message of messages) {
+    for (const part of message?.content ?? []) {
+      if (
+        typeof evidence.contractMarker === "string" &&
+        typeof part?.text === "string" &&
+        part.text.startsWith(evidence.contractMarker)
+      ) {
+        texts.push(part.text)
+        marker ??= evidence.contractMarker
+      }
+    }
+  }
+  if (system.some((part) => part?.type === "text" && part.text === PARALLEL_SYSTEM_PROMPT_V2)) {
+    texts.push(PARALLEL_SYSTEM_PROMPT_V2)
+    marker ??= PARALLEL_PROMPT_MARKER
+  }
+  if (
+    typeof evidence.stateNote === "string" &&
+    system.some((part) => part?.type === "text" && part.text === evidence.stateNote)
+  ) {
+    texts.push(evidence.stateNote)
+    marker ??= STATE_NOTE_MARKER
+  }
+
+  if (texts.length === 0 || marker === undefined) return undefined
+  return { marker, version: 1, text: texts.join("\n\n") }
+}
+
+/**
+ * Publish request-manifest evidence for the request about to be sent. The
+ * manifest is never injected: only this side channel sees it. A manifest
+ * failure can never fail the model request.
+ */
+function publishRequestManifest({ entry, ctx, evidence, event, board }) {
+  const observe = ctx?.omagents?.onRequestManifest
+  if (typeof observe !== "function") return
+  try {
+    const manifest = fingerprintRequestManifest({
+      host: "opencode-v2",
+      hostVersion: entry.hostVersion,
+      capabilities: resolveEntryCapabilities(entry),
+      cwd: ctx?.location?.project?.directory ?? ctx?.location?.directory,
+      contract: contractEvidence(event, evidence),
+      board,
+      messages: event.messages,
+      skills: evidence.skills,
+      mcp: evidence.mcp,
+    })
+    observe(manifest)
+  } catch (error) {
+    warnIfDebug("[omagents] request manifest failed:", error.message)
+  }
+}
+
+/**
+ * Continuation is proven only from authoritative host evidence: the completed
+ * native call identifies the same session, that session is an existing native
+ * child this adapter registered on the Board, and the host session surface
+ * resolves it. A fabricated, failed, or unresolved ID never opens the gate.
+ */
+async function proveNativeContinuation({ board, ctx, entry, sessionID, result }) {
+  if (entry.hostHooks?.followup === true) return
+  // A known native child of this adapter is the only continuation target.
+  if (!findHostJob(board, sessionID)) return
+  // The completed call must carry the same structured session identity; text
+  // parsing is never continuation proof.
+  const resultSessionID =
+    (typeof result?.metadata?.sessionID === "string" && result.metadata.sessionID) ||
+    (typeof result?.output?.sessionID === "string" && result.output.sessionID) ||
+    undefined
+  if (resultSessionID !== sessionID) return
+  if (typeof ctx?.session?.get !== "function") return
+  let response
+  try {
+    response = await ctx.session.get({ sessionID })
+  } catch {
+    return
+  }
+  if (response === null || typeof response !== "object" || Array.isArray(response)) return
+  if (response.error != null || response.response?.ok === false) return
+  const session = "data" in response ? response.data : response
+  if (session === null || typeof session !== "object" || Array.isArray(session)) return
+  if (typeof session.id === "string" && session.id !== sessionID) return
+  ;(entry.hostHooks ||= {}).followup = true
 }
 
 /**
@@ -856,6 +1406,7 @@ export function createParallelHooks(ctx) {
   const { client } = ctx || {}
   const pendingCalls = new Map()
   const runtime = createBoardRuntime(ctx, (job) => queryV1Session(client, job))
+  const entry = runtime.entry
 
   try {
     ensureBackgroundSubagentsEnv()
@@ -933,7 +1484,7 @@ export function createParallelHooks(ctx) {
         output.messages[0]?.sessionID ||
         _input?.sessionID ||
         undefined
-      injectBoardIntoParts(board, sessionID, lastUser.parts, { cloneReferencePart: true })
+      injectBoardIntoParts(entry, board, sessionID, lastUser.parts, { cloneReferencePart: true })
     },
 
     event: async ({ event }) => {
@@ -1010,19 +1561,60 @@ export function createParallelHooks(ctx) {
     tool: {
       parallel_status: {
         description:
-          "Check the status of all background tasks for the current session. Returns a JSON summary of all tracked background jobs including their state (running/completed/error), elapsed time, and result summaries.",
-        args: {
-          session_id: {
-            type: "string",
-            description: "Optional session ID. If not provided, returns all jobs.",
-          },
-        },
-        async execute(args) {
-          const { board } = await runtime.ready
-          return JSON.stringify(buildLegacyParallelStatus(board, args.session_id), null, 2)
+          "Check the status of background tasks for the current session. Returns the shared public job projection for every retained record, including execution and notification state, elapsed time, bounded result previews, artifact references, and sanitized diagnostics.",
+        args: {},
+        async execute(args, context) {
+          const { board, entry } = await runtime.ready
+          const invocation = sessionInvocation(entry, sessionIdFromToolContext(context))
+          if (!invocation) {
+            return "Error: parallel_status requires a real session-scoped invocation."
+          }
+          return JSON.stringify(buildOpenCodeParallelStatus(board, invocation), null, 2)
         },
       },
 
+      read_artifact: {
+        description:
+          "Read one authorized result artifact by opaque ID. Every call re-checks the job scope, offsets are byte-based, and a single read returns at most 65536 bytes.",
+        args: {
+          artifact_id: {
+            type: "string",
+            description: "Opaque ArtifactRef id from parallel_status.",
+          },
+          offset_bytes: {
+            type: "number",
+            description: "Non-negative byte offset. Defaults to 0.",
+          },
+          max_bytes: {
+            type: "number",
+            description: "Maximum bytes to read (1-65536). Defaults to 65536.",
+          },
+        },
+        async execute(args, context) {
+          const { entry } = await runtime.ready
+          return readArtifact(entry, args, sessionIdFromToolContext(context))
+        },
+      },
+
+      research_dispatch: {
+        description:
+          "Trusted Deep Research dispatch. OpenCode starts native subagents only through the model-invoked subagent tool, so this host cannot provide the durable pre-start research lease barrier and reports an explicit unsupported capability without reading a plan or starting work.",
+        args: {
+          run_id: { type: "string", description: "Research run identity." },
+          dispatch_id: { type: "string", description: "Research dispatch identity." },
+        },
+        async execute() {
+          return JSON.stringify(
+            unsupportedResearchNativeEntry({
+              host: "opencode",
+              reason:
+                "OpenCode native subagents start from the model tools surface; a durable pre-start research lease barrier is unavailable",
+            }),
+            null,
+            2
+          )
+        },
+      },
       cancel_task: {
         description:
           "Cancel a running background task by its task ID or alias. Aborts the underlying session.",
@@ -1032,25 +1624,50 @@ export function createParallelHooks(ctx) {
             description: "The task ID or alias of the background task to cancel.",
           },
         },
-        async execute(args) {
+        async execute(args, context) {
           const id = args.task_id
           if (!id) return "Error: task_id is required."
-          const { board } = await runtime.ready
+          const { board, entry } = await runtime.ready
+          const invocation = sessionInvocation(entry, sessionIdFromToolContext(context))
           const job = findJob(board, id)
-          if (!job) return `Error: No background task found with ID or alias '${id}'.`
+          const projected =
+            invocation && job
+              ? (() => {
+                  try {
+                    return view(job, invocation, { now: board.now() })
+                  } catch {
+                    return undefined
+                  }
+                })()
+              : undefined
+          if (!job || !projected) {
+            return `Error: No background task found with ID or alias '${id}'.`
+          }
           if (job.executionState !== "running") {
-            return `Task '${job.alias}' is already in state: ${job.executionState}.`
+            return `Task '${projected.alias}' is already in state: ${job.executionState}.`
           }
           if (typeof client?.session?.abort !== "function") {
-            return `Error cancelling task '${job.alias}': OpenCode session abort is unavailable.`
+            return `Error cancelling task '${projected.alias}': OpenCode session abort is unavailable.`
           }
 
           try {
             await client.session.abort({ path: { id: job.hostTaskId } })
             board.requestCancellation(job.id)
-            return `Cancellation requested for task '${job.alias}' (${job.hostTaskId}).`
+            // Reauthorize after the awaited side effect before returning a body.
+            const current = board.get(job.id)
+            const after = current
+              ? (() => {
+                  try {
+                    return view(current, invocation, { now: board.now() })
+                  } catch {
+                    return undefined
+                  }
+                })()
+              : undefined
+            if (!after) return `Error: No background task found with ID or alias '${id}'.`
+            return `Cancellation requested for task '${after.alias}'.`
           } catch (error) {
-            return `Error cancelling task '${job.alias}': ${error.message}`
+            return `Error cancelling task '${projected.alias}': ${sanitizePublicText(error.message)}`
           }
         },
       },
@@ -1101,7 +1718,7 @@ function classifyV2Interruption(reason) {
   return "interrupted"
 }
 
-function handleV2Event(board, pendingCalls, event, tuiStatePath, { acknowledgeIdle } = {}) {
+async function handleV2Event(board, pendingCalls, event, tuiStatePath, { acknowledgeIdle } = {}) {
   const type = event?.type
   if (typeof type !== "string") return
   const data = event.data && typeof event.data === "object" ? event.data : {}
@@ -1113,7 +1730,7 @@ function handleV2Event(board, pendingCalls, event, tuiStatePath, { acknowledgeId
     if (job) {
       if (job.executionState === "running") markHostTerminal(board, sessionID, "completed")
     } else {
-      acknowledgeIdle?.(sessionID)
+      await acknowledgeIdle?.(sessionID)
     }
     return
   }
@@ -1168,9 +1785,12 @@ export async function setupParallelV2(ctx, options = {}) {
   }
 
   const pendingCalls = new Map()
+  const evidence = readRequestEvidence(ctx)
   const runtime = createBoardRuntime(ctx, (job) => queryV2Session(ctx, job))
   const { board } = await runtime.ready
   const entry = runtime.entry
+  // A live reader: durable admission and artifact support can be withdrawn later.
+  options.onCapabilities?.(() => resolveEntryCapabilities(entry))
   const hasCandidateOption = Object.hasOwn(options, "candidateHost")
   const candidateAttachment = hasCandidateOption
     ? await attachCandidateHost({ entry, board }, options.candidateHost)
@@ -1185,6 +1805,7 @@ export async function setupParallelV2(ctx, options = {}) {
   }
 
   let closed = false
+  const continuationCalls = new Map()
   const parentTails = new Map()
   const pendingHumanTurns = (entry.pendingHumanTurns ||= new Map())
   const pendingHumanPasses = (entry.pendingHumanPasses ||= new Map())
@@ -1194,7 +1815,7 @@ export async function setupParallelV2(ctx, options = {}) {
   const forkCopiedMessageIds = (entry.forkCopiedMessageIds ||= new Map())
   const forkBoundaries = (entry.forkBoundaries ||= new Map())
 
-  function acknowledgeLegacyIdle(parentSessionId) {
+  async function acknowledgeLegacyIdle(parentSessionId) {
     if (closed || isCandidateParent(board, parentSessionId)) return []
     return acknowledgeLegacyPresentation(entry, parentSessionId)
   }
@@ -1460,7 +2081,7 @@ export async function setupParallelV2(ctx, options = {}) {
     }
   }
 
-  function routeV2Event(event) {
+  async function routeV2Event(event) {
     const type = event?.type
     if (typeof type !== "string") return
     const data = event?.data && typeof event.data === "object" ? event.data : {}
@@ -1590,7 +2211,7 @@ export async function setupParallelV2(ctx, options = {}) {
       return
     }
     if (type === "session.idle" && (candidateParent || candidateJob)) {
-      if (!candidateParent) board.acknowledgeInjected(sessionID)
+      if (!candidateParent) await acknowledgeLegacyInjected(entry, sessionID)
       if (job?.executionState === "running") {
         observeCandidateWork(markV2Terminal(sessionID, "completed"))
       }
@@ -1631,20 +2252,42 @@ export async function setupParallelV2(ctx, options = {}) {
     ) {
       clearLegacyPresentation(entry, sessionID)
     }
-    handleV2Event(board, pendingCalls, event, runtime.tuiStatePath, {
+    await handleV2Event(board, pendingCalls, event, runtime.tuiStatePath, {
       acknowledgeIdle: acknowledgeLegacyIdle,
     })
   }
 
-  await ctx.tool.hook("execute.before", (event) => {
+  // Compaction and generate requests carry the same resident contract and no
+  // Board note. Publishing their manifest keeps cache evidence complete while
+  // leaving their message history untouched.
+  for (const hookName of ["compaction", "generate"]) {
     try {
-      if (event.tool !== "subagent") return
+      await ctx.session.hook(hookName, (event) => {
+        publishRequestManifest({ entry, ctx, evidence, event })
+      })
+    } catch (error) {
+      warnIfDebug("[omagents] request manifest hook registration failed:", error.message)
+    }
+  }
+
+  await ctx.tool.hook("execute.before", (event) => {
+    if (event.tool !== "subagent") return
+    // Unsupported custody refuses native admission before the child can start.
+    // This throw is deliberately outside the diagnostic try/catch: swallowing it
+    // would let the host launch a child this adapter cannot durably represent.
+    if (isUnsupportedCustody(entry)) throw unsupportedCustodyError(entry)
+    try {
       const args = event.input
       if (!args || typeof args !== "object") return
       // A sessionID continuation is another round of an existing native child.
       // Keep its original terminal Board record sticky; native completion delivery
       // owns later rounds and historical notices must not reactivate old jobs.
-      if (typeof args.sessionID === "string" && args.sessionID.length > 0) return
+      // The claimed session is unverified here, so it only becomes continuation
+      // evidence after the host completes the call for that exact session.
+      if (typeof args.sessionID === "string" && args.sessionID.length > 0) {
+        continuationCalls.set(event.id, args.sessionID)
+        return
+      }
       pendingCalls.set(event.id, {
         parentSessionId: event.sessionID,
         agentType: typeof args.agent === "string" ? args.agent : "general",
@@ -1656,8 +2299,29 @@ export async function setupParallelV2(ctx, options = {}) {
   })
 
   await ctx.tool.hook("execute.after", async (event) => {
+    if (event.tool === "subagent" && isUnsupportedCustody(entry)) {
+      // Defense in depth: an admission that raced the custody latch is never
+      // registered as a launch or replayed from the unsupported file.
+      pendingCalls.delete(event.id)
+      continuationCalls.delete(event.id)
+      return
+    }
     try {
       if (event.tool !== "subagent") return
+      const continuedSessionID = continuationCalls.get(event.id)
+      if (continuedSessionID !== undefined) {
+        continuationCalls.delete(event.id)
+        if (event.status === "completed") {
+          await proveNativeContinuation({
+            board,
+            ctx,
+            entry,
+            sessionID: continuedSessionID,
+            result: event.result,
+          })
+        }
+        return
+      }
       const pending = pendingCalls.get(event.id)
       if (!pending) return
       pendingCalls.delete(event.id)
@@ -1688,7 +2352,7 @@ export async function setupParallelV2(ctx, options = {}) {
         }
         return
       }
-      acknowledgeLegacyIdle(sessionID)
+      await acknowledgeLegacyIdle(sessionID)
     } catch (error) {
       warnIfDebug("[omagents] v2 idle hook failed:", error.message)
     }
@@ -1773,20 +2437,38 @@ export async function setupParallelV2(ctx, options = {}) {
       }
 
       let lastUser = null
+      let lastUserIndex = -1
       for (let index = messages.length - 1; index >= 0; index -= 1) {
         if (messages[index].role === "user") {
           lastUser = messages[index]
+          lastUserIndex = index
           break
         }
       }
-      if (!lastUser || !event.sessionID) return
-      lastUser.content = lastUser.content || []
-      await injectCurrentBoardIntoParts({
-        board,
-        entry,
-        parentSessionId: event.sessionID,
-        parts: lastUser.content,
-      })
+      let boardEvidence
+      if (lastUser) {
+        let boardText = ""
+        if (event.sessionID) {
+          lastUser.content = lastUser.content || []
+          const delivery = await injectCurrentBoardIntoParts({
+            board,
+            entry,
+            parentSessionId: event.sessionID,
+            parts: lastUser.content,
+          })
+          boardText = delivery.contextText
+        }
+        // The owned Board part lives on the last user turn. When tool results
+        // follow that turn the note is mid-history, and the manifest records the
+        // real index instead of claiming a request tail.
+        boardEvidence = {
+          placement: "final-user-turn",
+          text: boardText,
+          messageIndex: lastUserIndex,
+          messageCount: messages.length,
+        }
+      }
+      publishRequestManifest({ entry, ctx, evidence, event, board: boardEvidence })
     } catch (error) {
       warnIfDebug("[omagents] v2 context hook failed:", error.message)
     }
@@ -1797,7 +2479,7 @@ export async function setupParallelV2(ctx, options = {}) {
     try {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
         try {
-          routeV2Event(event)
+          await routeV2Event(event)
         } catch (error) {
           warnIfDebug("[omagents] v2 event handling failed:", error.message)
         }
@@ -1812,30 +2494,59 @@ export async function setupParallelV2(ctx, options = {}) {
   })()
 
   await ctx.tool.transform((editor) => {
+    try {
+      editor.add({
+        name: "research_dispatch",
+        description:
+          "Trusted Deep Research dispatch. OpenCode cannot provide the durable pre-start research lease barrier and reports an explicit unsupported capability without reading a plan or starting work.",
+        input: {
+          type: "object",
+          properties: {
+            run_id: { type: "string", description: "Research run identity." },
+            dispatch_id: { type: "string", description: "Research dispatch identity." },
+          },
+          additionalProperties: false,
+        },
+        execute: async () => ({
+          content: JSON.stringify(
+            unsupportedResearchNativeEntry({
+              host: "opencode",
+              reason:
+                "OpenCode native subagents start from the model tools surface; a durable pre-start research lease barrier is unavailable",
+            }),
+            null,
+            2
+          ),
+        }),
+      })
+    } catch (error) {
+      warnIfDebug("[omagents] v2 research tool registration failed:", error.message)
+    }
     editor.add({
       name: "parallel_status",
       description:
-        "Check the status of all background tasks for the current session. Returns a JSON summary of all tracked background jobs including their state (running/completed/error), elapsed time, and result summaries.",
+        "Check the status of background tasks for the current session. Returns the shared public job projection for every retained record, including execution and notification state, elapsed time, bounded result previews, artifact references, and sanitized diagnostics.",
       input: {
         type: "object",
-        properties: {
-          session_id: {
-            type: "string",
-            description: "Optional session ID. If not provided, returns all jobs.",
-          },
-        },
+        properties: {},
         additionalProperties: false,
       },
-      execute: async (args) => ({
-        content: JSON.stringify(
-          buildLegacyParallelStatus(board, args?.session_id, [
-            ...(entry.adapterDiagnostics || []),
-            ...(entry.candidateDiagnostics || []),
-          ]),
-          null,
-          2
-        ),
-      }),
+      execute: async (args, context) => {
+        const invocation = sessionInvocation(entry, sessionIdFromToolContext(context))
+        if (!invocation) {
+          return { content: "Error: parallel_status requires a real session-scoped invocation." }
+        }
+        return {
+          content: JSON.stringify(
+            buildOpenCodeParallelStatus(board, invocation, [
+              ...(entry.adapterDiagnostics || []),
+              ...(entry.candidateDiagnostics || []),
+            ]),
+            null,
+            2
+          ),
+        }
+      },
     })
 
     editor.add({
@@ -1853,19 +2564,32 @@ export async function setupParallelV2(ctx, options = {}) {
         required: ["task_id"],
         additionalProperties: false,
       },
-      execute: async (args) => {
+      execute: async (args, context) => {
         const id = args?.task_id
         if (!id) return { content: "Error: task_id is required." }
+        const invocation = sessionInvocation(entry, sessionIdFromToolContext(context))
         const job = findJob(board, id)
-        if (!job) {
+        const projected =
+          invocation && job
+            ? (() => {
+                try {
+                  return view(job, invocation, { now: board.now() })
+                } catch {
+                  return undefined
+                }
+              })()
+            : undefined
+        if (!job || !projected) {
           return { content: `Error: No background task found with ID or alias '${id}'.` }
         }
         if (job.executionState !== "running") {
-          return { content: `Task '${job.alias}' is already in state: ${job.executionState}.` }
+          return {
+            content: `Task '${projected.alias}' is already in state: ${job.executionState}.`,
+          }
         }
         if (typeof ctx.session?.interrupt !== "function") {
           return {
-            content: `Error cancelling task '${job.alias}': OpenCode session interruption is unavailable.`,
+            content: `Error cancelling task '${projected.alias}': OpenCode session interruption is unavailable.`,
           }
         }
 
@@ -1876,17 +2600,49 @@ export async function setupParallelV2(ctx, options = {}) {
           })
           if (result?.interrupted !== true) {
             return {
-              content: `Host did not accept cancellation for task '${job.alias}' (${job.hostTaskId}).`,
+              content: `Host did not accept cancellation for task '${projected.alias}'.`,
             }
           }
           await requestV2Cancellation(job)
-          return {
-            content: `Cancellation requested for task '${job.alias}' (${job.hostTaskId}).`,
+          const current = board.get(job.id)
+          const after = current
+            ? (() => {
+                try {
+                  return view(current, invocation, { now: board.now() })
+                } catch {
+                  return undefined
+                }
+              })()
+            : undefined
+          if (!after) {
+            return { content: `Error: No background task found with ID or alias '${id}'.` }
           }
+          return { content: `Cancellation requested for task '${after.alias}'.` }
         } catch (error) {
-          return { content: `Error cancelling task '${job.alias}': ${error.message}` }
+          return {
+            content: `Error cancelling task '${projected.alias}': ${sanitizePublicText(error.message)}`,
+          }
         }
       },
+    })
+
+    editor.add({
+      name: "read_artifact",
+      description:
+        "Read one authorized result artifact by opaque ID. Every call re-checks the job scope, offsets are byte-based, and a single read returns at most 65536 bytes.",
+      input: {
+        type: "object",
+        properties: {
+          artifact_id: { type: "string", description: "Opaque ArtifactRef id." },
+          offset_bytes: { type: "number", description: "Non-negative byte offset." },
+          max_bytes: { type: "number", description: "Maximum bytes to read (1-65536)." },
+        },
+        required: ["artifact_id"],
+        additionalProperties: false,
+      },
+      execute: async (args, context) => ({
+        content: await readArtifact(entry, args, sessionIdFromToolContext(context)),
+      }),
     })
   })
 
@@ -1918,6 +2674,7 @@ export async function setupParallelV2(ctx, options = {}) {
     if (cleaned) return
     cleaned = true
     closed = true
+    continuationCalls.clear()
     clearAllLegacyPresentations(entry)
     detachCandidateHost(entry, candidateAttachment)
     controller.abort()

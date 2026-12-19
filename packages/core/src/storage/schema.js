@@ -1,4 +1,11 @@
 import { EXECUTION_STATES, isTerminalState } from "../job-board/records.js"
+import { isFutureJobResult, validateJobResult } from "../job-board/result.js"
+import {
+  isLaunchAdmission,
+  isLaunchBinding,
+  isLaunchHandoffState,
+  isLaunchNativeProcess,
+} from "../job-board/launch.js"
 
 const EXECUTION_STATE_SET = new Set(EXECUTION_STATES)
 const NOTIFICATION_STATE_SET = new Set(["pending", "injected", "acknowledged"])
@@ -9,6 +16,58 @@ const ADMISSION_SET = new Set(["prepared", "admitted", "unknown", "failed"])
 const BARRIER_KIND_SET = new Set(["ordinary-failure", "capacity"])
 const CHECKPOINT_ENCODING = "omagents-checkpoint-utf8-json-v1"
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
+
+export const SUPPORTED_JOB_SNAPSHOT_VERSIONS = Object.freeze([1, 2])
+const LATEST_JOB_SNAPSHOT_VERSION = SUPPORTED_JOB_SNAPSHOT_VERSIONS.at(-1)
+
+/**
+ * A snapshot written by a newer Core is not corrupt: it is a valid record this
+ * Core cannot interpret. Callers must fail closed instead of quarantining or
+ * rewriting it with an older schema.
+ */
+export class UnsupportedJobSnapshotVersionError extends TypeError {
+  constructor(version, supportedVersions = SUPPORTED_JOB_SNAPSHOT_VERSIONS) {
+    super(
+      `Invalid job snapshot: unsupported version: ${version} (supported versions: ${supportedVersions.join(", ")})`
+    )
+    this.name = "UnsupportedJobSnapshotVersionError"
+    this.code = "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION"
+    this.version = version
+    this.supportedVersions = [...supportedVersions]
+  }
+}
+
+/**
+ * True for the specialized "a newer Core owns this file" error only. Corrupt,
+ * malformed, and unknown versions stay corrupt: they are never conflated with a
+ * future snapshot.
+ */
+export function isUnsupportedJobSnapshotVersionError(error) {
+  return (
+    error instanceof UnsupportedJobSnapshotVersionError ||
+    error?.code === "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION"
+  )
+}
+
+/**
+ * Bounded, path-free description for host health records. The physical file
+ * path, the raw cause, and any caller text never appear here.
+ */
+export function describeUnsupportedJobSnapshot(error) {
+  const version = Number.isInteger(error?.version) ? error.version : null
+  const supportedVersions = Array.isArray(error?.supportedVersions)
+    ? [...error.supportedVersions]
+    : [...SUPPORTED_JOB_SNAPSHOT_VERSIONS]
+  return {
+    code: "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION",
+    version,
+    supportedVersions,
+    message:
+      `This Job Board was written by a newer OmAgents Core (snapshot version ` +
+      `${version ?? "unknown"}). It was preserved unchanged; this host cannot ` +
+      `write, launch, or replay jobs from it.`,
+  }
+}
 
 function invalid(message) {
   throw new TypeError(`Invalid job snapshot: ${message}`)
@@ -60,6 +119,225 @@ function requireHash(record, field, path) {
   }
 }
 
+const REAPING_DIRECT_EVIDENCE = new Set(["not_created", "exited", "unknown"])
+
+function validateLaunchHandoff(handoff, path) {
+  requireObject(handoff, path)
+  if (!isLaunchHandoffState(handoff.state)) invalid(`${path}.state is invalid`)
+  if (handoff.intent !== undefined && handoff.intent !== "cancel" && handoff.intent !== "dispose") {
+    invalid(`${path}.intent is invalid`)
+  }
+  requireTimestamp(handoff, "at", path, { optional: true })
+}
+
+function validateLaunch(launch, path) {
+  requireObject(launch, path)
+  if (!Number.isInteger(launch.schemaVersion)) {
+    invalid(`${path}.schemaVersion must be an integer`)
+  }
+  // A future sub-contract stays opaque JSON: this Core does not interpret,
+  // repair, or delete it. Only the current version has a validated shape.
+  if (launch.schemaVersion > 1) return
+  if (launch.schemaVersion !== 1) invalid(`${path}.schemaVersion is unsupported`)
+  requireString(launch, "hostAttemptId", path)
+
+  // The minimal Task 3 shape stops here. Task 5 admission fields are optional
+  // so snapshots written by an earlier Core remain readable.
+  if (launch.launchKey !== undefined) {
+    requireString(launch, "launchKey", path)
+    requireHash(launch, "requestHash", path)
+    requireTimestamp(launch, "issuedAt", path)
+    requireTimestamp(launch, "expiresAt", path)
+    if (launch.expiresAt < launch.issuedAt) {
+      invalid(`${path}.expiresAt must not precede issuedAt`)
+    }
+  }
+  if (launch.admission !== undefined) {
+    if (!isLaunchAdmission(launch.admission)) invalid(`${path}.admission is invalid`)
+    requireString(launch, "requestHash", path, { optional: true })
+    if (launch.requestHash !== undefined) requireHash(launch, "requestHash", path)
+    requireTimestamp(launch, "issuedAt", path, { optional: launch.launchKey === undefined })
+    requireTimestamp(launch, "expiresAt", path, { optional: launch.launchKey === undefined })
+    if (
+      launch.expiresAt !== undefined &&
+      launch.issuedAt !== undefined &&
+      launch.expiresAt < launch.issuedAt
+    ) {
+      invalid(`${path}.expiresAt must not precede issuedAt`)
+    }
+    requireTimestamp(launch, "admittedAt", path, { optional: true })
+  }
+  if (launch.binding !== undefined) {
+    if (!isLaunchBinding(launch.binding)) invalid(`${path}.binding is invalid`)
+  }
+  if (launch.previousJobId !== undefined) requireString(launch, "previousJobId", path)
+  if (launch.resultBinding !== undefined) {
+    requireObject(launch.resultBinding, `${path}.resultBinding`)
+    if (launch.resultBinding.kind !== undefined) {
+      requireString(launch.resultBinding, "kind", `${path}.resultBinding`)
+    }
+    requireString(launch.resultBinding, "runId", `${path}.resultBinding`)
+    requireString(launch.resultBinding, "dispatchId", `${path}.resultBinding`)
+    if (
+      launch.resultBinding.leaseGeneration !== undefined &&
+      !Number.isInteger(launch.resultBinding.leaseGeneration)
+    ) {
+      invalid(`${path}.resultBinding.leaseGeneration must be an integer`)
+    }
+  }
+  if (launch.leaseAttempts !== undefined) {
+    requireObject(launch.leaseAttempts, `${path}.leaseAttempts`)
+    for (const [taskId, attempt] of Object.entries(launch.leaseAttempts)) {
+      if (taskId.length === 0 || !Number.isInteger(attempt) || attempt < 1) {
+        invalid(`${path}.leaseAttempts must map task ids to positive integers`)
+      }
+    }
+  }
+  if (launch.handoff !== undefined) validateLaunchHandoff(launch.handoff, `${path}.handoff`)
+  if (launch.nativeProcess !== undefined && !isLaunchNativeProcess(launch.nativeProcess)) {
+    invalid(`${path}.nativeProcess is invalid`)
+  }
+}
+
+function validateTombstoneLaunch(launch, path) {
+  requireObject(launch, path)
+  requireString(launch, "key", path)
+  requireHash(launch, "requestHash", path)
+  requireString(launch, "attemptId", path)
+  requireTimestamp(launch, "expiresAt", path)
+  if (launch.admission !== undefined && !isLaunchAdmission(launch.admission)) {
+    invalid(`${path}.admission is invalid`)
+  }
+  if (launch.nativeProcess !== undefined && !isLaunchNativeProcess(launch.nativeProcess)) {
+    invalid(`${path}.nativeProcess is invalid`)
+  }
+}
+
+const REAPING_STREAM_EVIDENCE = new Set(["clean", "timeout", "unknown"])
+const REAPING_DESCENDANT_EVIDENCE = new Set(["unknown"])
+const REAPING_SUPERVISOR_IPC = new Set(["clean", "failed", "unknown"])
+
+function optionalBoolean(record, field, path) {
+  if (record[field] !== undefined && typeof record[field] !== "boolean") {
+    invalid(`${path}.${field} must be a boolean`)
+  }
+}
+
+function optionalCodeList(record, field, path) {
+  const value = record[field]
+  if (value === undefined) return
+  if (!Array.isArray(value)) invalid(`${path}.${field} must be an array`)
+  for (const [index, entry] of value.entries()) {
+    if (typeof entry !== "string" || entry.length === 0) {
+      invalid(`${path}.${field}[${index}] must be a non-empty string`)
+    }
+  }
+}
+
+function validateReapingArtifacts(artifacts, path) {
+  requireObject(artifacts, path)
+  for (const key of Object.keys(artifacts)) {
+    if (key !== "stdout" && key !== "stderr") {
+      invalid(`${path} contains an unsupported stream: ${key}`)
+    }
+  }
+  for (const stream of ["stdout", "stderr"]) {
+    const artifactId = artifacts[stream]
+    if (artifactId === undefined) continue
+    if (typeof artifactId !== "string" || !SHA256_PATTERN.test(artifactId)) {
+      invalid(`${path}.${stream} must be a lowercase SHA-256 artifact id`)
+    }
+  }
+}
+
+function validateReapingSupervisor(supervisor, path) {
+  requireObject(supervisor, path)
+  if (supervisor.ipc !== undefined && !REAPING_SUPERVISOR_IPC.has(supervisor.ipc)) {
+    invalid(`${path}.ipc is invalid`)
+  }
+  if (supervisor.deadman !== undefined && typeof supervisor.deadman !== "string") {
+    invalid(`${path}.deadman must be a string`)
+  }
+  if (supervisor.error !== undefined) {
+    requireObject(supervisor.error, `${path}.error`)
+    requireString(supervisor.error, "code", `${path}.error`)
+    requireString(supervisor.error, "message", `${path}.error`)
+  }
+  if (supervisor.exit === undefined) return
+  requireObject(supervisor.exit, `${path}.exit`)
+  const exitPath = `${path}.exit`
+  const code = supervisor.exit.code
+  if (code !== null && !Number.isInteger(code)) {
+    invalid(`${exitPath}.code must be an integer or null`)
+  }
+  const signal = supervisor.exit.signal
+  if (signal !== null && typeof signal !== "string") {
+    invalid(`${exitPath}.signal must be a string or null`)
+  }
+  if (typeof supervisor.exit.expected !== "boolean") {
+    invalid(`${exitPath}.expected must be a boolean`)
+  }
+}
+
+/**
+ * Validate the known v1 reaping evidence shape. A future sub-version stays
+ * opaque JSON, so current code preserves it without interpreting or editing it.
+ */
+export function validateReaping(reaping, path) {
+  requireObject(reaping, path)
+  if (!Number.isInteger(reaping.schemaVersion)) {
+    invalid(`${path}.schemaVersion must be an integer`)
+  }
+  if (reaping.schemaVersion > 1) return
+  if (reaping.schemaVersion !== 1) invalid(`${path}.schemaVersion is unsupported`)
+  if (reaping.direct !== undefined && !REAPING_DIRECT_EVIDENCE.has(reaping.direct)) {
+    invalid(`${path}.direct is invalid`)
+  }
+  for (const stream of ["stdout", "stderr"]) {
+    if (reaping[stream] !== undefined && !REAPING_STREAM_EVIDENCE.has(reaping[stream])) {
+      invalid(`${path}.${stream} is invalid`)
+    }
+  }
+  if (reaping.descendants !== undefined && !REAPING_DESCENDANT_EVIDENCE.has(reaping.descendants)) {
+    invalid(`${path}.descendants is invalid`)
+  }
+  optionalBoolean(reaping, "parserEnded", path)
+  optionalBoolean(reaping, "failedSafe", path)
+  optionalCodeList(reaping, "problems", path)
+  optionalCodeList(reaping, "evidence", path)
+  if (
+    reaping.lateBytes !== undefined &&
+    (!Number.isSafeInteger(reaping.lateBytes) || reaping.lateBytes < 0)
+  ) {
+    invalid(`${path}.lateBytes must be a non-negative safe integer`)
+  }
+  if (reaping.artifacts !== undefined) {
+    validateReapingArtifacts(reaping.artifacts, `${path}.artifacts`)
+  }
+  if (reaping.supervisor !== undefined) {
+    validateReapingSupervisor(reaping.supervisor, `${path}.supervisor`)
+  }
+}
+
+function validateResult(result, path) {
+  requireObject(result, path)
+  validateJobResult(result, path)
+  if (isFutureJobResult(result)) return
+}
+
+function validateTombstoneArtifactIds(tombstone, path) {
+  if (tombstone.artifactIds === undefined) return
+  if (!Array.isArray(tombstone.artifactIds)) invalid(`${path}.artifactIds must be an array`)
+  const seen = new Set()
+  for (const [index, artifactId] of tombstone.artifactIds.entries()) {
+    if (typeof artifactId !== "string" || !SHA256_PATTERN.test(artifactId)) {
+      invalid(`${path}.artifactIds[${index}] must be a lowercase SHA-256 identifier`)
+    }
+    if (seen.has(artifactId)) invalid(`${path}.artifactIds contains a duplicate identifier`)
+    seen.add(artifactId)
+  }
+}
+
 function recordMaximum(maximums, key, value) {
   maximums.set(key, Math.max(maximums.get(key) ?? 0, value))
 }
@@ -81,6 +359,11 @@ function validateJob(job, index, version) {
   }
   requireString(job, "childName", path, { optional: true })
   requireString(job, "resultSummary", path, { optional: true, allowEmpty: true })
+  requireString(job, "profileId", path, { optional: true })
+
+  if (job.result !== undefined) validateResult(job.result, `${path}.result`)
+  if (job.launch !== undefined) validateLaunch(job.launch, `${path}.launch`)
+  if (job.reaping !== undefined) validateReaping(job.reaping, `${path}.reaping`)
 
   if (!EXECUTION_STATE_SET.has(job.executionState)) {
     invalid(`${path}.executionState is invalid: ${job.executionState}`)
@@ -505,9 +788,14 @@ function validateTombstone(tombstone, index, context) {
   for (const field of ["jobId", "alias", "host", "hostTaskId", "parentSessionId"]) {
     requireString(tombstone, field, path)
   }
+  requireString(tombstone, "profileId", path, { optional: true })
   requireSafeInteger(tombstone, "terminalSemanticRevision", path)
   requireString(tombstone, "outcomeEventId", path, { optional: true })
   requireTimestamp(tombstone, "prunedAt", path)
+  validateTombstoneArtifactIds(tombstone, path)
+  if (tombstone.launch !== undefined) {
+    validateTombstoneLaunch(tombstone.launch, `${path}.launch`)
+  }
 
   const parent = context.parentsById.get(tombstone.parentSessionId)
   if (!parent) invalid(`${path}.parentSessionId must reference a parent`)
@@ -570,6 +858,8 @@ function validateCommonJobs(snapshot) {
     snapshot,
     names: new Set(),
     hostTasks: new Set(),
+    launchKeys: new Set(),
+    launchAttempts: new Set(),
     jobsById: new Map(),
     maximumJobRevision: 0,
   }
@@ -583,6 +873,31 @@ function validateCommonJobs(snapshot) {
     const hostTask = JSON.stringify([job.host, job.hostTaskId])
     if (context.hostTasks.has(hostTask)) invalid(`duplicate host task: ${hostTask}`)
     context.hostTasks.add(hostTask)
+    if (
+      job.launch !== undefined &&
+      Number.isInteger(job.launch.schemaVersion) &&
+      job.launch.schemaVersion === 1
+    ) {
+      if (job.launch.launchKey !== undefined) {
+        const launchKey = JSON.stringify([
+          job.host,
+          job.profileId ?? null,
+          job.parentSessionId,
+          job.launch.launchKey,
+        ])
+        if (context.launchKeys.has(launchKey)) {
+          invalid(`duplicate launch key: ${job.launch.launchKey}`)
+        }
+        context.launchKeys.add(launchKey)
+      }
+      if (job.launch.hostAttemptId !== undefined) {
+        const attempt = JSON.stringify([job.host, job.launch.hostAttemptId])
+        if (context.launchAttempts.has(attempt)) {
+          invalid(`duplicate launch attempt: ${job.launch.hostAttemptId}`)
+        }
+        context.launchAttempts.add(attempt)
+      }
+    }
     context.jobsById.set(job.id, { ...job, index })
     context.maximumJobRevision = Math.max(context.maximumJobRevision, job.revision)
   }
@@ -606,6 +921,13 @@ export function emptyJobSnapshot() {
 }
 
 export function validateJobSnapshot(snapshot) {
+  if (
+    isObject(snapshot) &&
+    Number.isInteger(snapshot.version) &&
+    snapshot.version > LATEST_JOB_SNAPSHOT_VERSION
+  ) {
+    throw new UnsupportedJobSnapshotVersionError(snapshot.version)
+  }
   if (!isObject(snapshot)) invalid("snapshot must be an object")
   if (snapshot.version !== 1 && snapshot.version !== 2) {
     invalid(`unsupported version: ${snapshot.version}`)

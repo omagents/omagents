@@ -8,6 +8,7 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
         };
         "omagents/cancel-failed": {
             readonly jobId: string;
+            readonly reason: string;
         };
     }
 }

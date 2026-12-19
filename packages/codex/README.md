@@ -90,6 +90,20 @@ installs all three without touching Codex's agent loop.
   You.com uses `bearer_token_env_var = "YDC_API_KEY"` rather than serializing the secret. The
   plugin directory is written with POSIX mode `0700` and `.mcp.json` with `0600`.
 
+- **Shared LSP tool (`mcp__lsp__lsp`)**: the same Core engine as the other hosts, shipped as a
+  self-contained stdio runtime inside the plugin cache (entry, shared modules, schemas, and the
+  production dependency closure), so it never resolves the source checkout, the npx cache, or a
+  workspace `node_modules`. The tool is exposed only when the host explicitly attests that one
+  stdio connection serves exactly one session and supplies a session role plus a canonical
+  workspace root; the installer itself supplies no evidence, so Codex stays fail-closed by
+  default. Configure servers in `~/.omagents/lsp.json` or a trusted project
+  `.omagents/lsp.json`; language servers are user-installed. Write actions return previews, and
+  apply/rollback/recovery report `unsupported` because this transport has no host grant channel.
+  Secure document reads and secure mutation are Linux-only (`/proc/self/fd` descriptor-relative
+  opens); registration, status, and capabilities can still work wherever a server resolves, but
+  navigation, symbols, diagnostics verification, reload synchronization, and every edit preview
+  or apply return `unsupported` on macOS and Windows rather than falling back to a pathname check.
+
 ## Update and remove
 
 Rerun `npx @omagents/omagents-codex` with the environment you want snapshotted, then restart Codex.
@@ -112,14 +126,21 @@ to uninstall. The installer never deletes unrelated plugins or MCP servers.
 ```bash
 node --check packages/codex/src/setup.js
 npm test --workspace @omagents/omagents-codex
+npm run test:eval -- --suite all
+npm run cache:seal:offline
 npm run pack:all
 npm run test:packed
+npm run test:browser
 ```
 
-Current 0.21.3 release-candidate verification includes local **Linux x64** formatting, unit, pack,
-packed-install, and browser gates; the tag-triggered publish workflow reruns the complete release
-gate including browser verification with the default pinned **`chromium_headless_shell-1259`** on
-Ubuntu before publishing.
+Verification history: the released 0.21.3 candidate passed local **Linux x64** formatting, unit,
+pack, packed-install, and browser gates, and the tag-triggered publish workflow reruns the complete
+release gate including browser verification with the default pinned **`chromium_headless_shell-1259`**
+on Ubuntu. The current Unreleased integrated delivery also passed every local gate on **Linux x64
+with Node v24.22.3 and the pinned `chromium_headless_shell-1259`**, including the real browser/Web UI
+composition (`1 test / 1 pass / 0 fail`, all Host capability health records `ready`). Earlier blocked
+attempts on Node v24.14.0/Chromium 1255 are historical only; this result does not claim macOS or
+Windows browser verification.
 
 ## License
 

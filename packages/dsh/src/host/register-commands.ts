@@ -1,6 +1,6 @@
 import type { Context } from "@deepseek-ai/cordis"
 import type { CommandResult } from "@deepseek-ai/dsh-commands"
-import { buildPsText } from "@omagents/core"
+import { buildPsText, createInvocationContext } from "@omagents/core"
 
 import {
   appendDshCapabilityDiagnostic,
@@ -8,6 +8,10 @@ import {
   type DshHealth,
 } from "./health.js"
 import type { DshJobBoard } from "./runtime.js"
+
+const makeInvocation = createInvocationContext as unknown as (
+  options: Record<string, unknown>
+) => any
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -61,9 +65,21 @@ export function registerDshCommands(
           recordInput: false,
           handler(invocation): CommandResult {
             try {
+              const parentSessionId = invocation.agent.session.id
+              const profileId = board.profileId
+              if (!profileId) throw new Error("The profile scope is unavailable")
+              const scoped = makeInvocation({
+                principal: {
+                  host: "dsh",
+                  profileId,
+                  sessionId: parentSessionId,
+                  kind: "local",
+                },
+                scope: { host: "dsh", profileId, parentSessionId },
+              })
               return {
                 kind: "success",
-                text: buildPsText(board, { parentSessionId: invocation.agent.session.id }),
+                text: buildPsText(board, scoped, { now: board.now() }),
               }
             } catch (error) {
               const message = `Unable to read the DSH Job Board: ${errorMessage(error)}`

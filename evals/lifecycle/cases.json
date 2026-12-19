@@ -1,0 +1,237 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "pi-startup",
+      "suite": "core",
+      "hosts": ["pi"],
+      "title": "Keyed Pi launch persists an attempt and admits exactly one start",
+      "scenario": "pi-startup",
+      "expect": {
+        "output": {
+          "state": "running",
+          "admission": "admitted",
+          "host": "pi",
+          "attemptPersisted": true
+        },
+        "failureClasses": [],
+        "traceIncludes": ["board.opened", "launch.prepared", "launch.admitted", "board.disposed"]
+      }
+    },
+    {
+      "id": "pi-settlement",
+      "suite": "core",
+      "hosts": ["pi"],
+      "title": "A settled Pi child becomes completed with a pending notification",
+      "scenario": "pi-settlement",
+      "expect": {
+        "output": {
+          "state": "completed",
+          "notification": "pending",
+          "previewHasResult": true
+        },
+        "failureClasses": [],
+        "traceIncludes": ["launch.running", "child.exit", "job.terminal"]
+      }
+    },
+    {
+      "id": "pi-cancellation",
+      "suite": "core",
+      "hosts": ["pi"],
+      "title": "Cancellation stays cancelling and repeated cancellation sends no second signal",
+      "scenario": "pi-cancellation",
+      "expect": {
+        "output": {
+          "state": "cancelled",
+          "cancelSignals": 1,
+          "repeatedCancelIgnored": true
+        },
+        "failureClasses": [],
+        "traceIncludes": ["launch.running", "job.cancelling", "job.terminal"]
+      }
+    },
+    {
+      "id": "pi-restart",
+      "suite": "core",
+      "hosts": ["pi"],
+      "title": "A restart reconciles an unfinished job to interrupted and never completed",
+      "scenario": "pi-restart",
+      "expect": {
+        "output": {
+          "state": "interrupted",
+          "code": "HOST_RESTARTED",
+          "notification": "pending"
+        },
+        "failureClasses": [],
+        "traceIncludes": ["launch.running", "board.disposed", "board.reopened", "job.interrupted"]
+      }
+    },
+    {
+      "id": "runner-settlement",
+      "suite": "core",
+      "hosts": ["pi"],
+      "title": "Clean child exit, clean stdio, parser end and artifacts settle completed",
+      "scenario": "runner-settlement",
+      "expect": {
+        "output": {
+          "state": "completed",
+          "direct": "exited",
+          "stdout": "clean",
+          "parserEnded": true,
+          "completeArtifacts": 2
+        },
+        "failureClasses": [],
+        "traceIncludes": ["runner.started", "runner.spawned", "runner.exit", "runner.settled"]
+      }
+    },
+    {
+      "id": "runner-output-overflow",
+      "suite": "core",
+      "hosts": ["pi"],
+      "title": "Output over the byte bound fails the run with incomplete artifacts",
+      "scenario": "runner-output-overflow",
+      "expect": {
+        "output": {
+          "state": "failed",
+          "code": "STDIO_OVERFLOW",
+          "failedSafe": false,
+          "artifacts": 2,
+          "incompleteArtifacts": 1
+        },
+        "failureClasses": ["output-overflow"],
+        "traceIncludes": ["runner.started", "runner.exit", "runner.settled"]
+      }
+    },
+    {
+      "id": "runner-reaping",
+      "suite": "core",
+      "hosts": ["pi"],
+      "title": "Late output after a terminal outcome only updates reaping evidence",
+      "scenario": "runner-reaping",
+      "expect": {
+        "output": {
+          "state": "completed",
+          "lateOutputObserved": true,
+          "terminalEvents": 1
+        },
+        "failureClasses": [],
+        "traceIncludes": ["runner.settled", "runner.late-output"]
+      }
+    },
+    {
+      "id": "watch-projection",
+      "suite": "core",
+      "hosts": ["core"],
+      "title": "Watch projection ignores clock movement and invisible jobs but tracks visible changes",
+      "scenario": "watch-projection",
+      "expect": {
+        "output": {
+          "clockStable": true,
+          "invisibleStable": true,
+          "visibleChanged": true,
+          "crossScopeDenied": true,
+          "scopeCount": 1
+        },
+        "failureClasses": [],
+        "traceIncludes": ["watch.baseline", "watch.clock-advanced", "watch.invisible-job"]
+      }
+    },
+    {
+      "id": "snapshot-schema-rejection",
+      "suite": "core",
+      "hosts": ["core"],
+      "title": "A future snapshot version fails closed and preserves exact bytes",
+      "scenario": "snapshot-schema-rejection",
+      "expect": {
+        "output": {
+          "code": "ERR_JOB_STORE_UNSUPPORTED_VERSION",
+          "version": 3,
+          "bytesPreserved": true,
+          "quarantineFiles": 0,
+          "refusedOperations": 4
+        },
+        "failureClasses": ["schema"],
+        "traceIncludes": ["snapshot.written", "snapshot.rejected", "snapshot.operations-refused"]
+      }
+    },
+    {
+      "id": "authorization-violation",
+      "suite": "core",
+      "hosts": ["core"],
+      "title": "Cross-scope status, DTO and artifact reads are indistinguishable from unknown",
+      "scenario": "authorization-violation",
+      "expect": {
+        "output": {
+          "scopeCount": 1,
+          "crossScopeDenied": true,
+          "crossJobArtifactDenied": true,
+          "unknownDenied": true
+        },
+        "failureClasses": ["authorization"],
+        "traceIncludes": ["scope.baseline", "dto.cross-scope", "artifact.cross-job"]
+      }
+    },
+    {
+      "id": "cache-evidence",
+      "suite": "core",
+      "hosts": ["core"],
+      "title": "Recorded cache evidence pins version, token equivalence, interleaving, IO and latency/cost",
+      "scenario": "cache-evidence",
+      "fixture": "cache-evidence.json",
+      "expect": {
+        "output": {
+          "valid": true,
+          "modelId": "fixture-cache-model",
+          "modelVersion": "2026-01-01",
+          "arms": ["A", "B", "C"]
+        },
+        "failureClasses": [],
+        "traceIncludes": ["cache-evidence.loaded", "cache-evidence.validated"]
+      }
+    },
+    {
+      "id": "lsp-navigation-definition",
+      "suite": "lsp-navigation",
+      "hosts": ["core"],
+      "title": "Type-aware definition navigation returns authorized locations",
+      "scenario": "lsp-navigation-definition",
+      "expect": {
+        "output": null,
+        "failureClasses": []
+      }
+    },
+    {
+      "id": "lsp-navigation-diagnostics",
+      "suite": "lsp-navigation",
+      "hosts": ["core"],
+      "title": "Diagnostics are fresh only when the response-time disk hash still matches",
+      "scenario": "lsp-navigation-diagnostics",
+      "expect": {
+        "output": null,
+        "failureClasses": []
+      }
+    },
+    {
+      "id": "lsp-recovery-abort",
+      "suite": "lsp-recovery",
+      "hosts": ["core"],
+      "title": "Abort before mutation resolves durably without a workspace write",
+      "scenario": "lsp-recovery-abort",
+      "expect": {
+        "output": null,
+        "failureClasses": []
+      }
+    },
+    {
+      "id": "lsp-recovery-rollback",
+      "suite": "lsp-recovery",
+      "hosts": ["core"],
+      "title": "Grant-backed rollback reports only verified before-state or partial",
+      "scenario": "lsp-recovery-rollback",
+      "expect": {
+        "output": null,
+        "failureClasses": []
+      }
+    }
+  ]
+}

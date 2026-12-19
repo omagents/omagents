@@ -1,0 +1,550 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://omagents.dev/schemas/lsp-request-v1.json",
+  "title": "OmAgents LSP request v1",
+  "description": "The only shared LSP request contract. Every branch is closed and carries a constant action. Read/preview branches never accept apply tokens; apply branches accept only applyToken (no paths, edit, name, principal, root, or approvePaths). Authority comes from the host's out-of-band InvocationContext and a host-issued grant.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "file"],
+      "properties": {
+        "action": {
+          "const": "diagnostics"
+        },
+        "file": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "file", "position"],
+      "properties": {
+        "action": {
+          "const": "definition"
+        },
+        "file": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "position": {
+          "$ref": "#/$defs/position"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "file", "position"],
+      "properties": {
+        "action": {
+          "const": "type_definition"
+        },
+        "file": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "position": {
+          "$ref": "#/$defs/position"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "file", "position"],
+      "properties": {
+        "action": {
+          "const": "implementation"
+        },
+        "file": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "position": {
+          "$ref": "#/$defs/position"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "file", "position", "includeDeclaration"],
+      "properties": {
+        "action": {
+          "const": "references"
+        },
+        "file": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "position": {
+          "$ref": "#/$defs/position"
+        },
+        "includeDeclaration": {
+          "type": "boolean"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "file", "position"],
+      "properties": {
+        "action": {
+          "const": "hover"
+        },
+        "file": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "position": {
+          "$ref": "#/$defs/position"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "const": "symbols"
+        },
+        "file": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "query": {
+          "$ref": "#/$defs/query"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["file"],
+          "not": {
+            "required": ["query"]
+          }
+        },
+        {
+          "required": ["query"],
+          "not": {
+            "required": ["file"]
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "const": "status"
+        },
+        "server": {
+          "$ref": "#/$defs/serverName"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "const": "capabilities"
+        },
+        "server": {
+          "$ref": "#/$defs/serverName"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "const": "reload"
+        },
+        "server": {
+          "$ref": "#/$defs/serverName"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "apply", "file", "options"],
+      "properties": {
+        "action": {
+          "const": "format"
+        },
+        "apply": {
+          "const": false
+        },
+        "file": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "options": {
+          "$ref": "#/$defs/formatOptions"
+        },
+        "range": {
+          "$ref": "#/$defs/range"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "apply", "applyToken"],
+      "properties": {
+        "action": {
+          "const": "format"
+        },
+        "apply": {
+          "const": true
+        },
+        "applyToken": {
+          "$ref": "#/$defs/applyToken"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "apply", "file", "position", "newName"],
+      "properties": {
+        "action": {
+          "const": "rename"
+        },
+        "apply": {
+          "const": false
+        },
+        "file": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "position": {
+          "$ref": "#/$defs/position"
+        },
+        "newName": {
+          "$ref": "#/$defs/newName"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "apply", "applyToken"],
+      "properties": {
+        "action": {
+          "const": "rename"
+        },
+        "apply": {
+          "const": true
+        },
+        "applyToken": {
+          "$ref": "#/$defs/applyToken"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "apply", "source", "destination"],
+      "properties": {
+        "action": {
+          "const": "rename_file"
+        },
+        "apply": {
+          "const": false
+        },
+        "source": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "destination": {
+          "$ref": "#/$defs/absolutePath"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "apply", "applyToken"],
+      "properties": {
+        "action": {
+          "const": "rename_file"
+        },
+        "apply": {
+          "const": true
+        },
+        "applyToken": {
+          "$ref": "#/$defs/applyToken"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "operation", "file", "range"],
+      "properties": {
+        "action": {
+          "const": "code_actions"
+        },
+        "operation": {
+          "const": "list"
+        },
+        "file": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "range": {
+          "$ref": "#/$defs/range"
+        },
+        "diagnostics": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "operation", "file", "range", "codeActionId"],
+      "properties": {
+        "action": {
+          "const": "code_actions"
+        },
+        "operation": {
+          "const": "select"
+        },
+        "file": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "range": {
+          "$ref": "#/$defs/range"
+        },
+        "codeActionId": {
+          "$ref": "#/$defs/codeActionId"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "operation", "applyToken"],
+      "properties": {
+        "action": {
+          "const": "code_actions"
+        },
+        "operation": {
+          "const": "apply"
+        },
+        "applyToken": {
+          "$ref": "#/$defs/applyToken"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "decision"],
+      "properties": {
+        "action": {
+          "const": "recovery"
+        },
+        "decision": {
+          "const": "inspect"
+        },
+        "transactionId": {
+          "$ref": "#/$defs/transactionId"
+        },
+        "applyToken": {
+          "$ref": "#/$defs/applyToken"
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["transactionId"],
+          "not": {
+            "required": ["applyToken"]
+          }
+        },
+        {
+          "required": ["applyToken"],
+          "not": {
+            "required": ["transactionId"]
+          }
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "decision", "transactionId"],
+      "properties": {
+        "action": {
+          "const": "recovery"
+        },
+        "decision": {
+          "enum": ["accept", "rollback"]
+        },
+        "transactionId": {
+          "$ref": "#/$defs/transactionId"
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "absolutePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)"
+    },
+    "position": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["line", "character"],
+      "properties": {
+        "line": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000000
+        },
+        "character": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000000
+        }
+      }
+    },
+    "cursor": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "serverName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+    },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end"],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/position"
+        },
+        "end": {
+          "$ref": "#/$defs/position"
+        }
+      }
+    },
+    "applyToken": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "transactionId": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]+$"
+    },
+    "codeActionId": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 256,
+      "pattern": "^[0-9a-f]+$"
+    },
+    "newName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\u0000\\r\\n]+$"
+    },
+    "formatOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tabSize", "insertSpaces"],
+      "properties": {
+        "tabSize": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "insertSpaces": {
+          "type": "boolean"
+        },
+        "trimTrailingWhitespace": {
+          "type": "boolean"
+        },
+        "insertFinalNewline": {
+          "type": "boolean"
+        },
+        "trimFinalNewlines": {
+          "type": "boolean"
+        }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["range", "message"],
+      "properties": {
+        "range": {
+          "$ref": "#/$defs/range"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "severity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "code": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 128
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 128
+        }
+      }
+    }
+  }
+}

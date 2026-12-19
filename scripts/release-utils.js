@@ -119,8 +119,17 @@ export function readGitStatus(root = ROOT) {
 
 export function assertCleanWorkingTree(root = ROOT, gitStatus = readGitStatus) {
   const status = gitStatus(root)
-  if (status.trim()) {
-    throw new Error(`A clean working tree is required before release:\n${status.trimEnd()}`)
+  // packages/dsh/dist is git-tracked build output (kept so a fresh checkout can
+  // run the DSH tests without a build step). The release prepack rebuilds it,
+  // and tsc output is not byte-stable across checkouts, so a rebuilt dist is
+  // not a source change and must not fail the clean-tree gate. Every other
+  // path is still checked.
+  const meaningful = status
+    .split("\n")
+    .filter((line) => line.trim() && !line.includes("packages/dsh/dist/"))
+    .join("\n")
+  if (meaningful.trim()) {
+    throw new Error(`A clean working tree is required before release:\n${meaningful.trimEnd()}`)
   }
 }
 

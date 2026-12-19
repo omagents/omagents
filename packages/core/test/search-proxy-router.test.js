@@ -581,14 +581,19 @@ test("You.com success preserves ordered two-fallback metadata without changing l
 
 test("attempt budget includes delayed initialization", async (t) => {
   const initializeFinished = deferred()
+  // Windows loopback HTTP setup (three round trips before the tool call) is
+  // not deterministic inside a 20 ms budget, so scale the budget with the
+  // platform while keeping the Exa initialization delay strictly beyond it.
+  const attemptTimeoutMs = process.platform === "win32" ? 500 : 20
+  const initializeDelayMs = attemptTimeoutMs * 2 + 50
   const { router, exa, keenable } = await setup(t, {
-    attemptTimeoutMs: 20,
+    attemptTimeoutMs,
     exa: {
       onRequest: async ({ body, res }) => {
         if (body.method !== "initialize") {
           return undefined
         }
-        await new Promise((resolve) => setTimeout(resolve, 50))
+        await new Promise((resolve) => setTimeout(resolve, initializeDelayMs))
         initializeFinished.resolve()
         return res.destroyed ? true : undefined
       },

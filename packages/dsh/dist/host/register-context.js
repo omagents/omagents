@@ -1,12 +1,73 @@
+import { fingerprintRequestManifest } from "@omagents/core";
 import { appendDshCapabilityDiagnostic, setDshCapabilityDiagnostics, } from "./health.js";
 import { buildDshStatePreservationContext, buildDshTopLevelInstructions, DSH_JOB_BOARD_CONTEXT_NAME, DSH_PARALLEL_SECTION_NAME, DSH_STATE_PRESERVATION_NOTE, matchCommittedOutcomeIds, } from "./prompt.js";
 const CONTEXT_ASSEMBLY_ERROR = "ERR_DSH_CONTEXT_ASSEMBLY";
 const CONTEXT_COMMIT_ERROR = "ERR_DSH_CONTEXT_COMMIT";
+/** Version of the request shape this adapter proves; carried only as evidence. */
+export const DSH_REQUEST_CONTRACT_VERSION = 1;
+/**
+ * Request evidence per registrar context and session. DSH uses one registrar
+ * across sessions and has no acknowledgement boundary or message hook, so the
+ * required runtime context is the only place where evidence exists. Keying by
+ * session keeps interleaved parent/child assemblies independently readable.
+ */
+const requestManifests = new WeakMap();
+export function readDshRequestManifest(ctx, sessionId) {
+    if (typeof sessionId !== "string" || sessionId.length === 0)
+        return undefined;
+    return requestManifests.get(ctx)?.get(sessionId);
+}
+function clearRequestManifest(ctx, sessionId) {
+    const sessions = requestManifests.get(ctx);
+    if (!sessions)
+        return;
+    if (typeof sessionId === "string")
+        sessions.delete(sessionId);
+    else
+        sessions.clear();
+}
+function recordRequestManifest(ctx, scoped, assembly, text) {
+    const agent = assembly.agent;
+    const sessionId = agent?.session.id;
+    if (typeof sessionId !== "string" || sessionId.length === 0)
+        return;
+    try {
+        const runtime = typeof scoped.get === "function"
+            ? scoped.get("omagents")
+            : undefined;
+        const isSubagent = agent?.session.header?.origin === "subagent";
+        const manifest = fingerprintRequestManifest({
+            host: "dsh",
+            hostVersion: runtime?.capabilities
+                ?.hostVersion,
+            capabilities: runtime?.capabilities,
+            cwd: agent?.session.header?.cwd,
+            contract: {
+                marker: DSH_PARALLEL_SECTION_NAME,
+                version: DSH_REQUEST_CONTRACT_VERSION,
+                text: buildDshTopLevelInstructions(isSubagent),
+            },
+            board: { placement: "system-context", text },
+        });
+        let sessions = requestManifests.get(ctx);
+        if (!sessions) {
+            sessions = new Map();
+            requestManifests.set(ctx, sessions);
+        }
+        sessions.set(sessionId, manifest);
+    }
+    catch {
+        // Unprovable evidence supersedes any earlier manifest for this session.
+        clearRequestManifest(ctx, sessionId);
+    }
+}
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
 /** Register native instructions and required runtime state outside compactable message history. */
 export function registerDshContext(ctx, board, health) {
+    // A fresh registrar never exposes evidence from a previous life cycle.
+    clearRequestManifest(ctx);
     if (health)
         setDshCapabilityDiagnostics(health, "context", []);
     const disposers = [];
@@ -103,13 +164,17 @@ export function registerDshContext(ctx, board, health) {
                 required: true,
                 interpolate: false,
                 text: (assembly) => {
+                    const agent = assembly.agent;
+                    const sessionId = agent?.session.id;
                     try {
-                        const agent = assembly.agent;
-                        const text = buildDshStatePreservationContext(board, agent?.session.id);
+                        const text = buildDshStatePreservationContext(board, sessionId);
+                        // Manifest evidence is never part of the request path.
+                        recordRequestManifest(ctx, inner, assembly, text);
                         clearAssemblyFailure();
                         return text;
                     }
                     catch (error) {
+                        clearRequestManifest(ctx, sessionId);
                         reportAssemblyFailure(error);
                         // A Board projection problem must never reject a model request.
                         return DSH_STATE_PRESERVATION_NOTE;
@@ -176,6 +241,7 @@ export function registerDshContext(ctx, board, health) {
         if (disposed)
             return;
         disposed = true;
+        clearRequestManifest(ctx);
         activeCleanup?.();
         try {
             const capabilityDisposal = capabilityFiber?.dispose();

@@ -152,6 +152,128 @@ test("version 2 is valid and versions 3 through 107 are unsupported", async (t) 
   await assert.rejects(store.close(), /unsupported version/)
 })
 
+test("future snapshot versions fail closed, preserve original bytes, and never quarantine or write", async (t) => {
+  for (const version of [3, 99]) {
+    await t.test(`version ${version}`, async (t) => {
+      const directory = await createTempDirectory(t)
+      const filePath = join(directory, "jobs.json")
+      const original = `{\n  "version": ${version}, "revision": 7,\n  "jobs": [],\n  "futureOnlyField": { "nested": [1, 2, 3] }\n}`
+      await fs.writeFile(filePath, original, "utf8")
+      const warnings = []
+      t.mock.method(console, "warn", (message) => warnings.push(String(message)))
+      const store = new JsonJobStore({ filePath, clock: () => 1_700_000_000_000 })
+
+      const failure = await store.load().then(
+        () => undefined,
+        (error) => error
+      )
+      assert.ok(failure instanceof Error)
+      assert.ok(failure instanceof TypeError)
+      assert.equal(failure.name, "UnsupportedJobSnapshotVersionError")
+      assert.equal(failure.code, "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION")
+      assert.equal(failure.version, version)
+      assert.deepEqual(failure.supportedVersions, [1, 2])
+
+      // No quarantine and no rewrite: the future-version file keeps its exact bytes.
+      assert.equal(await fs.readFile(filePath, "utf8"), original)
+      assert.deepEqual(await fs.readdir(directory), ["jobs.json"])
+      assert.equal(warnings.length, 1)
+      assert.match(warnings[0], /unsupported/i)
+      assert.equal(store.diagnostics.length, 1)
+      assert.equal(store.diagnostics[0].code, "ERR_JOB_STORE_UNSUPPORTED_VERSION")
+      assert.equal(store.diagnostics[0].version, version)
+      assert.deepEqual(store.diagnostics[0].supportedVersions, [1, 2])
+      assert.equal(store.diagnostics[0].cause, failure)
+
+      // The read failure is a permanent latch: every later durable operation refuses.
+      const unsupported = { code: "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION", version }
+      await assert.rejects(store.load(), unsupported)
+      await assert.rejects(store.save(createSnapshot()), unsupported)
+      await assert.rejects(store.save(createEmptySnapshot()), unsupported)
+      await assert.rejects(store.flush(), unsupported)
+      await assert.rejects(store.close(), unsupported)
+      await assert.rejects(store.close(), unsupported)
+
+      assert.equal(await fs.readFile(filePath, "utf8"), original)
+      assert.deepEqual(await fs.readdir(directory), ["jobs.json"])
+      assert.equal(store.diagnostics.length, 1)
+    })
+  }
+})
+
+test("malformed known snapshot versions stay corrupt and are quarantined", async (t) => {
+  const cases = [
+    ["zero", 0],
+    ["negative", -1],
+    ["string", "3"],
+    ["null", null],
+    ["fractional", 1.5],
+    ["missing", undefined],
+  ]
+
+  for (const [name, version] of cases) {
+    await t.test(name, async (t) => {
+      const directory = await createTempDirectory(t)
+      const filePath = join(directory, "jobs.json")
+      const backupPath = `${filePath}.corrupt-1700000000000`
+      const snapshot = { revision: 0, jobs: [] }
+      if (version !== undefined) snapshot.version = version
+      const contents = JSON.stringify(snapshot, null, 2)
+      await fs.writeFile(filePath, contents, "utf8")
+      t.mock.method(console, "warn", () => {})
+      const store = new JsonJobStore({ filePath, clock: () => 1_700_000_000_000 })
+
+      assert.deepEqual(await store.load(), createEmptySnapshot())
+      assert.equal(await fs.readFile(backupPath, "utf8"), contents)
+      await assert.rejects(fs.access(filePath), { code: "ENOENT" })
+      assert.equal(store.diagnostics.length, 1)
+      assert.equal(store.diagnostics[0].code, "ERR_JOB_STORE_CORRUPT")
+      assert.equal(store.diagnostics[0].backupPath, backupPath)
+      assert.equal(store.diagnostics[0].cause?.code, undefined)
+
+      // A malformed known version is recoverable: the quarantined store still writes.
+      await store.save(createEmptySnapshot())
+      await store.close()
+      assert.deepEqual(JSON.parse(await fs.readFile(filePath, "utf8")), createEmptySnapshot())
+    })
+  }
+})
+
+test("unknown root fields and v1 upgrades keep their existing behavior", async (t) => {
+  const directory = await createTempDirectory(t)
+  const futureCompatiblePath = join(directory, "v2.json")
+  const v2Contents = JSON.stringify(
+    { ...createSnapshot(), unknownRootField: { kept: true } },
+    null,
+    2
+  )
+  await fs.writeFile(futureCompatiblePath, v2Contents, "utf8")
+  const v2Store = new JsonJobStore({ filePath: futureCompatiblePath, clock: () => 1_000 })
+
+  const loadedV2 = await v2Store.load()
+  assert.deepEqual(loadedV2, { ...createSnapshot(), unknownRootField: { kept: true } })
+  assert.deepEqual(v2Store.diagnostics, [])
+  assert.equal(await fs.readFile(futureCompatiblePath, "utf8"), v2Contents)
+  await v2Store.close()
+  assert.equal(await fs.readFile(futureCompatiblePath, "utf8"), v2Contents)
+
+  const legacyPath = join(directory, "v1.json")
+  const legacyJob = createJob()
+  delete legacyJob.semanticRevision
+  const v1Contents = JSON.stringify(
+    { version: 1, revision: 1, jobs: [legacyJob], unknownRootField: "dropped by upgrade" },
+    null,
+    2
+  )
+  await fs.writeFile(legacyPath, v1Contents, "utf8")
+  const v1Store = new JsonJobStore({ filePath: legacyPath, clock: () => 1_000 })
+
+  assert.deepEqual(await v1Store.load(), createSnapshot())
+  assert.deepEqual(v1Store.diagnostics, [])
+  await v1Store.close()
+  assert.equal(await fs.readFile(legacyPath, "utf8"), v1Contents)
+})
+
 test("load upgrades v1 in memory without rewriting the store", async (t) => {
   const directory = await createTempDirectory(t)
   const filePath = join(directory, "jobs.json")
@@ -398,7 +520,7 @@ test("corrupt JSON and malformed schemas are preserved with visible diagnostics"
   const cases = [
     ["invalid JSON", '{"version":1,"revision":'],
     ["malformed job record", JSON.stringify({ version: 1, revision: 1, jobs: [{}] })],
-    ["unsupported schema version", JSON.stringify({ version: 99, revision: 0, jobs: [] })],
+    ["malformed snapshot version", JSON.stringify({ version: "3", revision: 0, jobs: [] })],
     ["malformed parent record", JSON.stringify(createCandidateSnapshot({ parents: [{}] }))],
     ["malformed delivery record", JSON.stringify(createCandidateSnapshot({ deliveries: [{}] }))],
     [

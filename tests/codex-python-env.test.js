@@ -50,10 +50,9 @@ test("Codex installs OmAgents skills and warns without Superpowers", async (t) =
     path.join(ROOT, "packages", "codex", "package.json"),
     path.join(codexPackageDir, "package.json")
   )
-  fs.copyFileSync(
-    path.join(ROOT, "packages", "codex", "src", "setup.js"),
-    path.join(codexPackageDir, "src", "setup.js")
-  )
+  fs.cpSync(path.join(ROOT, "packages", "codex", "src"), path.join(codexPackageDir, "src"), {
+    recursive: true,
+  })
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
 
   const previousWarn = console.warn

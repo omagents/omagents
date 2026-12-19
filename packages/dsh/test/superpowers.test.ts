@@ -120,7 +120,7 @@ test("clean DSH composition routes the exact React request through real native t
 
   const health = createHealthRecords(() => [])
   const disposeSkills = registerDshSkills(root, health)
-  const board = new JobBoard({ idGenerator: () => "superpowers-job" })
+  const board = new JobBoard({ profileId: "default", idGenerator: () => "superpowers-job" })
   const disposeContext = registerDshContext(root, board, health)
   t.after(() => {
     disposeContext()

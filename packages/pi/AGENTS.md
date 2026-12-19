@@ -46,19 +46,23 @@ and `packages/core/AGENTS.md` first.
   update leaves every earlier message byte-identical and the provider's cached history
   prefix survives. `insertNote()` has regression tests for that prefix property.
 - `session_shutdown` disposes the Board and running children.
+- The native `lsp` tool registers from the real `session_start`/trusted context only when the workspace resolves a server; no server means no tool and no process. Reads stay inside the workspace and are re-hashed at settlement; the stock host previews edits and returns `unsupported` for apply because it supplies no secure-mutation capability or grant. Secure document reads and secure mutation are Linux-only (`/proc/self/fd` descriptor-relative opens); registration, status, and capabilities can still work wherever a server resolves, but navigation, hover, symbols, diagnostics verification, reload synchronization, and every edit preview or apply return `unsupported` on macOS and Windows rather than a pathname fallback.
+- Trusted research registers `research_create_run`, `research_seal_run`, `research_dispatch`, and `research_status`. A repeated dispatch reuses its original attempt, only an authoritative terminal outcome opens a new generation, and crash-unknown effects are reconciled rather than retried. Trusted evidence/plan reads are Linux-only in the JavaScript path (`/proc/self/fd`), and Python registered reads fail closed where ancestor pinning is unavailable (including Windows); on macOS and Windows completion ingestion that needs a pinned read returns `unsupported` while registration/status can report existing state, and legacy non-registered deep-research keeps its single-FD fallback.
+- `read_artifact` re-authorizes every call, uses byte offsets, returns at most 64 KiB, and maps missing and out-of-scope ids to the same not-found.
 
 ## Job Board Rules
 
 - Reuse Core `JobBoard` + `JsonJobStore`; never invent a second schema or storage path.
 - A child runs with `OMAGENTS_PI_ROLE=subagent`. In that role skills, MCP, PATH, and
   Python still activate, but no Board tools and no nested Board.
+- `jsonl.js` bounds and backpressures child output: malformed or oversized records are rejected and stdout artifacts stay separate from stderr. `process-supervisor.js` owns the per-job detached leader, trusted IPC, leader-local TERM/KILL, explicit `not_created` versus real direct-exit evidence, and a five-second drain deadline. The parent never signals an unproven process group, and terminal state is not proof that descendants were reaped (`reaping` keeps descendant status `unknown`).
 - Exit classification is strict: zero exit without a final assistant response is
   `failed`. Cancellation alone is not `cancelled`; only the child exit confirms it.
   A child that produces no outcome within `OMAGENTS_PI_TASK_TIMEOUT_MS` (default one
   hour; non-positive disables) is `failed` with `CHILD_TIMEOUT`: the deadline records
   the failure and sends `SIGTERM`, then `SIGKILL` five seconds later.
 - One durable writer per config directory: opening the Board claims
-  `omagents/job-board.lock`, published atomically from a temporary hard link. A second
+  `omagents/job-board.lock`, published atomically from a temporary hard link, and then Core's profile tenure directory. Only both locks together make a durable owner, and they are released in reverse order after the queue drains; a tenure failure releases the legacy file immediately, so old and new Pi writers cannot each hold one lock and enter the durable path. A second
   live Pi process keeps an in-memory Board for its own children and never reconciles
   or writes the profile file. An unwritable config directory falls back to the same
   in-memory Board instead of removing the Board. An unreadable or empty lock is held
@@ -66,8 +70,12 @@ and `packages/core/AGENTS.md` first.
   to write when it names another process, so a lost lock degrades that Board instead
   of clobbering the owner's file. Ownership compares host before PID, because a shared
   network profile can show the same PID on two machines. Never scan PIDs to infer
-  success, reattach pipes, or adopt another process's job. If a lock from an
-  unprobeable host survives a crash, delete it manually once no Pi process is running.
+  success, reattach pipes, or adopt another process's job. A legacy lock from an
+  unprobeable host may be cleared manually once no Pi process is running, but that is
+  not Core-tenure recovery: a leftover or unreadable `profile-tenure` leaves the Board
+  read-only in `recovery_required` until an operator confirms a quiescent maintenance
+  window with every writer stopped and explicitly clears the tenure. Deleting only
+  `job-board.lock` never restores durability.
 - Restart reconciliation marks unfinished jobs `interrupted` with a `HOST_RESTARTED`
   diagnostic, and only the lock owner performs it.
 - Pi has no acknowledgement boundary. New outcomes become `injected` only; the adapter

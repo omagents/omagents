@@ -11,8 +11,9 @@ import fs from "fs"
 import crypto from "crypto"
 import { isDeepStrictEqual } from "util"
 import { fileURLToPath, pathToFileURL } from "url"
-import { createParallelHooks, setupParallelV2 } from "./parallel.js"
+import { createParallelHooks, setRequestEvidence, setupParallelV2 } from "./parallel.js"
 import { getRenderedSkillsDirectory } from "./job-store-paths.js"
+import { setupOpenCodeLsp } from "./lsp.js"
 
 // Import Core through the bare specifier, falling back to the sibling source
 // tree. The host runtime caches failed module resolutions for the whole
@@ -1268,8 +1269,11 @@ async function setupV2(ctx) {
   )
 
   // Register all bundled skills as native V2 skills through Core rendering.
+  // Evidence counts only the skills the host actually exposed.
+  let exposedSkillCount
   try {
     const skills = collectSkillInfos()
+    let exposed = 0
     if (skills.length > 0) {
       await ctx.skill.transform((editor) => {
         for (const skill of skills) {
@@ -1278,30 +1282,41 @@ async function setupV2(ctx) {
           // instead of disabling the whole plugin.
           try {
             editor.add(skill)
+            exposed += 1
           } catch (err) {
             console.error(`[omagents] skill "${skill.id}" rejected by host, skipping:`, err)
           }
         }
       })
     }
+    exposedSkillCount = exposed
   } catch (err) {
+    // An aggregate transform failure proves nothing about the final catalog.
+    exposedSkillCount = undefined
     console.error("[omagents] v2 skill registration failed:", err)
   }
 
-  // Register built-in MCP servers (user config takes precedence)
+  // Register built-in MCP servers (user config takes precedence). Evidence
+  // stays unknown after an aggregate transform failure: a partial or empty list
+  // would falsely claim the final server set.
+  let registeredMcpNames
   try {
+    const names = []
     await ctx.mcp.transform((editor) => {
       for (const [name, def] of Object.entries(BUILTIN_MCPS)) {
         try {
           if (!editor.get(name)) {
             editor.set(name, toV2McpConfig(def))
+            names.push(name)
           }
         } catch (err) {
           console.error(`[omagents] MCP server "${name}" rejected by host, skipping:`, err)
         }
       }
     })
+    registeredMcpNames = names
   } catch (err) {
+    registeredMcpNames = undefined
     console.error("[omagents] v2 MCP registration failed:", err)
   }
 
@@ -1373,9 +1388,28 @@ async function setupV2(ctx) {
   // Parallel execution engine (tools, hooks, /ps command, event subscription)
   let cleanupParallel
   try {
+    // Request-manifest evidence: the resident contract and the catalog this
+    // process registered. The sink is read from the host injection namespace so
+    // production keeps the pinned single-argument parallel setup call.
+    setRequestEvidence(ctx, {
+      contractMarker: SKILL_ROUTING_BOOTSTRAP_MARKER,
+      stateNote: COMPACTION_NOTE,
+      skills: exposedSkillCount === undefined ? undefined : { count: exposedSkillCount },
+      mcp: registeredMcpNames === undefined ? undefined : { servers: registeredMcpNames },
+    })
     cleanupParallel = await setupParallelV2(ctx)
   } catch (err) {
     console.error("[omagents] v2 parallel engine registration failed:", err)
+  }
+
+  // Core LSP engine behind the native `lsp` tool. It registers only when a real
+  // server was resolved, starts nothing at setup, and is disposed with the
+  // plugin; a context without a server gets no tool and no process.
+  let cleanupLsp
+  try {
+    cleanupLsp = await setupOpenCodeLsp(ctx)
+  } catch (err) {
+    console.error("[omagents] v2 LSP registration failed:", err)
   }
 
   // Provision the Python venv in the background (never blocks plugin load)
@@ -1384,6 +1418,11 @@ async function setupV2(ctx) {
   return async () => {
     try {
       await cleanupParallel?.()
+    } catch {
+      // best-effort
+    }
+    try {
+      await cleanupLsp?.()
     } catch {
       // best-effort
     }

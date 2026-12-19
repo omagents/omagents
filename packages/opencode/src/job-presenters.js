@@ -1,75 +1,53 @@
 import {
   buildCapturedJobBoardContext,
   buildJobBoardContext,
-  buildParallelStatus,
+  buildScopedJobStatus,
   JOB_BOARD_ACK,
   JOB_BOARD_PENDING_HEADING,
+  sanitizePublicDiagnostics,
+  view,
 } from "../../core/src/index.js"
 
+/**
+ * Human-facing vocabulary for the TUI and the `/ps`-style rows. This is a
+ * display serialization only: no model-facing status, DTO, or Remote surface
+ * accepts it, and it never adds a second job projection.
+ */
 export function toLegacyExecutionState(job) {
   if (job.notificationState === "acknowledged") return "reconciled"
   if (job.executionState === "failed") return "error"
   return job.executionState
 }
 
-function serializeDiagnostic(diagnostic) {
-  return {
-    code: diagnostic.code,
-    message: diagnostic.message,
-    ...(diagnostic.operation ? { operation: diagnostic.operation } : {}),
-    ...(diagnostic.phase ? { phase: diagnostic.phase } : {}),
-    ...(diagnostic.backupPath ? { backupPath: diagnostic.backupPath } : {}),
-    ...(diagnostic.occurrences !== undefined ? { occurrences: diagnostic.occurrences } : {}),
-    ...(diagnostic.lastAt !== undefined ? { lastAt: diagnostic.lastAt } : {}),
-  }
-}
-
-export function buildLegacyParallelStatus(board, sessionId, candidateDiagnostics = []) {
-  const scope = sessionId || undefined
-  const status = buildParallelStatus(board, scope)
-  const tasks = status.tasks.map((job) => ({
-    ...job,
-    task_id: job.hostTaskId,
-    state: toLegacyExecutionState(job),
-    elapsed_s: job.elapsedSeconds,
-    result: job.resultSummary?.slice(0, 200),
-  }))
-
+/**
+ * The model-facing OpenCode status read is exactly the shared Core scoped DTO
+ * plus sanitized diagnostics. There is deliberately no `task_id`/`state`/
+ * `elapsed_s`/`result` compatibility projection and no second result-preview
+ * contract: consumers read the same allowlisted fields every host exposes.
+ */
+export function buildOpenCodeParallelStatus(board, invocation, candidateDiagnostics = []) {
+  const status = buildScopedJobStatus(board, invocation)
   return {
     ...status,
-    running: tasks.filter((job) => job.state === "running").length,
-    completed: tasks.filter((job) => job.state === "completed" || job.state === "reconciled")
-      .length,
-    error: tasks.filter((job) => job.state === "error").length,
-    tasks,
-    diagnostics: [...board.diagnostics, ...candidateDiagnostics].map(serializeDiagnostic),
+    diagnostics: sanitizePublicDiagnostics([...board.diagnostics, ...candidateDiagnostics]),
   }
 }
 
 function legacyJobRow(job) {
-  return `- ${job.alias} / ${job.hostTaskId} / ${job.agent} / ${toLegacyExecutionState(job)}`
+  return `- ${job.alias} / ${job.id} / ${job.agent} / ${toLegacyExecutionState(job)}`
 }
 
-function replaceCoreRows(context, jobs) {
-  for (const job of jobs) {
-    const coreLine = `- ${job.alias} / ${job.id} / ${job.agent} / ${job.executionState}`
-    context = context.replace(coreLine, legacyJobRow(job))
-  }
-  return context
+function mapLegacyRows(rendered) {
+  // OpenCode's legacy row vocabulary maps a failed DTO to `error`; every row is
+  // still built from the public DTO, never from an internal Job record.
+  return rendered.replace(/^(.+ \/ .+ \/ .+ \/ )failed$/gm, "$1error")
 }
 
-function buildCapturedOpenCodeJobBoardContext(capture) {
-  return replaceCoreRows(buildCapturedJobBoardContext(capture), [
-    ...capture.active,
-    ...capture.outcomes.map(({ job }) => job),
-  ])
-}
-
-export function buildOpenCodeJobBoardContext(board, parentSessionId, capture) {
-  if (capture !== undefined) return buildCapturedOpenCodeJobBoardContext(capture)
-  return replaceCoreRows(
-    buildJobBoardContext(board, parentSessionId),
-    board.list({ parentSessionId })
+export function buildOpenCodeJobBoardContext(board, invocation, capture) {
+  return mapLegacyRows(
+    capture !== undefined
+      ? buildCapturedJobBoardContext(capture, invocation)
+      : buildJobBoardContext(board, invocation)
   )
 }
 
@@ -79,10 +57,10 @@ function hasTerminalBoardAcknowledgement(contextText) {
   return text.endsWith(JOB_BOARD_ACK) || text.endsWith(ownedPartEnd)
 }
 
-export function matchOpenCodePresentedOutcomes(capture, contextText) {
+export function matchOpenCodePresentedOutcomes(capture, contextText, invocation) {
   if (capture.outcomes.length === 0 || !hasTerminalBoardAcknowledgement(contextText)) return []
 
-  const expected = buildCapturedOpenCodeJobBoardContext(capture)
+  const expected = mapLegacyRows(buildCapturedJobBoardContext(capture, invocation))
   const pendingHeading = expected.indexOf(JOB_BOARD_PENDING_HEADING)
   if (pendingHeading === -1 || !expected.endsWith(JOB_BOARD_ACK)) return []
 
@@ -90,7 +68,13 @@ export function matchOpenCodePresentedOutcomes(capture, contextText) {
   const locations = []
   let searchFrom = pendingHeading + JOB_BOARD_PENDING_HEADING.length
   for (const { job } of capture.outcomes) {
-    const row = `${legacyJobRow(job)}\n`
+    let publicJob
+    try {
+      publicJob = view(job, invocation, { now: job.updatedAt })
+    } catch {
+      return []
+    }
+    const row = `${legacyJobRow(publicJob)}\n`
     const start = expected.indexOf(row, searchFrom)
     if (start === -1 || start >= acknowledgement) return []
     locations.push(start)

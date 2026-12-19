@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
+import { createRequire } from "node:module"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 import { Context } from "@deepseek-ai/cordis"
@@ -86,6 +87,113 @@ async function createIsolatedProfile(t: TestContext) {
     profileDir,
     baseUrl: pathToFileURL(`${profileDir}${sep}`).href,
   }
+}
+
+/**
+ * Load the pinned Ralph plugin from the installed DSH line and return the actual
+ * definition it registers, plus the context it closed over. Using the real
+ * definition keeps this regression tied to the host's own identity metadata
+ * instead of a hand-written mock.
+ */
+async function loadPinnedRalphTool() {
+  const require = createRequire(import.meta.url)
+  // `@deepseek-ai/dsh` exports no bare main; its manifest is exported and names
+  // the package root the pinned tool packages are installed under.
+  const dshDirectory = dirname(require.resolve("@deepseek-ai/dsh/package.json"))
+  const entry = join(
+    dshDirectory,
+    "node_modules",
+    "@deepseek-ai",
+    "dsh-tool-ralph",
+    "lib",
+    "index.js"
+  )
+  const ralph = await import(pathToFileURL(entry).href)
+  const registered: any[] = []
+  const workflowStarts: any[] = []
+  const activations: any[] = []
+  const ralphContext = {
+    systemPrompt: {
+      section() {},
+      getSectionOrder(name: string) {
+        return name
+      },
+    },
+    tools: {
+      register(definition: any) {
+        registered.push(definition)
+      },
+    },
+    subagents: {
+      getProvider(name: string) {
+        return {
+          name,
+          capabilities: { outputSchema: true },
+          inheritsParentContext: false,
+        }
+      },
+      async startActivation(spec: any) {
+        activations.push(spec)
+        throw new Error("Ralph activated a child")
+      },
+    },
+    workflowEngine: {
+      start(input: any) {
+        workflowStarts.push(input)
+        throw new Error("Ralph started a workflow")
+      },
+    },
+    get() {
+      return undefined
+    },
+  }
+  ralph.apply(ralphContext, {
+    subagentProvider: "spawn",
+    maxRounds: 4,
+    maxHandoffChars: 4096,
+    maxResultChars: 4096,
+  })
+  return {
+    definition: registered[0],
+    context: ralphContext,
+    registered,
+    workflowStarts,
+    activations,
+  }
+}
+
+/**
+ * Minimal tools-service stand-in that behaves like the real monotonic guard
+ * layer: `guard()` registers an owner policy and `checkGuards()` can only deny.
+ */
+function createFakeToolsService() {
+  const guards: Array<(exec: any) => any> = []
+  const registered = []
+  return {
+    guards,
+    registered,
+    guard(fn: (exec: any) => any) {
+      guards.push(fn)
+      registered.push(fn)
+      return () => {
+        const index = guards.indexOf(fn)
+        if (index >= 0) guards.splice(index, 1)
+      }
+    },
+    checkGuards(exec: any) {
+      for (const guard of guards) {
+        const denial = guard(exec)
+        if (denial !== undefined) return denial
+      }
+      return undefined
+    },
+  }
+}
+
+const DELEGATE_DEFINITION = {
+  name: "delegate",
+  description: "Starts an independently managed subagent and returns its name.",
+  guidance: { order: "TOOL_SUBAGENT", section: "tool:subagent", text: () => "delegate" },
 }
 
 async function createTestLoaderWithRequiredServices(t: TestContext) {
@@ -405,7 +513,8 @@ test("runtime isolates active profiles and reports persistence health independen
   assert.equal(headless.health.host.status, "ready")
   assert.equal(headless.health.persistence.status, "degraded")
   assert.notStrictEqual(headless.health.host, headless.health.persistence)
-  assert.equal(headless.health.persistence.diagnostics[0]?.code, "ERR_JOB_STORE_CORRUPT")
+  assert.equal(headless.health.persistence.diagnostics[0]?.code, "ERR_DSH_PROFILE_WRITER_WINDOW")
+  assert.equal(await fs.readFile(otherStorePath, "utf8"), "not json")
   assert.deepEqual(web.board.list(), [])
   assert.deepEqual(headless.board.list(), [])
 
@@ -420,7 +529,7 @@ test("runtime isolates active profiles and reports persistence health independen
     await fs.readFile(join(isolated.profileDir, "omagents", "job-board.json"), "utf8")
   )
   assert.equal(persisted.jobs.length, 1)
-  await assert.rejects(fs.access(otherStorePath), { code: "ENOENT" })
+  assert.equal(await fs.readFile(otherStorePath, "utf8"), "not json")
 })
 
 test("a startup store read failure falls back to a visible in-memory Board", async (t) => {
@@ -502,7 +611,7 @@ test("later write failures preserve in-memory reconciliation and Remote list/wat
   runtime.board.markTerminal(job.id, { state: "completed", resultSummary: "kept in memory" })
   const changed = await within(stream.next(), "degraded persistence watch update")
   assert.equal(changed.value.jobs[0].executionState, "completed")
-  assert.equal(changed.value.jobs[0].resultSummary, "kept in memory")
+  assert.equal(changed.value.jobs[0].resultPreview, "kept in memory")
   await stream.return()
 
   const health = await remote.getHealth()
@@ -599,54 +708,530 @@ test("queued writes cannot overwrite a repaired snapshot after persistence degra
       diagnostic.message.includes("injected first replacement failure")
     )
   )
+  // Degraded I/O withdraws durable capabilities: no keyed launch admission, no
+  // replay, and no artifact writes against a Board that cannot persist.
+  const degradedCapabilities = runtime.capabilities
+  assert.equal(degradedCapabilities.board.status, "inline")
+  assert.equal(degradedCapabilities.capabilities["keyed-dispatch"].status, "unsupported")
+  assert.equal(degradedCapabilities.capabilities["artifact-write"].status, "unsupported")
   const temporaryFiles = (await fs.readdir(join(isolated.profileDir, "omagents"))).filter((name) =>
     name.endsWith(".tmp")
   )
   assert.deepEqual(temporaryFiles, [])
 })
 
-test("an older runtime cannot overwrite a newer profile Board", async (t) => {
+test("same-process runtimes share one refcounted durable profile writer", async (t) => {
   const isolated = await createIsolatedProfile(t)
   const storePath = join(isolated.profileDir, "omagents", "job-board.json")
   const { createDshRuntime } = await import("../dist/host/runtime.js")
   const context = new Context()
   context.baseUrl = isolated.baseUrl
-  const staleRuntime = await createDshRuntime(context)
-  const newerRuntime = await createDshRuntime(context)
-  t.after(() => Promise.all([staleRuntime.dispose(), newerRuntime.dispose()]))
+  const first = await createDshRuntime(context)
+  const second = await createDshRuntime(context)
+  t.after(() => Promise.all([first.dispose(), second.dispose()]))
   t.after(() => context.fiber.dispose())
 
-  const newerJob = newerRuntime.board.registerLaunch(launch)
-  newerRuntime.board.markTerminal(newerJob.id, {
-    state: "completed",
-    resultSummary: "newer terminal state",
-  })
-  newerRuntime.board.markInjected([newerJob.id])
-  await newerRuntime.board.flush()
+  // A second loader never opens a second durable Board or a second writer.
+  assert.equal(first.board, second.board)
+  assert.equal(first.durable, true)
+  assert.equal(second.durable, true)
 
-  staleRuntime.board.registerLaunch({
-    ...launch,
-    hostTaskId: "stale-runtime-job",
-    description: "stale runtime snapshot",
+  const job = second.board.registerLaunch(launch)
+  second.board.markTerminal(job.id, {
+    state: "completed",
+    resultSummary: "terminal state",
   })
-  await staleRuntime.board.flush()
-  await staleRuntime.dispose()
-  await newerRuntime.dispose()
+  await second.board.flush()
+
+  // Releasing one reference keeps the shared Board open for the other runtime.
+  await first.dispose()
+  assert.equal(second.board.get(job.id).executionState, "completed")
+  second.board.registerLaunch({
+    ...launch,
+    hostTaskId: "second-runtime-job",
+    description: "second runtime job",
+  })
+  await second.board.flush()
+  await second.dispose()
 
   const persisted = JSON.parse(await fs.readFile(storePath, "utf8"))
-  assert.equal(persisted.revision, newerRuntime.board.revision)
-  assert.deepEqual(
-    persisted.jobs.map((job) => ({
-      id: job.id,
-      executionState: job.executionState,
-      resultSummary: job.resultSummary,
-    })),
-    [
-      {
-        id: newerJob.id,
-        executionState: "completed",
-        resultSummary: "newer terminal state",
-      },
-    ]
+  assert.deepEqual(persisted.jobs.map((job) => job.hostTaskId).sort(), [
+    "loader-smoke-task",
+    "second-runtime-job",
+  ])
+})
+
+test("a legacy Board without a writer marker fails closed until the maintenance window is confirmed", async (t) => {
+  const isolated = await createIsolatedProfile(t)
+  const dataDirectory = join(isolated.profileDir, "omagents")
+  const boardPath = join(dataDirectory, "job-board.json")
+  await fs.mkdir(dataDirectory, { recursive: true })
+  await fs.writeFile(boardPath, JSON.stringify({ version: 2, revision: 0, jobs: [] }), "utf8")
+  const previousWindow = process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+  delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+  t.after(() => {
+    if (previousWindow === undefined) delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+    else process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = previousWindow
+  })
+  const { createDshRuntime } = await import("../dist/host/runtime.js")
+  t.mock.method(console, "warn", () => {})
+
+  const firstContext = new Context()
+  firstContext.baseUrl = isolated.baseUrl
+  const blocked = await createDshRuntime(firstContext)
+  t.after(() => firstContext.fiber.dispose())
+  assert.equal(blocked.durable, false)
+  assert.ok(
+    blocked.health.persistence.diagnostics.some(
+      (diagnostic) => diagnostic.code === "ERR_DSH_PROFILE_WRITER_WINDOW"
+    )
   )
+  assert.equal(
+    await fs.readFile(boardPath, "utf8"),
+    JSON.stringify({ version: 2, revision: 0, jobs: [] })
+  )
+  await blocked.dispose()
+
+  process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = "1"
+  const confirmedContext = new Context()
+  confirmedContext.baseUrl = isolated.baseUrl
+  const confirmed = await createDshRuntime(confirmedContext)
+  t.after(() => confirmedContext.fiber.dispose())
+  assert.equal(confirmed.durable, true)
+  const marker = JSON.parse(await fs.readFile(join(dataDirectory, "profile-writer.json"), "utf8"))
+  assert.equal(marker.protocol, "omagents-profile-tenure-v1")
+  await confirmed.dispose()
+})
+
+test("an unsupported snapshot never degrades to an empty durable Board", async (t) => {
+  const isolated = await createIsolatedProfile(t)
+  const dataDirectory = join(isolated.profileDir, "omagents")
+  const boardPath = join(dataDirectory, "job-board.json")
+  await fs.mkdir(dataDirectory, { recursive: true })
+  const futureBytes = JSON.stringify({ version: 99, revision: 4, jobs: [{ id: "future" }] })
+  await fs.writeFile(boardPath, futureBytes, "utf8")
+  await fs.writeFile(
+    join(dataDirectory, "profile-writer.json"),
+    JSON.stringify({ protocol: "omagents-profile-tenure-v1" }),
+    "utf8"
+  )
+  const { createDshRuntime } = await import("../dist/host/runtime.js")
+  t.mock.method(console, "warn", () => {})
+  const context = new Context()
+  context.baseUrl = isolated.baseUrl
+  t.after(() => context.fiber.dispose())
+
+  const runtime = await createDshRuntime(context)
+  // The newer file is not this runtime's Board: never report durability, never
+  // adopt it as an empty snapshot, and never write beside it.
+  assert.equal(runtime.durable, false)
+  assert.equal(runtime.boardCustody, "unsupported")
+  assert.equal(runtime.board.list().length, 0)
+  assert.equal(runtime.artifacts, undefined)
+  assert.equal(runtime.health.persistence.status, "degraded")
+  const diagnostics = runtime.health.persistence.diagnostics
+  assert.ok(
+    diagnostics.some((diagnostic) => diagnostic.code === "ERR_DSH_JOB_STORE_UNSUPPORTED_VERSION")
+  )
+  for (const diagnostic of diagnostics) {
+    assert.doesNotMatch(diagnostic.message, new RegExp(isolated.profileDir))
+    assert.doesNotMatch(diagnostic.message, /job-board\.json/)
+  }
+  // Durable launch admission, replay and artifact writes stay closed.
+  const keyed = runtime.capabilities.capabilities["keyed-dispatch"]
+  assert.notEqual(keyed.status, "supported")
+  assert.equal(runtime.capabilities.board.status, "unsupported")
+  assert.equal(await fs.readFile(boardPath, "utf8"), futureBytes)
+  assert.equal(
+    await fs.readdir(dataDirectory).then((entries) => entries.sort().join(",")),
+    "job-board.json,profile-writer.json"
+  )
+
+  // Native subagent admission is refused before dispatch by a monotonic guard,
+  // not merely untracked.
+  const { registerDshAdmissionGuard } = await import("../dist/host/runtime.js")
+  const tools = createFakeToolsService()
+  context.provide("tools", tools)
+  const disposeGuard = registerDshAdmissionGuard(context, runtime)
+  const decision = tools.checkGuards({ name: "subagent", arguments: {} })
+  assert.equal(decision.info.code, "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION")
+  assert.doesNotMatch(decision.reason, new RegExp(isolated.profileDir))
+  assert.equal(tools.checkGuards({ name: "read", arguments: {} }), undefined)
+  disposeGuard()
+  assert.equal(tools.checkGuards({ name: "subagent", arguments: {} }), undefined)
+  assert.equal(runtime.board.list().length, 0, "no native launch was registered")
+  assert.equal(await fs.readFile(boardPath, "utf8"), futureBytes)
+
+  await runtime.dispose()
+  await assert.rejects(fs.access(join(dataDirectory, "profile-tenure")), { code: "ENOENT" })
+  assert.equal(await fs.readFile(boardPath, "utf8"), futureBytes)
+})
+
+for (const version of [3, 99]) {
+  test(`a future snapshot ${version} without a writer marker is detected read-only`, async (t) => {
+    const isolated = await createIsolatedProfile(t)
+    const dataDirectory = join(isolated.profileDir, "omagents")
+    const boardPath = join(dataDirectory, "job-board.json")
+    await fs.mkdir(dataDirectory, { recursive: true })
+    const futureBytes = JSON.stringify({ version, revision: 1, jobs: [] })
+    await fs.writeFile(boardPath, futureBytes, "utf8")
+    // No writer marker and no maintenance window: the writer-window fallback must
+    // not hide the specialized unsupported-snapshot diagnosis.
+    const previousWindow = process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+    delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+    t.after(() => {
+      if (previousWindow === undefined) delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+      else process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = previousWindow
+    })
+    const { createDshRuntime } = await import("../dist/host/runtime.js")
+    t.mock.method(console, "warn", () => {})
+    const context = new Context()
+    context.baseUrl = isolated.baseUrl
+    t.after(() => context.fiber.dispose())
+
+    const runtime = await createDshRuntime(context)
+    assert.equal(runtime.durable, false)
+    assert.equal(runtime.boardCustody, "unsupported")
+    const diagnostics = runtime.health.persistence.diagnostics
+    assert.ok(
+      diagnostics.some((diagnostic) => diagnostic.code === "ERR_DSH_JOB_STORE_UNSUPPORTED_VERSION")
+    )
+    assert.equal(
+      diagnostics.some((diagnostic) => diagnostic.code === "ERR_DSH_PROFILE_WRITER_WINDOW"),
+      false,
+      "the writer-window fallback never masks a newer snapshot"
+    )
+    for (const diagnostic of diagnostics) {
+      assert.doesNotMatch(diagnostic.message, new RegExp(isolated.profileDir))
+      assert.doesNotMatch(diagnostic.message, /job-board\.json/)
+    }
+    // A future version is preserved, never quarantined or adopted.
+    assert.deepEqual(await fs.readdir(dataDirectory), ["job-board.json"])
+    assert.equal(await fs.readFile(boardPath, "utf8"), futureBytes)
+    await runtime.dispose()
+    await assert.rejects(fs.access(join(dataDirectory, "profile-tenure")), { code: "ENOENT" })
+    assert.equal(await fs.readFile(boardPath, "utf8"), futureBytes)
+  })
+}
+
+test("the composed Host denies native subagent admission after the tool registry appears", async (t) => {
+  const profile = await createIsolatedProfile(t)
+  const dataDirectory = join(profile.profileDir, "omagents")
+  await fs.mkdir(dataDirectory, { recursive: true })
+  const futureBytes = JSON.stringify({ version: 99, revision: 2, jobs: [] })
+  await fs.writeFile(join(dataDirectory, "job-board.json"), futureBytes, "utf8")
+  t.mock.method(console, "warn", () => {})
+
+  const root = new Context()
+  root.provide("omagentsPython", {
+    async ensureBaseEnvironment() {
+      return { status: "test-isolated" }
+    },
+  })
+  await root.plugin(Loader, { baseUrl: profile.baseUrl })
+  t.after(() => root.fiber.dispose())
+  const id = await root.loader.create({ name: "@omagents/omagents-dsh" })
+  await root.loader.await()
+  const entry = root.loader.resolve(id)
+  await entry.fiber.await()
+  const runtime = (entry.fiber.ctx as Context & { omagents?: DshRuntime }).omagents
+  assert.equal(runtime?.boardCustody, "unsupported")
+
+  // The tool registry mounts after the Host row: the guard must register on that
+  // delayed capability, not silently stay absent.
+  const tools = createFakeToolsService()
+  root.provide("tools", tools)
+  await new Promise((resolveTurn) => setImmediate(resolveTurn))
+  assert.ok(tools.guards.length > 0, "the guard registered once the registry appeared")
+
+  for (const exec of [
+    { name: "subagent", arguments: {} },
+    { name: "delegate", arguments: {}, definition: DELEGATE_DEFINITION },
+    {
+      name: "orchestrate",
+      arguments: {},
+      definition: {
+        name: "orchestrate",
+        description:
+          "Run a JavaScript workflow script that orchestrates subagents at scale. Use this for work that fans out across many independent pieces.",
+      },
+    },
+  ]) {
+    const denial = tools.checkGuards(exec)
+    assert.ok(denial, `${exec.name} is refused`)
+    assert.equal(denial.info.code, "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION")
+    assert.doesNotMatch(denial.reason, new RegExp(profile.profileDir))
+  }
+  assert.equal(tools.checkGuards({ name: "read", arguments: {} }), undefined)
+
+  // A competing pre-execute listener cannot re-allow the call: the waterfall
+  // decision is independent of the monotonic guard.
+  root.on("tools/pre-execute", async (_exec, _next) => ({ kind: "allow" }))
+  const waterfall = await (root as any).waterfall(
+    "tools/pre-execute",
+    { name: "delegate", arguments: {}, definition: DELEGATE_DEFINITION },
+    async () => ({ kind: "allow" })
+  )
+  assert.equal(waterfall.kind, "allow")
+  assert.ok(tools.checkGuards({ name: "delegate", arguments: {}, definition: DELEGATE_DEFINITION }))
+  assert.equal(runtime.board.list().length, 0, "no native launch was admitted")
+  assert.equal(await fs.readFile(join(dataDirectory, "job-board.json"), "utf8"), futureBytes)
+
+  root.loader.remove(id)
+  await entry.fiber.dispose()
+  assert.equal(tools.checkGuards({ name: "subagent", arguments: {} }), undefined)
+})
+
+for (const version of [3, 99]) {
+  test(`the admission guard refuses the pinned Ralph launcher before it starts a child (version ${version})`, async (t) => {
+    const profile = await createIsolatedProfile(t)
+    const dataDirectory = join(profile.profileDir, "omagents")
+    await fs.mkdir(dataDirectory, { recursive: true })
+    const futureBytes = JSON.stringify({ version, revision: 5, jobs: [] })
+    await fs.writeFile(join(dataDirectory, "job-board.json"), futureBytes, "utf8")
+    t.mock.method(console, "warn", () => {})
+
+    const { createDshRuntime, registerDshAdmissionGuard } = await import("../dist/host/runtime.js")
+    const context = new Context()
+    context.baseUrl = profile.baseUrl
+    t.after(() => context.fiber.dispose())
+    const runtime = await createDshRuntime(context)
+    assert.equal(runtime.boardCustody, "unsupported", `version ${version} keeps custody closed`)
+
+    const tools = createFakeToolsService()
+    context.provide("tools", tools)
+    const disposeGuard = registerDshAdmissionGuard(context, runtime)
+    assert.equal(tools.guards.length, 1)
+
+    const ralph = await loadPinnedRalphTool()
+    const definition = ralph.definition
+    assert.equal(definition.name, "ralph")
+    assert.equal(definition.guidance, undefined, "Ralph has no guidance identity")
+    const exec = {
+      name: definition.name,
+      definition,
+      arguments: { objective: "improve the module", maxRounds: 1 },
+      signal: new AbortController().signal,
+    }
+
+    // Pipeline order: a competing pre-execute listener allows, monotonic guards
+    // decide next, and only an allowed call reaches the tool body.
+    context.on("tools/pre-execute", async (_exec, _next) => ({ kind: "allow" }))
+    const decision = await (context as any).waterfall("tools/pre-execute", exec, async () => ({
+      kind: "allow",
+    }))
+    assert.equal(decision.kind, "allow")
+    const denial = decision.kind === "allow" ? tools.checkGuards(exec) : decision
+    assert.ok(denial, "the guard denies the real Ralph definition")
+    assert.equal(denial.info.code, "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION")
+    assert.equal(denial.info.name, "OmAgentsBoardUnsupported")
+    assert.doesNotMatch(denial.reason, new RegExp(profile.profileDir))
+
+    // No body, workflow, or subagent activation happened.
+    if (!denial) {
+      await definition.execute(exec.arguments, { agent: { id: "agent-1" }, signal: exec.signal })
+    }
+    assert.equal(ralph.workflowStarts.length, 0, "ctx.workflowEngine.start was never called")
+    assert.equal(ralph.activations.length, 0, "no subagent activation started")
+    assert.equal(runtime.board.list().length, 0)
+    assert.equal(await fs.readFile(join(dataDirectory, "job-board.json"), "utf8"), futureBytes)
+
+    // Control a: the same real body does start a workflow when nothing denies it,
+    // so the denial is what prevents the launch.
+    await assert.rejects(
+      definition.execute(
+        { objective: "improve the module", maxRounds: 1 },
+        { agent: { id: "agent-1" }, signal: new AbortController().signal }
+      ),
+      /Ralph started a workflow/
+    )
+    assert.equal(ralph.workflowStarts.length, 1)
+
+    // Read and control tools stay available.
+    for (const name of ["read", "bash", "send_message", "interrupt_agent"]) {
+      assert.equal(tools.checkGuards({ name, arguments: {} }), undefined, name)
+    }
+
+    disposeGuard()
+    assert.equal(tools.checkGuards(exec), undefined)
+    await runtime.dispose()
+  })
+}
+
+test("the admission guard recognizes pinned launchers by identity, not prose", async (t) => {
+  const { registerDshAdmissionGuard } = await import("../dist/host/runtime.js")
+  const context = new Context()
+  const tools = createFakeToolsService()
+  context.provide("tools", tools)
+  t.after(() => context.fiber.dispose())
+  const current: { boardCustody: string } = { boardCustody: "unsupported" }
+  const dispose = registerDshAdmissionGuard(context, current as any)
+
+  const ralph = await loadPinnedRalphTool()
+  const ralphDefinition = ralph.definition
+  const ralphDescription = ralphDefinition.description as string
+  assert.doesNotMatch(ralphDescription, /subagents?\b/i, "Ralph never says 'subagent'")
+
+  // Exact pinned name.
+  assert.ok(tools.checkGuards({ name: "ralph", arguments: {} }))
+  // A renamed copy is recognized by its own constant description signature.
+  assert.ok(
+    tools.checkGuards({
+      name: "fresh-loop",
+      arguments: {},
+      definition: { name: "fresh-loop", description: ralphDescription },
+    })
+  )
+  // The workflow orchestration tool is covered by name and by its constant text.
+  assert.ok(tools.checkGuards({ name: "workflow", arguments: {} }))
+  assert.ok(
+    tools.checkGuards({
+      name: "fanout",
+      arguments: {},
+      definition: {
+        name: "fanout",
+        description:
+          "Run a JavaScript workflow script that orchestrates subagents at scale. Use this for work that fans out across many independent pieces.",
+      },
+    })
+  )
+  // A host-derived copy keeps the identity in its origin chain.
+  assert.ok(
+    tools.checkGuards({
+      name: "ralph",
+      arguments: {},
+      definition: { name: "ralph", origin: ralphDefinition },
+    })
+  )
+  // Control and read tools are untouched, including one that names a child.
+  for (const name of [
+    "read",
+    "bash",
+    "ask_user",
+    "send_message",
+    "list_agents",
+    "interrupt_agent",
+  ]) {
+    assert.equal(tools.checkGuards({ name, arguments: {} }), undefined, name)
+  }
+
+  dispose()
+  assert.equal(tools.guards.length, 0)
+})
+
+test("the admission guard is monotonic, name-independent, and follows live custody", async (t) => {
+  const { registerDshAdmissionGuard } = await import("../dist/host/runtime.js")
+  const context = new Context()
+  const tools = createFakeToolsService()
+  context.provide("tools", tools)
+  t.after(() => context.fiber.dispose())
+
+  const current: { boardCustody: string } = { boardCustody: "unsupported" }
+  const dispose = registerDshAdmissionGuard(context, current as any)
+  assert.equal(tools.guards.length, 1)
+
+  // Configured model-facing names are covered by the definition's guidance identity.
+  for (const exec of [
+    { name: "subagent", arguments: {} },
+    { name: "task", arguments: {} },
+    { name: "delegate", arguments: {}, definition: DELEGATE_DEFINITION },
+    {
+      name: "another-name",
+      arguments: {},
+      definition: {
+        name: "another-name",
+        guidance: { order: "TOOL_SUBAGENT", section: "tool:subagent" },
+      },
+    },
+  ]) {
+    const denial = tools.checkGuards(exec)
+    assert.ok(denial, `${exec.name} is refused`)
+    assert.equal(denial.info.name, "OmAgentsBoardUnsupported")
+    assert.equal(denial.info.code, "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION")
+  }
+
+  // Non-delegation tools are untouched, exactly like the host's own guards.
+  assert.equal(tools.checkGuards({ name: "bash", arguments: {} }), undefined)
+  assert.equal(tools.checkGuards({ name: "ask_user", arguments: {} }), undefined)
+  // A control tool that names a child without an admission verb stays available.
+  assert.equal(
+    tools.checkGuards({
+      name: "send_message",
+      arguments: {},
+      definition: {
+        name: "send_message",
+        description: "Send a message to a running subagent or continue its conversation.",
+      },
+    }),
+    undefined
+  )
+
+  // Durable custody never denies, and a live downgrade takes effect immediately.
+  current.boardCustody = "durable"
+  assert.equal(
+    tools.checkGuards({ name: "delegate", arguments: {}, definition: DELEGATE_DEFINITION }),
+    undefined
+  )
+  current.boardCustody = "unsupported"
+  assert.ok(tools.checkGuards({ name: "delegate", arguments: {}, definition: DELEGATE_DEFINITION }))
+
+  // Disposal removes the guard; a disposed registration never re-appears.
+  dispose()
+  assert.equal(tools.guards.length, 0)
+  assert.equal(
+    tools.checkGuards({ name: "delegate", arguments: {}, definition: DELEGATE_DEFINITION }),
+    undefined
+  )
+})
+
+test("a genuine initialization failure releases the profile tenure in reverse order", async (t) => {
+  const isolated = await createIsolatedProfile(t)
+  const dataDirectory = join(isolated.profileDir, "omagents")
+  const boardPath = join(dataDirectory, "job-board.json")
+  await fs.mkdir(dataDirectory, { recursive: true })
+  await fs.writeFile(
+    boardPath,
+    JSON.stringify({
+      version: 2,
+      revision: 0,
+      jobs: [],
+      parents: [],
+      deliveries: [],
+      checkpoints: [],
+      tombstones: [],
+    }),
+    "utf8"
+  )
+  // A directory at the marker path makes the post-adoption marker write fail,
+  // exercising the initialization catch after the Board has opened.
+  await fs.mkdir(join(dataDirectory, "profile-writer.json"))
+  const previousWindow = process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+  process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = "1"
+  t.after(() => {
+    if (previousWindow === undefined) delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+    else process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = previousWindow
+  })
+  const { createDshRuntime } = await import("../dist/host/runtime.js")
+  t.mock.method(console, "warn", () => {})
+  const context = new Context()
+  context.baseUrl = isolated.baseUrl
+  t.after(() => context.fiber.dispose())
+
+  let initializationFailure: any
+  try {
+    await createDshRuntime(context)
+  } catch (error) {
+    initializationFailure = error
+  }
+  assert.ok(initializationFailure, "marker write failure rejects initialization")
+  await assert.rejects(fs.access(join(dataDirectory, "profile-tenure")), { code: "ENOENT" })
+
+  // Remove the blocking directory; the repaired profile starts normally.
+  await fs.rm(join(dataDirectory, "profile-writer.json"), { recursive: true, force: true })
+  const recoveryContext = new Context()
+  recoveryContext.baseUrl = isolated.baseUrl
+  t.after(() => recoveryContext.fiber.dispose())
+  const recovered = await createDshRuntime(recoveryContext)
+  assert.equal(recovered.durable, true)
+  await recovered.dispose()
 })

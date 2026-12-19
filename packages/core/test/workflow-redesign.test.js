@@ -140,10 +140,22 @@ test("hyperplan freezes plan and source hashes through packets, findings, and ad
     assert.match(content, /every relevant source/i, variant)
     assert.match(content, /risk-map\.json[^\n]*(?:frozen|source records)/i, variant)
     assert.match(content, /reviewer packet[^\n]*source records/i, variant)
-    assert.match(content, /"sources": \[\s*\{\s*"path": "<absolute-source-path>",\s*"sha256": "<64-hex>"\s*\}\s*\]/, variant)
+    assert.match(
+      content,
+      /"sources": \[\s*\{\s*"path": "<absolute-source-path>",\s*"sha256": "<64-hex>"\s*\}\s*\]/,
+      variant
+    )
     assert.doesNotMatch(content, /source_paths/, variant)
-    assert.match(content, /(?:child|reviewer)[^\n]*verify[^\n]*(?:each|every)[^\n]*source[^\n]*SHA-256[^\n]*before reviewing/i, variant)
-    assert.match(content, /parent[^\n]*recompute[^\n]*(?:every|each)[^\n]*source[^\n]*adjudicat/i, variant)
+    assert.match(
+      content,
+      /(?:child|reviewer)[^\n]*verify[^\n]*(?:each|every)[^\n]*source[^\n]*SHA-256[^\n]*before reviewing/i,
+      variant
+    )
+    assert.match(
+      content,
+      /parent[^\n]*recompute[^\n]*(?:every|each)[^\n]*source[^\n]*adjudicat/i,
+      variant
+    )
     assert.match(content, /reject[^\n]*(?:changed|mismatched)[^\n]*source/i, variant)
     assert.match(content, /findings\/<lens>\.json/, variant)
     assert.match(content, /confirmed/i, variant)

@@ -127,6 +127,7 @@ async function launchV2(
     output,
   }
 ) {
+  captured.lastParent = parent
   await captured.toolHooks["execute.before"][0]({
     tool: "subagent",
     sessionID: parent,
@@ -150,8 +151,10 @@ async function launchV2(
   })
 }
 
-async function statusV2(captured, sessionId) {
-  const result = await captured.tools.get("parallel_status").execute({ session_id: sessionId })
+async function statusV2(captured, sessionId = captured.lastParent ?? "parent-v2") {
+  const result = await captured.tools
+    .get("parallel_status")
+    .execute({ session_id: sessionId }, { sessionID: sessionId })
   return JSON.parse(result.content)
 }
 
@@ -224,7 +227,9 @@ async function waitForStoreJobs(filePath, children) {
 }
 
 function jobByHostId(status, child) {
-  return status.tasks.find((job) => job.task_id === child)
+  return status.tasks.find(
+    (job) => job.id === child || job.alias === child || job.description === child
+  )
 }
 
 function makeV1Context(filePath, { getSession } = {}) {
@@ -275,7 +280,7 @@ async function transformV1(hooks, messages) {
 }
 
 async function statusV1(hooks) {
-  return JSON.parse(await hooks.tool.parallel_status.execute({}))
+  return JSON.parse(await hooks.tool.parallel_status.execute({}, { sessionID: "parent-v1" }))
 }
 
 test("V2 cancellation waits for authoritative lifecycle settlement", async (t) => {
@@ -291,18 +296,22 @@ test("V2 cancellation waits for authoritative lifecycle settlement", async (t) =
     assert.equal(runningTui.running, 1)
     assert.equal(runningTui.jobs[0].state, "running")
     const launched = jobByHostId(await statusV2(captured), child)
-    const accepted = await captured.tools.get("cancel_task").execute({ task_id: launched.alias })
+    const accepted = await captured.tools
+      .get("cancel_task")
+      .execute({ task_id: launched.alias }, { sessionID: "parent-v2" })
     assert.match(accepted.content, /Cancellation requested/i)
     assert.equal(interruptions.length, 1)
-    assert.equal(jobByHostId(await statusV2(captured), child).state, "cancelling")
+    assert.equal(jobByHostId(await statusV2(captured), child).executionState, "cancelling")
     assert.equal(JSON.parse(fs.readFileSync(tuiPath, "utf8")).jobs[0].state, "cancelling")
 
     events.push({
       type: "session.execution.interrupted",
       data: { sessionID: child, reason: "user" },
     })
-    await waitFor(async () => jobByHostId(await statusV2(captured), child)?.state === "cancelled")
-    assert.equal(jobByHostId(await statusV2(captured), child).state, "cancelled")
+    await waitFor(
+      async () => jobByHostId(await statusV2(captured), child)?.executionState === "cancelled"
+    )
+    assert.equal(jobByHostId(await statusV2(captured), child).executionState, "cancelled")
   } finally {
     await cleanup?.()
   }
@@ -318,15 +327,18 @@ test("V1 cancellation waits for authoritative lifecycle settlement", async (t) =
   const hooks = createParallelHooks(ctx)
   const child = "v1-cancel-child"
   await launchV1(hooks, { child })
-  const accepted = await hooks.tool.cancel_task.execute({ task_id: child })
+  const accepted = await hooks.tool.cancel_task.execute(
+    { task_id: child },
+    { sessionID: "parent-v1" }
+  )
   assert.match(accepted, /Cancellation requested/i)
   assert.equal(aborts.length, 1)
-  assert.equal(jobByHostId(await statusV1(hooks), child).state, "cancelling")
+  assert.equal(jobByHostId(await statusV1(hooks), child).executionState, "cancelling")
 
   await hooks.event({
     event: { type: "session.execution.interrupted", properties: { sessionID: child } },
   })
-  assert.equal(jobByHostId(await statusV1(hooks), child).state, "cancelled")
+  assert.equal(jobByHostId(await statusV1(hooks), child).executionState, "cancelled")
 })
 
 test("V1 duplicate completion notices inject one outcome", async (t) => {
@@ -346,7 +358,7 @@ test("V1 duplicate completion notices inject one outcome", async (t) => {
     output.messages.at(-1).parts.filter((part) => part.text?.includes(SENTINEL)).length
   assert.equal(count(first), 1)
   assert.equal(count(second), 0)
-  assert.equal(jobByHostId(await statusV1(hooks), child).result, "first result")
+  assert.equal(jobByHostId(await statusV1(hooks), child).resultPreview, "first result")
   await waitFor(() => {
     try {
       const snapshot = readStore(filePath)
@@ -407,10 +419,10 @@ test("legacy error and reconciled labels are adapter serializations", async (t) 
   const child = "v1-error-child"
   await launchV1(hooks, { child })
   await transformV1(hooks, [v1Message(child, "error", "error-message", "host failure")])
-  assert.equal(jobByHostId(await statusV1(hooks), child).state, "error")
+  assert.equal(jobByHostId(await statusV1(hooks), child).executionState, "failed")
 
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: "parent-v1" } } })
-  assert.equal(jobByHostId(await statusV1(hooks), child).state, "reconciled")
+  assert.equal(jobByHostId(await statusV1(hooks), child).notificationState, "acknowledged")
   await waitFor(() => {
     try {
       const snapshot = readStore(filePath)
@@ -448,7 +460,7 @@ test("V2 duplicate completion notices retain one current outcome across primary 
     assert.equal(count(second), 1)
     assert.ok(boardPart(second.messages.at(-1)).text.includes("first result"))
     assert.equal(boardPart(second.messages.at(-1)).text.includes("duplicate result"), false)
-    assert.equal(jobByHostId(await statusV2(captured), child).result, "first result")
+    assert.equal(jobByHostId(await statusV2(captured), child).resultPreview, "first result")
   } finally {
     await cleanup?.()
   }
@@ -466,7 +478,7 @@ test("V2 follow-up rounds stay native-only and never regress the initial outcome
       completionNotice(child, "completed", "first result"),
     ])
     const initial = await statusV2(captured)
-    assert.equal(jobByHostId(initial, child).result, "first result")
+    assert.equal(jobByHostId(initial, child).resultPreview, "first result")
 
     await launchV2(captured, { child, followUp: true, description: "follow up" })
     await contextV2(captured, "parent-v2", "second round", [
@@ -476,12 +488,12 @@ test("V2 follow-up rounds stay native-only and never regress the initial outcome
     const current = await statusV2(captured)
     assert.equal(current.total, 1, "follow-ups must not duplicate the child job")
     assert.equal(
-      current.revision,
-      initial.revision,
+      current.scopeProjectionHash,
+      initial.scopeProjectionHash,
       "native-only follow-ups must not rewrite the Board"
     )
-    assert.equal(jobByHostId(current, child).state, "completed")
-    assert.equal(jobByHostId(current, child).result, "first result")
+    assert.equal(jobByHostId(current, child).executionState, "completed")
+    assert.equal(jobByHostId(current, child).resultPreview, "first result")
   } finally {
     await cleanup?.()
   }
@@ -514,10 +526,10 @@ test("restart reconciles running records through host queries", async (t) => {
   const restartedCleanup = await setupParallelV2(restarted.ctx)
   try {
     const status = await statusV2(restarted.captured)
-    assert.equal(jobByHostId(status, activeChild).state, "running")
-    assert.equal(jobByHostId(status, missingChild).state, "interrupted")
+    assert.equal(jobByHostId(status, activeChild).executionState, "running")
+    assert.equal(jobByHostId(status, missingChild).executionState, "interrupted")
     assert.equal(jobByHostId(status, missingChild).error.code, "HOST_MISSING")
-    assert.equal(jobByHostId(status, unreadableChild).state, "interrupted")
+    assert.equal(jobByHostId(status, unreadableChild).executionState, "interrupted")
     assert.equal(jobByHostId(status, unreadableChild).error.code, "HOST_UNREADABLE")
     const injected = await contextV2(restarted.captured, "parent-v2", "resume")
     assert.ok(boardPart(injected.messages.at(-1)).text.includes(SENTINEL))
@@ -570,7 +582,8 @@ test("restart retains unacknowledged outcome results on every resumed context be
     assert.ok(secondBoard.text.includes("restart result"))
     restarted.events.push({ type: "session.idle", data: { sessionID: "parent-v2" } })
     await waitFor(
-      async () => jobByHostId(await statusV2(restarted.captured), child)?.state === "reconciled"
+      async () =>
+        jobByHostId(await statusV2(restarted.captured), child)?.notificationState === "acknowledged"
     )
   } finally {
     await restartedCleanup?.()
@@ -646,17 +659,17 @@ test("restart reads actual V2 outcomes and rejects ambiguous Host responses", as
   const restartedCleanup = await setupParallelV2(restarted.ctx)
   try {
     const status = await statusV2(restarted.captured)
-    assert.equal(jobByHostId(status, children.active).state, "running")
-    assert.equal(jobByHostId(status, children.succeeded).state, "completed")
-    assert.equal(jobByHostId(status, children.succeeded).result, "recovered result")
-    assert.equal(jobByHostId(status, children.failed).state, "error")
+    assert.equal(jobByHostId(status, children.active).executionState, "running")
+    assert.equal(jobByHostId(status, children.succeeded).executionState, "completed")
+    assert.equal(jobByHostId(status, children.succeeded).resultPreview, "recovered result")
+    assert.equal(jobByHostId(status, children.failed).executionState, "failed")
     assert.equal(jobByHostId(status, children.failed).error.message, "recovered failure")
-    assert.equal(jobByHostId(status, children.interrupted).state, "cancelled")
-    assert.equal(jobByHostId(status, children.statusless).state, "running")
+    assert.equal(jobByHostId(status, children.interrupted).executionState, "cancelled")
+    assert.equal(jobByHostId(status, children.statusless).executionState, "running")
     assert.equal(jobByHostId(status, children.statusless).error, undefined)
     assert.equal(jobByHostId(status, children.statusless).terminalAt, undefined)
     assert.equal(jobByHostId(status, children.statusless).notificationState, undefined)
-    assert.equal(jobByHostId(status, children.unknown).state, "interrupted")
+    assert.equal(jobByHostId(status, children.unknown).executionState, "interrupted")
     assert.equal(jobByHostId(status, children.unknown).error.code, "HOST_UNREADABLE")
   } finally {
     await restartedCleanup?.()
@@ -674,10 +687,12 @@ test("V2 declined interruption does not enter cancelling", async (t) => {
   try {
     await launchV2(captured, { child })
     const launched = jobByHostId(await statusV2(captured), child)
-    const declined = await captured.tools.get("cancel_task").execute({ task_id: launched.alias })
+    const declined = await captured.tools
+      .get("cancel_task")
+      .execute({ task_id: launched.alias }, { sessionID: "parent-v2" })
     assert.match(declined.content, /not accept|declined/i)
     assert.equal(interruptions.length, 1)
-    assert.equal(jobByHostId(await statusV2(captured), child).state, "running")
+    assert.equal(jobByHostId(await statusV2(captured), child).executionState, "running")
   } finally {
     await cleanup?.()
   }
@@ -905,7 +920,9 @@ test("malformed legacy board block leaves parts untouched and outcome pending", 
   try {
     await launchV2(captured, { child })
     events.push({ type: "session.execution.succeeded", data: { sessionID: child } })
-    await waitFor(async () => jobByHostId(await statusV2(captured), child)?.state === "completed")
+    await waitFor(
+      async () => jobByHostId(await statusV2(captured), child)?.executionState === "completed"
+    )
 
     const event = {
       sessionID: "parent-v2",
@@ -978,9 +995,9 @@ test("V2 non-primary contexts leave messages and delivery state untouched", asyn
         const beforeStatus = await statusV2(captured)
         const beforeJob = jobByHostId(beforeStatus, child)
         const beforeState = {
-          revision: beforeStatus.revision,
+          scopeProjectionHash: beforeStatus.scopeProjectionHash,
           notificationState: beforeJob.notificationState,
-          result: beforeJob.result,
+          resultPreview: beforeJob.resultPreview,
         }
         const extraMessages = [
           completionNotice(child, "completed", "copied non-primary result"),
@@ -1007,9 +1024,9 @@ test("V2 non-primary contexts leave messages and delivery state untouched", asyn
         const afterJob = jobByHostId(afterStatus, child)
         assert.deepEqual(
           {
-            revision: afterStatus.revision,
+            scopeProjectionHash: afterStatus.scopeProjectionHash,
             notificationState: afterJob.notificationState,
-            result: afterJob.result,
+            resultPreview: afterJob.resultPreview,
           },
           beforeState
         )
@@ -1221,7 +1238,7 @@ test("V2 flush failure preserves the prior Board part and leaves the new outcome
     )
     const status = await statusV2(captured)
     assert.equal(jobByHostId(status, secondChild).notificationState, "pending")
-    assert.equal(jobByHostId(status, secondChild).result, "new undurable result")
+    assert.equal(jobByHostId(status, secondChild).resultPreview, "new undurable result")
     assert.equal(observationCalls, 0, "failed flush records no new presentation evidence")
     assert.ok(
       status.diagnostics.some(
@@ -1232,9 +1249,11 @@ test("V2 flush failure preserves the prior Board part and leaves the new outcome
     )
 
     const running = jobByHostId(await statusV2(captured), runningChild)
-    const cancellation = await captured.tools.get("cancel_task").execute({ task_id: running.alias })
+    const cancellation = await captured.tools
+      .get("cancel_task")
+      .execute({ task_id: running.alias }, { sessionID: "parent-v2" })
     assert.match(cancellation.content, /Cancellation requested/i)
-    assert.equal(jobByHostId(await statusV2(captured), runningChild).state, "cancelling")
+    assert.equal(jobByHostId(await statusV2(captured), runningChild).executionState, "cancelling")
   } finally {
     await assert.rejects(cleanup(), /forced flush failure/)
   }
@@ -1267,13 +1286,18 @@ test("a completion notice backfills a result after lifecycle settlement", async 
   try {
     await launchV2(captured, { child })
     events.push({ type: "session.execution.succeeded", data: { sessionID: child } })
-    await waitFor(async () => jobByHostId(await statusV2(captured), child)?.state === "completed")
-    assert.equal(jobByHostId(await statusV2(captured), child).result, undefined)
+    await waitFor(
+      async () => jobByHostId(await statusV2(captured), child)?.executionState === "completed"
+    )
+    assert.equal(jobByHostId(await statusV2(captured), child).resultPreview, "")
 
     const injected = await contextV2(captured, "parent-v2", "late result turn", [
       completionNotice(child, "completed", "late lifecycle result"),
     ])
-    assert.equal(jobByHostId(await statusV2(captured), child).result, "late lifecycle result")
+    assert.equal(
+      jobByHostId(await statusV2(captured), child).resultPreview,
+      "late lifecycle result"
+    )
     assert.ok(boardPart(injected.messages.at(-1)).text.includes("late lifecycle result"))
   } finally {
     await cleanup?.()
@@ -1295,7 +1319,7 @@ test("V2 capture and backfill race rejects stale presentation evidence", async (
   })
   const originalStoreFlush = JsonJobStore.prototype.flush
   t.mock.method(JsonJobStore.prototype, "flush", async function (...args) {
-    if (deferNextFlush && this === opened.store) {
+    if (deferNextFlush && this.filePath === opened.store.filePath) {
       deferNextFlush = false
       flushStarted = true
       await flushGate
@@ -1363,7 +1387,7 @@ test("V2 capture and backfill race rejects stale presentation evidence", async (
     assert.deepEqual(observations[0].presented, [], "stale fingerprint is not presented")
     const pendingStatus = await statusV2(captured)
     assert.equal(jobByHostId(pendingStatus, child).notificationState, "pending")
-    assert.equal(jobByHostId(pendingStatus, child).result, "backfilled race result")
+    assert.equal(jobByHostId(pendingStatus, child).resultPreview, "backfilled race result")
 
     const healthy = await contextV2(captured, "parent-v2", "healthy render after race")
     assert.ok(boardPart(healthy.messages.at(-1)).text.includes("backfilled race result"))
@@ -1420,7 +1444,7 @@ test("V2 heuristic idle retains outcomes across primaries and acknowledges only 
     events.push({ type: "session.execution.succeeded", data: { sessionID: parent } })
     await drainV2Events()
     await idleV2(captured, parent)
-    let status = await statusV2(captured)
+    let status = await statusV2(captured, parent)
     assert.equal(jobByHostId(status, firstChild).notificationState, "pending")
     assert.equal(jobByHostId(status, secondChild).notificationState, "pending")
 
@@ -1431,25 +1455,28 @@ test("V2 heuristic idle retains outcomes across primaries and acknowledges only 
       assert.ok(board.text.includes("first presented result"))
       assert.ok(board.text.includes("second presented result"))
     }
-    status = await statusV2(captured)
+    status = await statusV2(captured, parent)
     assert.equal(jobByHostId(status, firstChild).notificationState, "injected")
     assert.equal(jobByHostId(status, secondChild).notificationState, "injected")
 
     events.push({ type: "session.execution.succeeded", data: { sessionID: parent } })
     await drainV2Events()
-    status = await statusV2(captured)
+    status = await statusV2(captured, parent)
     assert.equal(jobByHostId(status, firstChild).notificationState, "injected")
     assert.equal(jobByHostId(status, secondChild).notificationState, "injected")
 
     await idleV2(captured, parent)
-    status = await statusV2(captured)
+    status = await statusV2(captured, parent)
     assert.equal(jobByHostId(status, firstChild).notificationState, "acknowledged")
     assert.equal(jobByHostId(status, secondChild).notificationState, "acknowledged")
-    assert.equal(jobByHostId(status, otherChild).notificationState, "pending")
+    assert.equal(
+      jobByHostId(await statusV2(captured, "other-idle-parent"), otherChild).notificationState,
+      "pending"
+    )
 
-    const acknowledgedRevision = status.revision
+    const acknowledgedHash = status.scopeProjectionHash
     await idleV2(captured, parent)
-    assert.equal((await statusV2(captured)).revision, acknowledgedRevision)
+    assert.equal((await statusV2(captured, parent)).scopeProjectionHash, acknowledgedHash)
   } finally {
     await cleanup?.()
   }
@@ -1470,7 +1497,10 @@ test("deprecated session.idle cannot acknowledge restored injection before this 
       output: "restored injected result",
     })
     await contextV2(first.captured, parent, "original runtime presentation")
-    assert.equal(jobByHostId(await statusV2(first.captured), child).notificationState, "injected")
+    assert.equal(
+      jobByHostId(await statusV2(first.captured, parent), child).notificationState,
+      "injected"
+    )
   } finally {
     await firstCleanup?.()
   }
@@ -1481,7 +1511,7 @@ test("deprecated session.idle cannot acknowledge restored injection before this 
     restarted.events.push({ type: "session.idle", data: { sessionID: parent } })
     await drainV2Events()
     assert.equal(
-      jobByHostId(await statusV2(restarted.captured), child).notificationState,
+      jobByHostId(await statusV2(restarted.captured, parent), child).notificationState,
       "injected",
       "persisted injection is not presentation evidence for a new runtime"
     )
@@ -1490,7 +1520,8 @@ test("deprecated session.idle cannot acknowledge restored injection before this 
     restarted.events.push({ type: "session.idle", data: { sessionID: parent } })
     await waitFor(
       async () =>
-        jobByHostId(await statusV2(restarted.captured), child)?.notificationState === "acknowledged"
+        jobByHostId(await statusV2(restarted.captured, parent), child)?.notificationState ===
+        "acknowledged"
     )
   } finally {
     await restartedCleanup?.()
@@ -1607,18 +1638,24 @@ test("parent failed and interrupted turns invalidate only that parent's presenta
         await drainV2Events()
 
         await idleV2(captured, parent)
-        let status = await statusV2(captured)
+        let status = await statusV2(captured, parent)
         assert.equal(jobByHostId(status, completed).notificationState, "injected")
-        assert.equal(jobByHostId(status, running).state, "running")
+        assert.equal(
+          jobByHostId(await statusV2(captured, "independent-parent"), running).executionState,
+          "running"
+        )
 
         const recovered = await contextV2(captured, parent, "fresh primary after parent failure")
         assert.ok(
           boardPart(recovered.messages.at(-1)).text.includes("outcome survives parent turn failure")
         )
         await idleV2(captured, parent)
-        status = await statusV2(captured)
+        status = await statusV2(captured, parent)
         assert.equal(jobByHostId(status, completed).notificationState, "acknowledged")
-        assert.equal(jobByHostId(status, running).state, "running")
+        assert.equal(
+          jobByHostId(await statusV2(captured, "independent-parent"), running).executionState,
+          "running"
+        )
       } finally {
         await cleanup?.()
       }
@@ -1689,13 +1726,13 @@ test("legacy child interruption reasons map to cancellation, interruption, or re
         await drainV2Events()
         if (expected !== "running") {
           await waitFor(
-            async () => jobByHostId(await statusV2(captured), child)?.state === expected
+            async () => jobByHostId(await statusV2(captured), child)?.executionState === expected
           )
         }
         const job = jobByHostId(await statusV2(captured), child)
-        assert.equal(job.state, expected)
+        assert.equal(job.executionState, expected)
         if (expected === "running") {
-          assert.equal(job.result, undefined)
+          assert.equal(job.resultPreview, "")
           assert.equal(job.notificationState, undefined)
         }
       } finally {
@@ -1725,7 +1762,10 @@ test("statusless shutdown restart stays active until a later completed result is
       data: { sessionID: child, reason: "shutdown" },
     })
     await drainV2Events()
-    assert.equal(jobByHostId(await statusV2(first.captured), child).state, "running")
+    assert.equal(
+      jobByHostId(await statusV2(first.captured, parent), child).executionState,
+      "running"
+    )
   } finally {
     await firstCleanup?.()
   }
@@ -1735,10 +1775,10 @@ test("statusless shutdown restart stays active until a later completed result is
   })
   const statuslessCleanup = await setupParallelV2(statuslessRestart.ctx)
   try {
-    const status = await statusV2(statuslessRestart.captured)
+    const status = await statusV2(statuslessRestart.captured, parent)
     const active = jobByHostId(status, child)
-    assert.equal(active.state, "running")
-    assert.equal(active.result, undefined)
+    assert.equal(active.executionState, "running")
+    assert.equal(active.resultPreview, "")
     assert.equal(active.terminalAt, undefined)
     assert.equal(active.notificationState, undefined)
     assert.equal(status.pendingOutcomes, 0)
@@ -1757,9 +1797,9 @@ test("statusless shutdown restart stays active until a later completed result is
   })
   const completedCleanup = await setupParallelV2(completedRestart.ctx)
   try {
-    const recovered = jobByHostId(await statusV2(completedRestart.captured), child)
-    assert.equal(recovered.state, "completed")
-    assert.equal(recovered.result, "recovered shutdown result")
+    const recovered = jobByHostId(await statusV2(completedRestart.captured, parent), child)
+    assert.equal(recovered.executionState, "completed")
+    assert.equal(recovered.resultPreview, "recovered shutdown result")
     assert.equal(recovered.notificationState, "pending")
     const presented = await contextV2(
       completedRestart.captured,
@@ -1827,7 +1867,7 @@ test("compaction and revert events invalidate presentation without rolling back 
           "artificial idle has no evidence after the lifecycle boundary"
         )
         assert.equal(jobByHostId(status, retired).notificationState, "acknowledged")
-        assert.equal(jobByHostId(status, running).state, "running")
+        assert.equal(jobByHostId(status, running).executionState, "running")
 
         const rebuilt = await contextV2(captured, parent, "rebuild after lifecycle boundary")
         const board = boardPart(rebuilt.messages.at(-1))
@@ -1835,9 +1875,9 @@ test("compaction and revert events invalidate presentation without rolling back 
         assert.ok(board.text.includes(running))
         assert.equal(board.text.includes("already acknowledged result"), false)
         status = await statusV2(captured)
-        assert.equal(jobByHostId(status, deliverable).state, "completed")
+        assert.equal(jobByHostId(status, deliverable).executionState, "completed")
         assert.equal(jobByHostId(status, retired).notificationState, "acknowledged")
-        assert.equal(jobByHostId(status, running).state, "running")
+        assert.equal(jobByHostId(status, running).executionState, "running")
       } finally {
         await cleanup?.()
       }
@@ -1929,12 +1969,13 @@ test("fork event, hook, and session-info signals isolate copied history and new 
           }),
         ])
 
-        let status = await statusV2(captured)
-        assert.equal(jobByHostId(status, sourceChild).state, "running")
-        assert.equal(jobByHostId(status, sourceChild).result, undefined)
-        assert.equal(jobByHostId(status, sourceOutcome).notificationState, "pending")
-        assert.equal(jobByHostId(status, firstForkJob).state, "completed")
-        assert.equal(jobByHostId(status, firstForkJob).result, "first new fork result")
+        const sourceStatus = await statusV2(captured, source)
+        assert.equal(jobByHostId(sourceStatus, sourceChild).executionState, "running")
+        assert.equal(jobByHostId(sourceStatus, sourceChild).resultPreview, "")
+        assert.equal(jobByHostId(sourceStatus, sourceOutcome).notificationState, "pending")
+        let status = await statusV2(captured, fork)
+        assert.equal(jobByHostId(status, firstForkJob).executionState, "completed")
+        assert.equal(jobByHostId(status, firstForkJob).resultPreview, "first new fork result")
 
         const firstBoard = boardPart(first.messages.at(-1))
         assert.ok(firstBoard.text.includes("first new fork result"))
@@ -1965,10 +2006,13 @@ test("fork event, hook, and session-info signals isolate copied history and new 
             native: true,
           }),
         ])
-        status = await statusV2(captured)
-        assert.equal(jobByHostId(status, sourceChild).state, "running")
-        assert.equal(jobByHostId(status, secondForkJob).state, "completed")
-        assert.equal(jobByHostId(status, secondForkJob).result, "second new fork result")
+        assert.equal(
+          jobByHostId(await statusV2(captured, source), sourceChild).executionState,
+          "running"
+        )
+        status = await statusV2(captured, fork)
+        assert.equal(jobByHostId(status, secondForkJob).executionState, "completed")
+        assert.equal(jobByHostId(status, secondForkJob).resultPreview, "second new fork result")
         const secondBoard = boardPart(second.messages.at(-1))
         assert.ok(secondBoard.text.includes("first new fork result"))
         assert.ok(secondBoard.text.includes("second new fork result"))
@@ -1982,15 +2026,18 @@ test("fork event, hook, and session-info signals isolate copied history and new 
         )
 
         await idleV2(captured, fork)
-        status = await statusV2(captured)
+        status = await statusV2(captured, fork)
         assert.equal(jobByHostId(status, firstForkJob).notificationState, "acknowledged")
         assert.equal(jobByHostId(status, secondForkJob).notificationState, "acknowledged")
-        assert.equal(jobByHostId(status, sourceOutcome).notificationState, "pending")
+        assert.equal(
+          jobByHostId(await statusV2(captured, source), sourceOutcome).notificationState,
+          "pending"
+        )
         events.push({ type: "session.idle", data: { sessionID: source } })
         await drainV2Events()
-        status = await statusV2(captured)
-        assert.equal(jobByHostId(status, sourceOutcome).notificationState, "pending")
-        assert.equal(jobByHostId(status, sourceChild).state, "running")
+        const finalSource = await statusV2(captured, source)
+        assert.equal(jobByHostId(finalSource, sourceOutcome).notificationState, "pending")
+        assert.equal(jobByHostId(finalSource, sourceChild).executionState, "running")
       } finally {
         await cleanup?.()
       }
@@ -2048,7 +2095,10 @@ test("idless copied Boards are removed with exact surrounding user text", async 
           copiedMessage,
         ])
 
-        assert.equal(jobByHostId(await statusV2(captured), sourceChild).state, "running")
+        assert.equal(
+          jobByHostId(await statusV2(captured, source), sourceChild).executionState,
+          "running"
+        )
         if (kind === "owned") {
           assert.deepEqual(copiedMessage.content, [
             { type: "text", text: "owned before" },
@@ -2101,13 +2151,19 @@ test("fork lookup failure skips native scanning and retries detection on the nex
     ]
 
     await contextV2(captured, fork, "first lookup failure", messages)
-    assert.equal(jobByHostId(await statusV2(captured), sourceChild).state, "running")
-    assert.equal(jobByHostId(await statusV2(captured), forkChild).state, "running")
+    assert.equal(
+      jobByHostId(await statusV2(captured, source), sourceChild).executionState,
+      "running"
+    )
+    assert.equal(jobByHostId(await statusV2(captured, fork), forkChild).executionState, "running")
 
     const retry = await contextV2(captured, fork, "retry lookup", messages)
     assert.equal(lookups, 2)
-    assert.equal(jobByHostId(await statusV2(captured), sourceChild).state, "running")
-    assert.equal(jobByHostId(await statusV2(captured), forkChild).state, "completed")
+    assert.equal(
+      jobByHostId(await statusV2(captured, source), sourceChild).executionState,
+      "running"
+    )
+    assert.equal(jobByHostId(await statusV2(captured, fork), forkChild).executionState, "completed")
     assert.ok(boardPart(retry.messages.at(-1)).text.includes("lookup new fork result"))
   } finally {
     await cleanup?.()
@@ -2164,11 +2220,11 @@ test("known fork boundary missing from truncated history retries without permane
       copiedCompletion,
       newCompletion,
     ])
-    let status = await statusV2(captured)
-    assert.equal(jobByHostId(status, sourceChild).state, "running")
-    assert.equal(jobByHostId(status, sourceOutcome).notificationState, "pending")
+    const sourceStatus = await statusV2(captured, source)
+    assert.equal(jobByHostId(sourceStatus, sourceChild).executionState, "running")
+    assert.equal(jobByHostId(sourceStatus, sourceOutcome).notificationState, "pending")
     assert.equal(
-      jobByHostId(status, forkChild).state,
+      jobByHostId(await statusV2(captured, fork), forkChild).executionState,
       "running",
       "an unavailable known boundary fails closed for this pass"
     )
@@ -2180,12 +2236,13 @@ test("known fork boundary missing from truncated history retries without permane
       boundaryMessage,
       newCompletion,
     ])
-    status = await statusV2(captured)
-    assert.equal(jobByHostId(status, sourceChild).state, "running")
-    assert.equal(jobByHostId(status, sourceChild).result, undefined)
-    assert.equal(jobByHostId(status, sourceOutcome).notificationState, "pending")
-    assert.equal(jobByHostId(status, forkChild).state, "completed")
-    assert.equal(jobByHostId(status, forkChild).result, "new post-boundary fork result")
+    const orderedSource = await statusV2(captured, source)
+    assert.equal(jobByHostId(orderedSource, sourceChild).executionState, "running")
+    assert.equal(jobByHostId(orderedSource, sourceChild).resultPreview, "")
+    assert.equal(jobByHostId(orderedSource, sourceOutcome).notificationState, "pending")
+    const orderedFork = await statusV2(captured, fork)
+    assert.equal(jobByHostId(orderedFork, forkChild).executionState, "completed")
+    assert.equal(jobByHostId(orderedFork, forkChild).resultPreview, "new post-boundary fork result")
     const forkBoard = boardPart(ordered.messages.at(-1)).text
     assert.ok(forkBoard.includes("new post-boundary fork result"))
     assert.equal(forkBoard.includes(sourceChild), false)
@@ -2223,9 +2280,14 @@ test("fork without a boundary conservatively copies only initially visible messa
         native: true,
       }),
     ])
-    let status = await statusV2(captured)
-    assert.equal(jobByHostId(status, sourceChild).state, "running")
-    assert.equal(jobByHostId(status, initialForkChild).state, "running")
+    assert.equal(
+      jobByHostId(await statusV2(captured, source), sourceChild).executionState,
+      "running"
+    )
+    assert.equal(
+      jobByHostId(await statusV2(captured, fork), initialForkChild).executionState,
+      "running"
+    )
 
     await launchV2(captured, { child: laterForkChild, parent: fork })
     const later = await contextV2(captured, fork, "new ID after initialization", [
@@ -2238,10 +2300,13 @@ test("fork without a boundary conservatively copies only initially visible messa
         native: true,
       }),
     ])
-    status = await statusV2(captured)
-    assert.equal(jobByHostId(status, sourceChild).state, "running")
-    assert.equal(jobByHostId(status, initialForkChild).state, "running")
-    assert.equal(jobByHostId(status, laterForkChild).state, "completed")
+    assert.equal(
+      jobByHostId(await statusV2(captured, source), sourceChild).executionState,
+      "running"
+    )
+    const laterForkStatus = await statusV2(captured, fork)
+    assert.equal(jobByHostId(laterForkStatus, initialForkChild).executionState, "running")
+    assert.equal(jobByHostId(laterForkStatus, laterForkChild).executionState, "completed")
     assert.ok(boardPart(later.messages.at(-1)).text.includes("genuinely later fork result"))
   } finally {
     await cleanup?.()
@@ -2320,6 +2385,12 @@ test("corrupt stores are preserved and exposed through host diagnostics", async 
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   fs.writeFileSync(filePath, "{ definitely not json")
   t.mock.method(console, "warn", () => {})
+  const previousWindow = process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+  process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = "1"
+  t.after(() => {
+    if (previousWindow === undefined) delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+    else process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = previousWindow
+  })
   const { setupParallelV2 } = await importModule(PARALLEL_PATH)
   const { ctx, captured } = makeV2Context(filePath)
   const cleanup = await setupParallelV2(ctx)
@@ -2467,4 +2538,366 @@ test("twenty fresh candidate setup/delivery/no-ack cycles bound attempts and rej
   assert.equal(persisted.deliveries[0].segments[0].attempts.length, 1)
   assert.equal(persisted.deliveries[0].segments[0].attempts[0].acknowledgedAt, undefined)
   assert.equal(persisted.parents[0].nextSemanticRevision, 2)
+})
+
+test("an OpenCode writer upgrade requires a confirmed maintenance window", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  fs.writeFileSync(
+    filePath,
+    JSON.stringify({
+      version: 2,
+      revision: 0,
+      jobs: [],
+      parents: [],
+      deliveries: [],
+      checkpoints: [],
+      tombstones: [],
+    }),
+    "utf8"
+  )
+  const original = fs.readFileSync(filePath, "utf8")
+  const previous = process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+  delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+  t.after(() => {
+    if (previous === undefined) delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
+    else process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = previous
+  })
+  const { setupParallelV2 } = await importModule(PARALLEL_PATH)
+
+  const first = makeV2Context(filePath)
+  const cleanup = await setupParallelV2(first.ctx)
+  try {
+    const status = await statusV2(first.captured)
+    assert.ok(
+      status.diagnostics.some((entry) => entry.code === "ERR_OPENCODE_WRITER_WINDOW_REQUIRED")
+    )
+    await launchV2(first.captured, { child: "legacy-window-child" })
+    assert.equal(fs.readFileSync(filePath, "utf8"), original, "legacy bytes are never rewritten")
+  } finally {
+    await cleanup?.()
+  }
+
+  process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = "1"
+  const second = makeV2Context(filePath)
+  const confirmedCleanup = await setupParallelV2(second.ctx)
+  try {
+    await launchV2(second.captured, { child: "confirmed-window-child" })
+    await waitFor(
+      () => readStore(filePath).jobs.some((job) => job.hostTaskId === "confirmed-window-child"),
+      "confirmed window enables the durable writer"
+    )
+  } finally {
+    await confirmedCleanup?.()
+  }
+})
+
+test("read_artifact requires a real session and cancellation authorizes before interrupting", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  const { setupParallelV2 } = await importModule(PARALLEL_PATH)
+  const { ctx, captured, interruptions } = makeV2Context(filePath)
+  const cleanup = await setupParallelV2(ctx)
+  try {
+    const read = captured.tools.get("read_artifact")
+    const withoutSession = await read.execute({ artifactId: "a".repeat(64) })
+    assert.match(withoutSession.content, /session-scoped invocation/i)
+
+    const unknown = await read.execute({ artifactId: "a".repeat(64) }, { sessionID: "parent-v2" })
+    assert.match(unknown.content, /No artifact exists/i)
+
+    await launchV2(captured, { child: "cancel-auth-child" })
+    const status = await statusV2(captured, "parent-v2")
+    const job = status.tasks.find((entry) => entry.description === "cancel-auth-child")
+    assert.ok(job)
+
+    const foreignCancellation = await captured.tools
+      .get("cancel_task")
+      .execute({ task_id: job.alias }, { sessionID: "foreign-parent" })
+    assert.match(foreignCancellation.content, /No background task found/i)
+    assert.equal(interruptions.length, 0, "authorization must precede the host interrupt")
+
+    const accepted = await captured.tools
+      .get("cancel_task")
+      .execute({ task_id: job.alias }, { sessionID: "parent-v2" })
+    assert.match(accepted.content, /Cancellation requested/i)
+    assert.equal(interruptions.length, 1)
+  } finally {
+    await cleanup?.()
+  }
+})
+
+test("a replaced profile tenure fences OpenCode saves, presentation, and acknowledgement", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  const { setupParallelV2 } = await importModule(PARALLEL_PATH)
+  const { ctx, captured } = makeV2Context(filePath)
+  const cleanup = await setupParallelV2(ctx)
+  const child = "v2-tenure-child"
+  const tenurePath = path.join(path.dirname(filePath), "profile-tenure", "owner.json")
+  try {
+    await launchV2(captured, { child })
+    const persisted = await waitForStoreJobs(filePath, [child])
+    assert.ok(persisted, "the first runtime is a durable writer")
+    const durableBytes = fs.readFileSync(filePath, "utf8")
+
+    // Simulate a replaced tenure: another writer's valid owner record now holds
+    // the profile. No takeover happens here; the old runtime must lose custody.
+    const owner = JSON.parse(fs.readFileSync(tenurePath, "utf8"))
+    fs.writeFileSync(
+      tenurePath,
+      `${JSON.stringify({ ...owner, token: "replacement-owner-token", pid: owner.pid + 1 })}\n`
+    )
+
+    const event = await contextV2(captured, "parent-v2", "turn after tenure loss", [
+      completionNotice(child, "completed", "unpersisted tenure result"),
+    ])
+    // Presentation requires a confirmed durable flush; the outcome stays pending.
+    assert.equal(
+      event.messages.at(-1).content.some((part) => part.text?.includes(SENTINEL)),
+      false,
+      "a lost tenure cannot present a new Board"
+    )
+    let status = await statusV2(captured)
+    const job = jobByHostId(status, child)
+    assert.equal(job.executionState, "completed", "the in-memory Board keeps the observation")
+    assert.equal(job.notificationState, "pending")
+    assert.ok(
+      status.diagnostics.some(
+        (diagnostic) =>
+          diagnostic.code === "ERR_OPENCODE_PROFILE_TENURE_LOST" ||
+          diagnostic.code === "ERR_JOB_BOARD_PERSIST" ||
+          diagnostic.code === "ERR_JOB_STORE_WRITE"
+      ),
+      "the fenced failure is visible as a bounded diagnostic"
+    )
+    for (const diagnostic of status.diagnostics) {
+      assert.equal(diagnostic.message.includes("replacement-owner-token"), false)
+      assert.equal(JSON.stringify(diagnostic).includes(filePath), false)
+    }
+
+    // Heuristic idle acknowledgement is withheld while durability is unproven.
+    await idleV2(captured, "parent-v2")
+    status = await statusV2(captured)
+    assert.equal(jobByHostId(status, child).notificationState, "pending")
+
+    // Capture/acknowledgement paths never rewrote the owner's file.
+    assert.equal(fs.readFileSync(filePath, "utf8"), durableBytes)
+
+    // A genuinely separate runtime (fresh module graph, so no shared entry)
+    // cannot take over the replaced tenure; it stays inline-only and never
+    // writes or reads the profile file.
+    const { pathToFileURL } = await import("node:url")
+    const isolated = await import(`${pathToFileURL(PARALLEL_PATH).href}?tenure-isolated=1`)
+    const second = makeV2Context(filePath)
+    const secondCleanup = await isolated.setupParallelV2(second.ctx)
+    try {
+      assert.equal(
+        JSON.parse(
+          (
+            await second.captured.tools
+              .get("parallel_status")
+              .execute({}, { sessionID: "parent-v2" })
+          ).content
+        ).total,
+        0,
+        "the second runtime never reads or claims the replaced profile Board"
+      )
+      assert.equal(fs.readFileSync(filePath, "utf8"), durableBytes)
+      const persistedJob = readStore(filePath).jobs.find((job) => job.hostTaskId === child)
+      assert.equal(
+        persistedJob.executionState,
+        "running",
+        "the owner's file never received the fenced terminal write"
+      )
+      assert.equal(persistedJob.notificationState, undefined)
+    } finally {
+      await secondCleanup?.().catch(() => {})
+    }
+  } finally {
+    // Custody loss makes the close path fail loudly instead of claiming durable
+    // state; this is the expected fail-closed outcome.
+    await cleanup?.().catch(() => {})
+  }
+})
+
+test("direct idle after a tenure replacement can never publish an acknowledged outcome", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  const { setupParallelV2 } = await importModule(PARALLEL_PATH)
+  const { ctx, captured } = makeV2Context(filePath)
+  const cleanup = await setupParallelV2(ctx)
+  const child = "v2-tenure-ack-child"
+  const tenurePath = path.join(path.dirname(filePath), "profile-tenure", "owner.json")
+  try {
+    await launchV2(captured, { child })
+    await waitForStoreJobs(filePath, [child])
+    const presented = await contextV2(captured, "parent-v2", "present once", [
+      completionNotice(child, "completed", "durable result"),
+    ])
+    assert.ok(boardPart(presented.messages.at(-1))?.text.includes("durable result"))
+    let status = await statusV2(captured)
+    assert.equal(jobByHostId(status, child).notificationState, "injected")
+    const durableBytes = fs.readFileSync(filePath, "utf8")
+    assert.equal(
+      readStore(filePath).jobs.find((job) => job.hostTaskId === child).notificationState,
+      "pending"
+    )
+
+    // Replace the tenure and go straight to idle: no intervening operation has a
+    // chance to observe or pre-mark the loss.
+    const owner = JSON.parse(fs.readFileSync(tenurePath, "utf8"))
+    fs.writeFileSync(
+      tenurePath,
+      `${JSON.stringify({ ...owner, token: "replacement-owner-token", pid: owner.pid + 1 })}\n`
+    )
+
+    await idleV2(captured, "parent-v2")
+
+    // The fenced store records the tenure loss only when the next admitted
+    // save re-verifies ownership, and the pending notification save may settle
+    // before the replacement on a fast filesystem. One more context request
+    // deterministically drives a post-replacement save so the loss is observed.
+    await contextV2(captured, "parent-v2", "observe the tenure loss", [])
+
+    status = await statusV2(captured)
+    const job = jobByHostId(status, child)
+    assert.notEqual(job.notificationState, "acknowledged")
+    assert.equal(job.notificationState, "injected", "the unconfirmed acknowledgement is retained")
+    assert.equal(fs.readFileSync(filePath, "utf8"), durableBytes)
+    assert.equal(
+      readStore(filePath).jobs.find((entry) => entry.hostTaskId === child).notificationState,
+      "pending",
+      "no durable acknowledgement was claimed"
+    )
+    assert.ok(
+      status.diagnostics.some(
+        (diagnostic) =>
+          diagnostic.code === "ERR_OPENCODE_PROFILE_TENURE_LOST" ||
+          diagnostic.code === "ERR_JOB_BOARD_PERSIST" ||
+          diagnostic.code === "ERR_JOB_STORE_WRITE"
+      )
+    )
+  } finally {
+    await cleanup?.().catch(() => {})
+  }
+})
+
+test("a failed durable acknowledgement restores injected state and clears presentation", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  const { setupParallelV2 } = await importModule(PARALLEL_PATH)
+  const { JobBoard, JsonJobStore } = await importModule(
+    path.join(ROOT, "packages", "core", "src", "index.js")
+  )
+  trackOpenedBoard(t, JobBoard)
+  const originalSave = JsonJobStore.prototype.save
+  let failNextSave = false
+  t.mock.method(JsonJobStore.prototype, "save", async function (...args) {
+    if (failNextSave && this.filePath === filePath) {
+      failNextSave = false
+      throw new Error("forced acknowledgement save failure")
+    }
+    return originalSave.apply(this, args)
+  })
+
+  const { ctx, captured } = makeV2Context(filePath)
+  const cleanup = await setupParallelV2(ctx)
+  const child = "v2-ack-save-child"
+  try {
+    await launchV2(captured, { child })
+    await waitForStoreJobs(filePath, [child])
+    const presented = await contextV2(captured, "parent-v2", "present once", [
+      completionNotice(child, "completed", "restored result"),
+    ])
+    assert.ok(boardPart(presented.messages.at(-1))?.text.includes("restored result"))
+    const status = await statusV2(captured)
+    assert.equal(jobByHostId(status, child).notificationState, "injected")
+    await waitFor(
+      () =>
+        readStore(filePath).jobs.find((entry) => entry.hostTaskId === child).notificationState ===
+        "injected",
+      "durable presentation evidence"
+    )
+
+    // The acknowledgement's own durable write is rejected.
+    failNextSave = true
+    await idleV2(captured, "parent-v2")
+
+    const failedStatus = await statusV2(captured)
+    const job = jobByHostId(failedStatus, child)
+    assert.notEqual(job.notificationState, "acknowledged")
+    assert.equal(job.notificationState, "injected", "the failed ack is rolled back")
+    assert.equal(
+      readStore(filePath).jobs.find((entry) => entry.hostTaskId === child).notificationState,
+      "injected",
+      "no durable acknowledgement was claimed"
+    )
+    assert.ok(
+      failedStatus.diagnostics.some(
+        (diagnostic) =>
+          diagnostic.code === "ERR_OPENCODE_PROFILE_TENURE_LOST" ||
+          diagnostic.code === "ERR_JOB_BOARD_PERSIST" ||
+          diagnostic.code === "ERR_JOB_STORE_WRITE"
+      )
+    )
+
+    // A second idle cannot resurrect the acknowledgement from the failed write.
+    await idleV2(captured, "parent-v2")
+    assert.equal(jobByHostId(await statusV2(captured), child).notificationState, "injected")
+  } finally {
+    await cleanup?.().catch(() => {})
+  }
+})
+
+test("a failed acknowledgement clears presented evidence so a later idle cannot resurrect it", async (t) => {
+  const filePath = useTemporaryStorage(t)
+  const { setupParallelV2 } = await importModule(PARALLEL_PATH)
+  const { JobBoard } = await importModule(path.join(ROOT, "packages", "core", "src", "index.js"))
+  const opened = trackOpenedBoard(t, JobBoard)
+  const originalAcknowledge = JobBoard.prototype.acknowledgePresentedOutcomes
+  let failNextAcknowledgement = true
+  t.mock.method(JobBoard.prototype, "acknowledgePresentedOutcomes", function (...args) {
+    if (failNextAcknowledgement) {
+      failNextAcknowledgement = false
+      throw new Error("forced acknowledgement failure")
+    }
+    return originalAcknowledge.apply(this, args)
+  })
+
+  const { ctx, captured } = makeV2Context(filePath)
+  const cleanup = await setupParallelV2(ctx)
+  const child = "v2-ack-evidence-child"
+  try {
+    await launchV2(captured, { child })
+    await waitForStoreJobs(filePath, [child])
+    const presented = await contextV2(captured, "parent-v2", "present once", [
+      completionNotice(child, "completed", "evidence result"),
+    ])
+    assert.ok(boardPart(presented.messages.at(-1))?.text.includes("evidence result"))
+    assert.equal(jobByHostId(await statusV2(captured), child).notificationState, "injected")
+
+    // The first acknowledgement attempt fails before any Core mutation; the
+    // runtime-presented evidence must not survive it.
+    await idleV2(captured, "parent-v2")
+    assert.equal(jobByHostId(await statusV2(captured), child).notificationState, "injected")
+
+    // The second idle has healthy persistence and no presented evidence, so it
+    // cannot acknowledge the outcome the failed attempt tried to retire.
+    await idleV2(captured, "parent-v2")
+    assert.equal(
+      jobByHostId(await statusV2(captured), child).notificationState,
+      "injected",
+      "failed evidence was cleared instead of being replayed"
+    )
+    assert.equal(
+      readStore(filePath).jobs.find((entry) => entry.hostTaskId === child).notificationState,
+      "injected"
+    )
+
+    // A genuinely new presentation restores evidence, and a healthy idle then
+    // acknowledges exactly that evidence.
+    const again = await contextV2(captured, "parent-v2", "present again")
+    assert.ok(boardPart(again.messages.at(-1))?.text.includes("evidence result"))
+    await idleV2(captured, "parent-v2")
+    assert.equal(jobByHostId(await statusV2(captured), child).notificationState, "acknowledged")
+  } finally {
+    await cleanup?.().catch(() => {})
+  }
 })

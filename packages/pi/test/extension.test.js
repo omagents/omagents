@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -7,6 +8,7 @@ import { pathToFileURL } from "node:url"
 
 import * as core from "@omagents/core"
 
+import { buildPiContract, CONTRACT_MARKER } from "../src/contract.js"
 import extension from "../src/extension.js"
 
 function createFakePi() {
@@ -73,6 +75,10 @@ function makeOptions(t, overrides = {}) {
     configDir,
     version: "9.9.9",
     env: { PATH: process.env.PATH, OMAGENTS_SEARCH_PROVIDER: "auto" },
+    // Keep every host probe hermetic: the LSP tool registers only from a user
+    // configuration in this test home, never from the developer's real one.
+    home: path.join(configDir, "home"),
+    cwd: path.join(configDir, "workspace"),
     ensureBaseEnvironment: async () => ({}),
     runner: createFakeRunner(),
     ...overrides,
@@ -82,16 +88,44 @@ function makeOptions(t, overrides = {}) {
 // Dispose the Board before deleting its directory. Core's JobBoard persists
 // asynchronously, so removing the directory while a save is in flight can fail
 // with ENOTEMPTY (macOS) or leave a pending write behind.
-function setupExtension(t, overrides = {}) {
-  const pi = createFakePi()
+function startExtensionInstance(t, overrides = {}) {
+  const pi = overrides.pi ?? createFakePi()
   const options = makeOptions(t, overrides)
   extension(pi, options)
-  t.after(async () => {
-    await pi.handlers.get("session_shutdown")?.({ reason: "quit" }, makeCtx("cleanup"))
-    fs.rmSync(options.configDir, { recursive: true, force: true })
-  })
-  return { pi, options }
+  return {
+    pi,
+    options,
+    shutdown: async () => {
+      await pi.handlers.get("session_shutdown")?.({ reason: "quit" }, makeCtx("cleanup"))
+    },
+  }
 }
+
+function setupExtension(t, overrides = {}) {
+  const instance = startExtensionInstance(t, overrides)
+  t.after(async () => {
+    await instance.shutdown()
+    fs.rmSync(instance.options.configDir, { recursive: true, force: true })
+  })
+  return { pi: instance.pi, options: instance.options }
+}
+
+function providerVisible(messages) {
+  return JSON.parse(
+    JSON.stringify(messages, (key, value) => (key === "timestamp" ? undefined : value))
+  )
+}
+
+function materializedSkillCount(skillPaths) {
+  const directory = skillPaths[0]
+  return fs
+    .readdirSync(directory, { withFileTypes: true })
+    .filter(
+      (entry) => entry.isDirectory() && fs.existsSync(path.join(directory, entry.name, "SKILL.md"))
+    ).length
+}
+
+const EXTENSION_PATH = path.join(import.meta.dirname, "..", "src", "extension.js")
 
 function makeCtx(sessionId, extra = {}) {
   const notices = []
@@ -213,6 +247,41 @@ test("an invalid search provider degrades MCP only, never the session", async (t
   assert.ok(logged.some((line) => line.includes("MCP registration failed")))
 })
 
+test("the lsp tool follows the session's real trust and workspace context", async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-lsp-workspace-"))
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }))
+  // Verified TypeScript 7.1.x layout: host-owned detection, no command
+  // allowlist and no project configuration file needed.
+  fs.mkdirSync(path.join(workspace, "node_modules", "typescript", "bin"), { recursive: true })
+  fs.writeFileSync(
+    path.join(workspace, "node_modules", "typescript", "package.json"),
+    JSON.stringify({ name: "typescript", version: "7.1.2" })
+  )
+  fs.writeFileSync(path.join(workspace, "node_modules", "typescript", "bin", "tsc"), "")
+
+  // Untrusted session: no tool is registered and no process is started.
+  const untrusted = setupExtension(t)
+  await start(
+    untrusted.pi,
+    makeCtx("p-untrusted", { cwd: workspace, isProjectTrusted: () => false })
+  )
+  assert.equal(Object.hasOwn(untrusted.pi.tools, "lsp"), false)
+
+  // Trusted session: registration happens from the real context.
+  const trusted = setupExtension(t)
+  const ctx = makeCtx("p-trusted", { cwd: workspace, isProjectTrusted: () => true })
+  assert.equal(Object.hasOwn(trusted.pi.tools, "lsp"), false, "never before session_start")
+  await start(trusted.pi, ctx)
+  assert.equal(Object.hasOwn(trusted.pi.tools, "lsp"), true)
+  const status = JSON.parse(
+    (await trusted.pi.tools.lsp.execute("t-lsp", { action: "status" }, undefined, undefined, ctx))
+      .content[0].text
+  )
+  assert.equal(status.ok, true, JSON.stringify(status.error ?? status))
+  assert.equal(status.serverResults[0].server, "typescript")
+  assert.equal(status.serverResults[0].state, "not-started", "status never spawns the server")
+})
+
 test("registers board tools, starts a real child, and returns immediately", async (t) => {
   const { pi, options } = setupExtension(t)
   const ctx = makeCtx("p1")
@@ -221,6 +290,11 @@ test("registers board tools, starts a real child, and returns immediately", asyn
   assert.deepEqual(Object.keys(pi.tools).sort(), [
     "cancel_task",
     "parallel_status",
+    "read_artifact",
+    "research_create_run",
+    "research_dispatch",
+    "research_seal_run",
+    "research_status",
     "subagent",
     "wait_for_jobs",
   ])
@@ -340,7 +414,8 @@ test("wait_for_jobs returns validation errors for unknown and cross-parent IDs",
     ctx
   )
   assert.equal(crossed.isError, true)
-  assert.match(crossed.content[0].text, /parent/i)
+  // A foreign job is indistinguishable from an unknown one.
+  assert.match(crossed.content[0].text, /unknown job IDs/)
 })
 
 test("a busy parent uses the Board note without a custom wake", async (t) => {
@@ -767,4 +842,424 @@ test("resources_discover respects project skills only in a trusted project", asy
   )
   assert.equal(fs.existsSync(path.join(trusted.skillPaths[0], "refactor")), false)
   assert.equal(fs.existsSync(path.join(trusted.skillPaths[0], "brainstorming", "SKILL.md")), true)
+})
+
+test("cancel_task authorizes before sending any cancellation signal", async (t) => {
+  const { pi, options } = setupExtension(t)
+  const owner = makeCtx("owner-parent")
+  await start(pi, owner)
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "owned work", prompt: "do it" },
+    undefined,
+    undefined,
+    owner
+  )
+
+  const foreign = makeCtx("foreign-parent")
+  const denied = await pi.tools.cancel_task.execute(
+    "t2",
+    { jobId: launched.details.jobId },
+    undefined,
+    undefined,
+    foreign
+  )
+  assert.equal(denied.isError, true)
+  assert.match(denied.content[0].text, /Unknown job/)
+  assert.equal(options.runner.started[0].cancelled, 0, "no signal reaches a foreign job")
+
+  const status = statusOf(
+    await pi.tools.parallel_status.execute("t3", {}, undefined, undefined, owner)
+  )
+  assert.equal(
+    status.tasks.find((job) => job.id === launched.details.jobId).executionState,
+    "running"
+  )
+})
+
+test("cancel_task fails closed when post-cancellation authorization is revoked", async (t) => {
+  const core = await import("@omagents/core")
+  let projections = 0
+  const fragileCore = {
+    ...core,
+    view(job, invocation, options) {
+      projections += 1
+      if (projections > 1) throw new Error("authorization revoked")
+      return core.view(job, invocation, options)
+    },
+  }
+  const { pi, options } = setupExtension(t, { core: fragileCore })
+  const owner = makeCtx("owner-parent")
+  await start(pi, owner)
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "owned work", prompt: "do it" },
+    undefined,
+    undefined,
+    owner
+  )
+
+  const cancelled = await pi.tools.cancel_task.execute(
+    "t2",
+    { jobId: launched.details.jobId },
+    undefined,
+    undefined,
+    owner
+  )
+  assert.equal(cancelled.isError, true)
+  assert.match(cancelled.content[0].text, /Unknown job/)
+  assert.equal(projections, 2, "the response is re-projected after the side effect")
+  // The mutation itself was authorized before the side effect.
+  assert.equal(options.runner.started[0].cancelled, 1)
+})
+
+test("context emits versioned request-manifest evidence at the request tail", async (t) => {
+  const manifests = []
+  const runner = Object.assign(createFakeRunner(), {
+    supervisorCapabilities: { group: true, direct: false, supported: true },
+  })
+  const { pi, options } = setupExtension(t, {
+    hostVersion: "1.12.4",
+    platform: "linux",
+    runner,
+    onRequestManifest: (manifest) => manifests.push(manifest),
+  })
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+  await pi.handlers.get("resources_discover")({ cwd: ctx.cwd }, ctx)
+
+  await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+
+  const history = [{ role: "user", content: [{ type: "text", text: "carry on" }] }]
+  const first = await pi.handlers.get("context")({ messages: history }, ctx)
+  const firstManifest = manifests.at(-1)
+
+  assert.equal(firstManifest.schemaVersion, 1)
+  assert.equal(firstManifest.parts.host, "pi")
+  assert.equal(firstManifest.parts.hostVersion, "1.12.4")
+  assert.equal(firstManifest.parts.board.placement, "request-tail")
+  assert.equal(firstManifest.parts.board.injected, true)
+  assert.equal(firstManifest.parts.lifecycle.cancel, "supported")
+  assert.equal(firstManifest.parts.lifecycle.continuation, "unsupported")
+  assert.equal(firstManifest.parts.lifecycle.input, "unsupported")
+  assert.equal(firstManifest.parts.request.messageCount, first.messages.length)
+  assert.equal(firstManifest.parts.skills.version, "9.9.9")
+  assert.equal(firstManifest.parts.skills.count, 31)
+  assert.ok(firstManifest.parts.mcp.servers.includes("websearch"))
+  assert.match(firstManifest.parts.workspace.identity, /^[0-9a-f]{64}$/)
+  assert.equal(firstManifest.parts.contract.marker, CONTRACT_MARKER)
+  assert.equal(
+    firstManifest.parts.contract.hash,
+    createHash("sha256").update(buildPiContract()).digest("hex"),
+    "the contract hash covers exactly the resident text Pi injects"
+  )
+  assert.ok(!JSON.stringify(firstManifest).includes(ctx.cwd), "the cwd is only hashed")
+  assert.ok(!JSON.stringify(firstManifest).includes("done"), "outcome text is only hashed")
+
+  // The Board note is now injected, so the next request carries no note. The
+  // stable prefix never moves and only the request tail changes.
+  const second = await pi.handlers.get("context")({ messages: history }, ctx)
+  const secondManifest = manifests.at(-1)
+  assert.equal(second.messages.length, first.messages.length)
+  assert.ok(!JSON.stringify(second.messages).includes("Result: done"))
+  assert.equal(secondManifest.parts.board.injected, false)
+  assert.equal(
+    secondManifest.parts.request.prefixHash,
+    firstManifest.parts.request.prefixHash,
+    "the cached history prefix survives a Board update"
+  )
+  assert.notEqual(secondManifest.parts.request.tailHash, firstManifest.parts.request.tailHash)
+})
+
+test("a real extension restart preserves request identity and catalog evidence", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-restart-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  const env = { PATH: process.env.PATH, OMAGENTS_SEARCH_PROVIDER: "auto" }
+  const runner = () =>
+    Object.assign(createFakeRunner(), {
+      supervisorCapabilities: { group: true, direct: false, supported: true },
+    })
+  const history = () => [{ role: "user", content: [{ type: "text", text: "carry on" }] }]
+
+  const runInstance = async (cwd) => {
+    const { default: factory } = await import(
+      `${pathToFileURL(EXTENSION_PATH).href}?restart=${Math.random()}`
+    )
+    const pi = createFakePi()
+    const manifests = []
+    factory(pi, {
+      configDir,
+      version: "9.9.9",
+      env,
+      runner: runner(),
+      hostVersion: "1.12.4",
+      platform: "linux",
+      onRequestManifest: (manifest) => manifests.push(manifest),
+    })
+    const ctx = makeCtx("p1", { cwd })
+    await pi.handlers.get("session_start")({ reason: "startup" }, ctx)
+    const discovered = await pi.handlers.get("resources_discover")({ cwd }, ctx)
+    const injected = await pi.handlers.get("context")({ messages: history() }, ctx)
+    return {
+      pi,
+      manifests,
+      discovered,
+      injected,
+      shutdown: async () => {
+        await pi.handlers.get("session_shutdown")({ reason: "quit" }, makeCtx("cleanup"))
+      },
+    }
+  }
+
+  const cwd = path.resolve("/tmp/omagents-pi-restart-work")
+  const first = await runInstance(cwd)
+  let firstManifest
+  let firstMessages
+  try {
+    firstManifest = first.manifests.at(-1)
+    firstMessages = first.injected.messages
+    assert.equal(materializedSkillCount(first.discovered.skillPaths), 31)
+    assert.ok(first.pi.registered.websearch, "MCP registration happens at load")
+  } finally {
+    await first.shutdown()
+  }
+
+  // A fresh module instance, a fresh extension, a reopened Board and a fresh
+  // skill/MCP registration over the same durable inputs.
+  const second = await runInstance(cwd)
+  let secondManifest
+  let secondMessages
+  try {
+    secondManifest = second.manifests.at(-1)
+    secondMessages = second.injected.messages
+    assert.equal(materializedSkillCount(second.discovered.skillPaths), 31)
+    assert.ok(second.pi.registered.websearch, "MCP is registered again after restart")
+  } finally {
+    await second.shutdown()
+  }
+
+  assert.deepEqual(secondManifest.parts, firstManifest.parts)
+  assert.equal(secondManifest.hash, firstManifest.hash)
+  assert.deepEqual(providerVisible(secondMessages), providerVisible(firstMessages))
+  assert.equal(firstManifest.parts.skills.version, "9.9.9")
+  assert.equal(firstManifest.parts.skills.count, 31)
+  assert.deepEqual(
+    firstManifest.parts.mcp.servers,
+    Object.keys(first.pi.registered).sort(),
+    "MCP evidence matches the servers actually registered"
+  )
+  assert.equal(firstManifest.parts.lifecycle.continuation, "unsupported")
+  assert.equal(firstManifest.parts.lifecycle.input, "unsupported")
+  assert.equal(firstManifest.parts.lifecycle.cancel, "supported")
+  assert.match(firstManifest.parts.workspace.identity, /^[0-9a-f]{64}$/)
+
+  // The real cwd identity follows the host; a different cwd is different evidence.
+  const elsewhere = await runInstance(path.resolve("/tmp/omagents-pi-restart-other"))
+  try {
+    const manifest = elsewhere.manifests.at(-1)
+    assert.notEqual(manifest.parts.workspace.identity, firstManifest.parts.workspace.identity)
+    assert.equal(manifest.parts.contract.hash, firstManifest.parts.contract.hash)
+  } finally {
+    await elsewhere.shutdown()
+  }
+})
+
+test("real skill discovery changes catalog evidence without moving the request prefix", async (t) => {
+  const manifests = []
+  const { pi } = setupExtension(t, {
+    hostVersion: "1.12.4",
+    platform: "linux",
+    onRequestManifest: (manifest) => manifests.push(manifest),
+  })
+  const ctx = makeCtx("p1")
+  const history = [{ role: "user", content: [{ type: "text", text: "carry on" }] }]
+  await start(pi, ctx)
+
+  const before = await pi.handlers.get("context")({ messages: history }, ctx)
+  const beforeManifest = manifests.at(-1)
+  assert.equal(beforeManifest.parts.skills, "unknown")
+  assert.notEqual(beforeManifest.parts.mcp, "unknown")
+  assert.deepEqual(
+    beforeManifest.parts.mcp.servers,
+    Object.keys(pi.registered).sort(),
+    "MCP evidence matches the real registration before skill loading"
+  )
+
+  const discovered = await pi.handlers.get("resources_discover")({ cwd: ctx.cwd }, ctx)
+  assert.equal(materializedSkillCount(discovered.skillPaths), 31)
+
+  const after = await pi.handlers.get("context")({ messages: history }, ctx)
+  const afterManifest = manifests.at(-1)
+  assert.deepEqual(afterManifest.parts.skills, { version: "9.9.9", count: 31 })
+  assert.equal(
+    afterManifest.parts.request.prefixHash,
+    beforeManifest.parts.request.prefixHash,
+    "loading the catalog never moves the request prefix"
+  )
+  assert.equal(afterManifest.parts.request.tailHash, beforeManifest.parts.request.tailHash)
+  assert.deepEqual(providerVisible(after.messages), providerVisible(before.messages))
+  assert.deepEqual(afterManifest.parts.mcp, beforeManifest.parts.mcp)
+})
+
+test("a partial skill materialization failure reduces only the exposed count", async (t) => {
+  t.mock.method(console, "error", () => {})
+  const fragileCore = {
+    ...core,
+    renderSkillForHost(definition, host) {
+      if (definition.id === "brainstorming") throw new Error("render failed")
+      return core.renderSkillForHost(definition, host)
+    },
+  }
+  const manifests = []
+  const { pi } = setupExtension(t, {
+    core: fragileCore,
+    hostVersion: "1.12.4",
+    platform: "linux",
+    onRequestManifest: (manifest) => manifests.push(manifest),
+  })
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+  const discovered = await pi.handlers.get("resources_discover")({ cwd: ctx.cwd }, ctx)
+  await pi.handlers.get("context")({ messages: [{ role: "user", content: "hi" }] }, ctx)
+
+  const manifest = manifests.at(-1)
+  assert.equal(materializedSkillCount(discovered.skillPaths), 30)
+  assert.ok(
+    !fs.existsSync(path.join(discovered.skillPaths[0], "brainstorming", "SKILL.md")),
+    "a failed skill is not part of the materialized catalog"
+  )
+  assert.deepEqual(manifest.parts.skills, { version: "9.9.9", count: 30 })
+})
+
+test("an aggregate MCP registration failure reports unknown instead of an empty catalog", async (t) => {
+  t.mock.method(console, "error", () => {})
+  const pi = createFakePi()
+  pi.registerMcpServer = () => {
+    throw new Error("registration unavailable")
+  }
+  const manifests = []
+  setupExtension(t, {
+    pi,
+    hostVersion: "1.12.4",
+    platform: "linux",
+    onRequestManifest: (manifest) => manifests.push(manifest),
+  })
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+  await pi.handlers.get("context")({ messages: [{ role: "user", content: "hi" }] }, ctx)
+
+  assert.deepEqual(Object.keys(pi.registered), [], "no server was registered")
+  assert.equal(manifests.at(-1).parts.mcp, "unknown")
+
+  // A host without the registration surface is equally unproven.
+  const withoutApi = createFakePi()
+  delete withoutApi.registerMcpServer
+  const noApiManifests = []
+  setupExtension(t, {
+    pi: withoutApi,
+    hostVersion: "1.12.4",
+    platform: "linux",
+    onRequestManifest: (manifest) => noApiManifests.push(manifest),
+  })
+  const noApiCtx = makeCtx("p2")
+  await withoutApi.handlers.get("session_start")({ reason: "startup" }, noApiCtx)
+  await withoutApi.handlers.get("context")(
+    { messages: [{ role: "user", content: "hi" }] },
+    noApiCtx
+  )
+  assert.equal(noApiManifests.at(-1).parts.mcp, "unknown")
+})
+
+test("a Pi child-session request hashes the same resident contract and no Board note", async (t) => {
+  const manifests = []
+  const runner = Object.assign(createFakeRunner(), {
+    supervisorCapabilities: { group: true, direct: false, supported: true },
+  })
+  const { pi } = setupExtension(t, {
+    env: { PATH: process.env.PATH, OMAGENTS_SEARCH_PROVIDER: "auto", OMAGENTS_PI_ROLE: "subagent" },
+    runner,
+    hostVersion: "1.12.4",
+    platform: "linux",
+    onRequestManifest: (manifest) => manifests.push(manifest),
+  })
+  const ctx = makeCtx("child-1")
+  await start(pi, ctx)
+  await pi.handlers.get("resources_discover")({ cwd: ctx.cwd }, ctx)
+  const injected = await pi.handlers.get("context")(
+    { messages: [{ role: "user", content: [{ type: "text", text: "child turn" }] }] },
+    ctx
+  )
+  const manifest = manifests.at(-1)
+
+  assert.deepEqual(injected.messages.length, 2, "contract plus the child request")
+  assert.ok(!JSON.stringify(injected.messages).includes("Background Job Board"))
+  assert.equal(
+    manifest.parts.contract.hash,
+    createHash("sha256").update(buildPiContract()).digest("hex")
+  )
+  assert.equal(manifest.parts.contract.marker, CONTRACT_MARKER)
+  assert.equal(manifest.parts.board.injected, false)
+  assert.equal(manifest.parts.board.atTail, true)
+  assert.equal(manifest.parts.lifecycle.continuation, "unsupported")
+  assert.equal(manifest.parts.lifecycle.input, "unsupported")
+  assert.deepEqual(manifest.parts.skills, { version: "9.9.9", count: 31 })
+})
+
+test("parallel_status only ever returns the calling parent's jobs", async (t) => {
+  const { pi } = setupExtension(t)
+  const owner = makeCtx("owner-parent")
+  await start(pi, owner)
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "owned work", prompt: "do it" },
+    undefined,
+    undefined,
+    owner
+  )
+
+  const own = statusOf(
+    await pi.tools.parallel_status.execute("t2", {}, undefined, undefined, owner)
+  )
+  assert.deepEqual(
+    own.tasks.map((job) => job.id),
+    [launched.details.jobId]
+  )
+
+  const foreign = makeCtx("foreign-parent")
+  const denied = statusOf(
+    await pi.tools.parallel_status.execute("t3", {}, undefined, undefined, foreign)
+  )
+  assert.equal(denied.total, 0)
+  assert.deepEqual(denied.tasks, [])
+  assert.equal(JSON.stringify(denied).includes(launched.details.jobId), false)
+})
+
+test("a host Board failure never leaks URLs, credentials, or physical paths", async (t) => {
+  const core = await import("@omagents/core")
+  const hostileCore = {
+    ...core,
+    JsonJobStore: class extends core.JsonJobStore {
+      async load() {
+        throw new Error(
+          "read /home/secret/project/job-board.json failed for https://api.example.com?token=sup3r-s3cret-token Authorization: Bearer sup3r-s3cret-token"
+        )
+      }
+    },
+  }
+  const { pi } = setupExtension(t, { core: hostileCore })
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+  const result = await pi.tools.parallel_status.execute("t1", {}, undefined, undefined, ctx)
+  const text = result.content.map((part) => part.text).join("\n")
+  assert.equal(text.includes("sup3r-s3cret-token"), false, text)
+  assert.equal(text.includes("api.example.com"), false, text)
+  assert.equal(text.includes("/home/secret"), false, text)
+  assert.match(text, /Job Board unavailable|could not be opened/i)
 })

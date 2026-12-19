@@ -1,6 +1,6 @@
 {
   "name": "@omagents/core",
-  "version": "0.21.3",
+  "version": "0.22.0",
   "description": "Host-neutral state and shared capabilities for OmAgents",
   "type": "module",
   "main": "src/index.js",
@@ -10,7 +10,9 @@
     "url": "https://github.com/omagents/omagents"
   },
   "dependencies": {
-    "superpowers": "git+https://github.com/obra/superpowers.git#22f0b463e7a5e579904dd6211a520321035526f7"
+    "superpowers": "git+https://github.com/obra/superpowers.git#22f0b463e7a5e579904dd6211a520321035526f7",
+    "vscode-jsonrpc": "10.0.2",
+    "vscode-languageserver-protocol": "3.18.7"
   },
   "bundledDependencies": [
     "superpowers"

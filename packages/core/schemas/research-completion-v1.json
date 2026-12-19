@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://omagents.dev/schemas/research-completion-v1.json",
+  "title": "OmAgents Deep Research completion manifest v1",
+  "description": "A derived, untrusted completion hint. Trusted hosts re-run the deterministic findings validator, re-read the exact evidence bytes, and recompute the typed result before any Board write.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "runId",
+    "dispatchId",
+    "leaseGeneration",
+    "planSha256",
+    "actionDigest",
+    "leaseDigest",
+    "tasks"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "dispatchId": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "leaseGeneration": { "type": "integer", "minimum": 1 },
+    "planSha256": { "$ref": "#/$defs/sha256" },
+    "actionDigest": { "$ref": "#/$defs/sha256" },
+    "leaseDigest": { "$ref": "#/$defs/sha256" },
+    "contentHash": {
+      "description": "Advisory only. The host recomputes the authoritative typed content hash.",
+      "$ref": "#/$defs/sha256"
+    },
+    "createdBy": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/task" }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["taskId", "outcome", "leaseAttempt", "evidencePath", "evidenceSha256"],
+      "properties": {
+        "taskId": { "type": "string", "minLength": 1 },
+        "outcome": { "enum": ["completed", "no_evidence"] },
+        "summary": { "type": "string", "maxLength": 4096 },
+        "leaseAttempt": { "type": "integer", "minimum": 1 },
+        "evidencePath": {
+          "description": "Canonical run-relative POSIX path. Absolute paths, traversal, backslashes, and drive letters are rejected.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.?(/|$))(?!.*\\\\).*$"
+        },
+        "evidenceSha256": { "$ref": "#/$defs/sha256" },
+        "usableFindings": { "type": "integer", "minimum": 0 },
+        "sourceCount": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

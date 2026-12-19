@@ -410,6 +410,70 @@ test("empty snapshots and pure upgrades produce the complete v2 shape without mu
   assert.notStrictEqual(upgradedAgain, upgraded)
 })
 
+function captureThrow(operation) {
+  try {
+    operation()
+  } catch (error) {
+    return error
+  }
+  assert.fail("expected the operation to throw")
+}
+
+test("future snapshot versions raise the specialized unsupported-version error", () => {
+  for (const version of [3, 99, 108, Number.MAX_SAFE_INTEGER]) {
+    const error = captureThrow(() => schema.validateJobSnapshot({ version, revision: 0, jobs: [] }))
+    assert.ok(error instanceof TypeError)
+    assert.equal(error.name, "UnsupportedJobSnapshotVersionError")
+    assert.equal(error.code, "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION")
+    assert.equal(error.version, version)
+    assert.deepEqual(error.supportedVersions, [1, 2])
+    assert.match(error.message, /unsupported version/)
+  }
+
+  const upgradeFailure = captureThrow(() =>
+    schema.upgradeJobSnapshot({ version: 3, revision: 0, jobs: [] })
+  )
+  assert.equal(upgradeFailure.code, "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION")
+  assert.equal(upgradeFailure.version, 3)
+})
+
+test("malformed known snapshot versions remain plain schema failures", () => {
+  const cases = [
+    ["zero", 0],
+    ["negative", -1],
+    ["string", "3"],
+    ["null", null],
+    ["fractional", 1.5],
+    ["missing", undefined],
+  ]
+
+  for (const [name, version] of cases) {
+    const snapshot = { revision: 0, jobs: [] }
+    if (version !== undefined) snapshot.version = version
+    const error = captureThrow(() => schema.validateJobSnapshot(snapshot))
+    assert.ok(error instanceof TypeError, name)
+    assert.equal(error.code, undefined, name)
+    assert.match(error.message, /unsupported version/, name)
+  }
+
+  const nonObject = captureThrow(() => schema.validateJobSnapshot(null))
+  assert.equal(nonObject.code, undefined)
+  assert.match(nonObject.message, /must be an object/)
+})
+
+test("unknown root fields stay tolerated for v2 and are still dropped by the v1 upgrade", () => {
+  const v2 = { ...createEmptyV2Snapshot(), unknownRootField: { kept: true } }
+  assert.doesNotThrow(() => schema.validateJobSnapshot(v2))
+  assert.deepEqual(schema.upgradeJobSnapshot(v2), v2)
+  assert.notStrictEqual(schema.upgradeJobSnapshot(v2), v2)
+
+  const v1 = { ...clone(createV1Snapshot()), unknownRootField: "dropped by upgrade" }
+  const upgraded = schema.upgradeJobSnapshot(v1)
+  assert.equal(upgraded.version, 2)
+  assert.equal("unknownRootField" in upgraded, false)
+  assert.deepEqual(upgraded, schema.upgradeJobSnapshot(createV1Snapshot()))
+})
+
 test("upgrades v1 without saving or changing notification states and keeps legacy operations event-free", async () => {
   const store = new MemoryStore(createV1Snapshot())
   const board = await JobBoard.open({ store, clock: () => 5_000, idGenerator: () => "job-6" })
@@ -456,7 +520,7 @@ test("upgrades v1 without saving or changing notification states and keeps legac
   assert.equal(launched.outcomeRevision, undefined)
   assert.equal(board.getParentProtocol("parent-2").mode, "legacy")
 
-  const removed = board.prune({ maxAcknowledged: 0 })
+  const removed = await board.prune({ maxAcknowledged: 0 })
   assert.deepEqual(removed.map((job) => job.id).sort(), ["job-1", "job-2", "job-3", "job-4"])
   assert.deepEqual(board.listSemanticEvents("parent-1"), [])
   assert.deepEqual(board.listSemanticEvents("parent-2"), [])
@@ -596,7 +660,10 @@ test("legacy export preserves a live native Error on a candidate job without mut
   assert.strictEqual(job.error, nativeError)
   assert.equal(nativeError.code, "HOST_NATIVE_CANDIDATE_EXPORT")
   exported.jobs[0].error.details.history[1].recovered = false
-  assert.deepEqual(nativeError.details, { reason: "disappeared", history: [3, { recovered: true }] })
+  assert.deepEqual(nativeError.details, {
+    reason: "disappeared",
+    history: [3, { recovered: true }],
+  })
   assert.equal(board.revision, revision)
   assert.deepEqual(store.snapshot, persistedBefore)
   assert.equal(store.saveCalls.length, saveCount)
@@ -656,9 +723,7 @@ test("prune keeps event-free acknowledged legacy history eligible after candidat
   const activationSaveCount = store.saveCalls.length
   const listeners = []
   board.subscribe((event) => listeners.push(event))
-  const pruneResult = board.prune({ maxAcknowledged: 0 })
-  assert.ok(pruneResult instanceof Promise)
-  const removed = await pruneResult
+  const removed = await board.prune({ maxAcknowledged: 0 })
 
   assert.deepEqual(
     removed.map((job) => job.id),
@@ -852,7 +917,7 @@ test("candidate activation preflights whole-snapshot serialization before instal
   assert.deepEqual(listeners, [])
   assert.deepEqual(board.diagnostics, [])
 
-  const [pruned] = board.prune({ maxAcknowledged: 0 })
+  const [pruned] = await board.prune({ maxAcknowledged: 0 })
   assert.strictEqual(pruned, liveJobs[0])
   assert.equal(saveAttempts, 1)
   assert.equal(store.saveCalls.length, 1)
@@ -2027,4 +2092,297 @@ test("tombstone identities cannot collide with live jobs, host tasks, or other t
       assert.throws(() => schema.validateJobSnapshot(snapshot), TypeError)
     })
   }
+})
+
+// ─── Task 2: typed results, adoption, and artifact tombstones ────────────────
+
+function task2Artifact(overrides = {}) {
+  return {
+    schemaVersion: 1,
+    id: "e".repeat(64),
+    mediaType: "text/plain",
+    sha256: "f".repeat(64),
+    sourceBytes: 4,
+    storedBytes: 4,
+    complete: true,
+    ...overrides,
+  }
+}
+
+async function task2Board({ profileId = "profile-a", clock = () => 1_000 } = {}) {
+  const store = new MemoryStore({
+    version: 2,
+    revision: 0,
+    jobs: [],
+    parents: [],
+    deliveries: [],
+    checkpoints: [],
+    tombstones: [],
+  })
+  const board = await JobBoard.open({ store, profileId, clock })
+  return { board, store }
+}
+
+function task2Launch(board, overrides = {}) {
+  return board.registerLaunch({
+    host: "host-a",
+    hostTaskId: "host-task-1",
+    parentSessionId: "parent-1",
+    agent: "explore",
+    description: "Task 2 job",
+    ...overrides,
+  })
+}
+
+test("typed results require a matching contentHash and preserve future sub-versions opaquely", async () => {
+  const { board } = await task2Board()
+  const job = task2Launch(board)
+  const writer = (await import("../src/authorization.js")).createTrustedResultWriter({
+    host: "host-a",
+    profileId: "profile-a",
+  })
+
+  const computed = await board.recordResult(job.id, { summary: "no hash" }, { writer })
+  assert.match(computed.result.contentHash, /^[0-9a-f]{64}$/)
+  await assert.rejects(
+    board.recordResult(job.id, { summary: "bad hash", contentHash: HASH_A }, { writer }),
+    /contentHash does not match/
+  )
+  await assert.rejects(
+    board.recordResult(
+      job.id,
+      { summary: "bad artifact", artifacts: [{ ...task2Artifact(), id: "nope" }] },
+      { writer }
+    ),
+    TypeError
+  )
+
+  const snapshot = board.snapshot()
+  snapshot.jobs[0].result = { schemaVersion: 2, futureOpaque: { nested: true } }
+  assert.doesNotThrow(() => schema.validateJobSnapshot(snapshot))
+  const reopened = await JobBoard.open({
+    profileId: "profile-a",
+    store: new MemoryStore(snapshot),
+  })
+  assert.deepEqual(reopened.get(job.id).result, {
+    schemaVersion: 2,
+    futureOpaque: { nested: true },
+  })
+  await assert.rejects(
+    reopened.recordResult(job.id, { summary: "change" }, { writer }),
+    (error) => error.code === "ERR_RESULT_UNSUPPORTED_VERSION"
+  )
+  assert.deepEqual(reopened.snapshot().jobs[0].result, {
+    schemaVersion: 2,
+    futureOpaque: { nested: true },
+  })
+})
+
+test("contentHash covers typed fields only, so legacy projections cannot change typed identity", async () => {
+  const { computeResultContentHash, buildJobResult } = await import("../src/job-board/result.js")
+  const base = {
+    schemaVersion: 1,
+    summary: "typed",
+    artifacts: [task2Artifact()],
+  }
+  const left = buildJobResult(base, {
+    legacyProjection: { resultSummary: "old", executionState: "completed" },
+  })
+  const right = buildJobResult(base, {
+    legacyProjection: { resultSummary: "new", executionState: "failed" },
+  })
+  assert.equal(left.contentHash, right.contentHash)
+  assert.notEqual(left.contentHash, computeResultContentHash({ ...base, summary: "different" }))
+
+  const { board } = await task2Board()
+  const job = task2Launch(board)
+  const { createTrustedResultWriter } = await import("../src/authorization.js")
+  const writer = createTrustedResultWriter({ host: "host-a", profileId: "profile-a" })
+  board.markTerminal(job.id, { state: "completed", resultSummary: "legacy one" })
+  await board.recordResult(job.id, base, { writer })
+  const first = board.get(job.id).result
+  // Repeating the same typed content is idempotent, even with a different
+  // legacy projection.
+  await board.recordResult(job.id, base, { writer })
+  assert.equal(board.get(job.id).result.contentHash, first.contentHash)
+  assert.equal(board.get(job.id).result.legacyProjection.resultSummary, "legacy one")
+})
+
+test("trusted recordResult fills missing fields, rejects conflicts, and never imports legacy summaries", async () => {
+  const { createTrustedResultWriter } = await import("../src/authorization.js")
+  const { board } = await task2Board()
+  const job = task2Launch(board)
+  const writer = createTrustedResultWriter({ host: "host-a", profileId: "profile-a" })
+  board.markTerminal(job.id, { state: "completed", resultSummary: "legacy summary" })
+
+  const created = await board.recordResult(
+    job.id,
+    { summary: "typed summary", artifacts: [task2Artifact()] },
+    { writer }
+  )
+  assert.equal(created.executionState, "completed")
+  assert.equal(created.notificationState, "pending")
+  assert.deepEqual(created.result.artifacts, [task2Artifact()])
+
+  // A legacy writer cannot modify typed fields, even on terminal backfill.
+  board.markTerminal(job.id, { state: "completed", resultSummary: "late legacy summary" })
+  assert.equal(board.get(job.id).result.summary, "typed summary")
+  assert.deepEqual(board.get(job.id).result.artifacts, [task2Artifact()])
+  assert.equal(board.get(job.id).result.legacyProjection.resultSummary, "late legacy summary")
+  // The legacy reader keeps its first-wins field; only the projection records
+  // the disagreement, so typed content is never rewritten.
+  assert.equal(board.get(job.id).resultSummary, "legacy summary")
+
+  // Missing fields may be filled by a later trusted observation.
+  const filled = await board.recordResult(
+    job.id,
+    { tasks: [{ taskId: "task-1", outcome: "completed" }] },
+    { writer }
+  )
+  assert.deepEqual(filled.result.tasks, [{ taskId: "task-1", outcome: "completed" }])
+  assert.equal(filled.result.summary, "typed summary")
+
+  // A present field with a different value is a conflict, not an overwrite.
+  await assert.rejects(
+    board.recordResult(job.id, { summary: "conflicting" }, { writer }),
+    (error) => error.code === "ERR_RESULT_CONFLICT"
+  )
+  assert.equal(board.get(job.id).result.summary, "typed summary")
+
+  // Only a branded writer is accepted.
+  await assert.rejects(
+    board.recordResult(
+      job.id,
+      { summary: "forged" },
+      { writer: { host: "host-a", profileId: "profile-a" } }
+    ),
+    /trusted host result writer/
+  )
+})
+
+test("legacy v2 adoption binds exactly one physical profile and keeps prior jobs usable", async () => {
+  const store = new MemoryStore({
+    version: 2,
+    revision: 0,
+    jobs: [],
+    parents: [],
+    deliveries: [],
+    checkpoints: [],
+    tombstones: [],
+  })
+  const first = await JobBoard.open({ store })
+  const job = task2Launch(first)
+  assert.equal(job.profileId, undefined)
+
+  const adopted = await first.adoptLegacyJobs({ profileId: "profile-a" })
+  assert.deepEqual(adopted, [job.id])
+  assert.equal(first.get(job.id).profileId, "profile-a")
+  assert.deepEqual(await first.adoptLegacyJobs({ profileId: "profile-a" }), [])
+  assert.equal(first.get(job.id).result, undefined, "adoption never invents artifacts")
+
+  // Reopening with a profile id does not silently re-adopt: adoption is an
+  // explicit trusted operation, and unadopted jobs stay scoped-invisible.
+  const unadoptedStore = new MemoryStore(store.snapshot)
+  unadoptedStore.snapshot.jobs[0].profileId = undefined
+  const unadopted = await JobBoard.open({ store: unadoptedStore, profileId: "profile-a" })
+  assert.equal(unadopted.get(job.id).profileId, undefined)
+  assert.equal(unadopted.get(job.id).parentSessionId, "parent-1")
+
+  // Adopted legacy jobs support the normal terminal and cancellation paths.
+  const { createInvocationContext } = await import("../src/authorization.js")
+  const invocation = createInvocationContext({
+    principal: { host: "host-a", profileId: "profile-a", sessionId: "parent-1", kind: "local" },
+    scope: { host: "host-a", profileId: "profile-a", parentSessionId: "parent-1" },
+  })
+  const { isJobAuthorized } = await import("../src/authorization.js")
+  assert.equal(isJobAuthorized(first.get(job.id), invocation), true)
+  assert.equal(first.requestCancellation(job.id).executionState, "cancelling")
+  assert.equal(first.markTerminal(job.id, { state: "cancelled" }).executionState, "cancelled")
+})
+
+test("prune tombstones keep artifact IDs across restart and validate as identifiers", async () => {
+  const { createTrustedResultWriter } = await import("../src/authorization.js")
+  const { board, store } = await task2Board()
+  const job = task2Launch(board)
+  const writer = createTrustedResultWriter({ host: "host-a", profileId: "profile-a" })
+  await board.recordResult(job.id, { summary: "done", artifacts: [task2Artifact()] }, { writer })
+  board.markTerminal(job.id, { state: "completed" })
+  board.markInjected([job.id])
+  board.acknowledgeInjected("parent-1")
+
+  const removed = await board.prune({ maxAcknowledged: 0 })
+  assert.deepEqual(
+    removed.map((entry) => entry.id),
+    [job.id]
+  )
+  assert.deepEqual(store.snapshot.tombstones[0].artifactIds, ["e".repeat(64)])
+
+  const restarted = await JobBoard.open({ store, profileId: "profile-a" })
+  assert.deepEqual(restarted.snapshot().tombstones[0].artifactIds, ["e".repeat(64)])
+  const invalid = restarted.snapshot()
+  invalid.tombstones[0].artifactIds = ["e".repeat(64), "e".repeat(64)]
+  assert.throws(() => schema.validateJobSnapshot(invalid), /duplicate identifier/)
+  invalid.tombstones[0].artifactIds = ["not-a-hash"]
+  assert.throws(() => schema.validateJobSnapshot(invalid), /lowercase SHA-256/)
+})
+
+test("legacy prune returns synchronously before its queued persistence settles", async () => {
+  let releaseSave
+  const saveGate = new Promise((resolve) => {
+    releaseSave = resolve
+  })
+  let saveStarted = false
+  const store = {
+    snapshot: null,
+    async load() {
+      return {
+        version: 2,
+        revision: 1,
+        jobs: [
+          createJob("job-1", {
+            executionState: "completed",
+            notificationState: "acknowledged",
+            terminalAt: 200,
+            updatedAt: 200,
+            semanticRevision: 0,
+          }),
+        ],
+        parents: [
+          {
+            parentSessionId: "parent-1",
+            mode: "legacy",
+            nextSemanticRevision: 1,
+            checkpointSequence: 0,
+          },
+        ],
+        deliveries: [],
+        checkpoints: [],
+        tombstones: [],
+      }
+    },
+    save(snapshot) {
+      saveStarted = true
+      this.snapshot = snapshot
+      return saveGate
+    },
+    async flush() {
+      await saveGate
+    },
+    async close() {},
+  }
+  const board = await JobBoard.open({ store, clock: () => 5_000 })
+
+  const removed = board.prune({ maxAcknowledged: 0 })
+  assert.equal(removed instanceof Promise, false)
+  assert.equal(typeof removed.then, "undefined")
+  assert.deepEqual(
+    removed.map((job) => job.id),
+    ["job-1"]
+  )
+  assert.equal(board.get("job-1"), undefined, "the removal is installed before return")
+  assert.equal(saveStarted, true, "persistence was handed to the serialized store tail")
+  assert.ok(store.snapshot.tombstones.some((tombstone) => tombstone.jobId === "job-1"))
+  releaseSave()
+  await board.flush()
+  await board.close()
 })

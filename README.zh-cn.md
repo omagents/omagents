@@ -36,7 +36,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 npx @omagents/omagents-pi
 ```
 
-安装后重启宿主。`@omagents/core` 会作为依赖自动安装；**不要将它作为 plugin 单独安装**。当前发布候选版本将五个软件包统一为 **0.21.3**。
+安装后重启宿主。`@omagents/core` 会作为依赖自动安装；**不要将它作为 plugin 单独安装**。当前发布候选版本将五个软件包统一为 **0.22.0**。
 
 Python 驱动的 skills 要求 PATH 中可使用 Python 3.11+。DSH 要求 Node.js `^24.22.3 || >=26.13.1` 和 DSH `>=0.3.0-rc.3 <0.3.1-0`。Pi 要求 Pi `>=1.10.0 <2`。
 
@@ -105,12 +105,13 @@ OpenCode、DSH 和 Pi 在保留紧凑引导路由以及当前 Board/状态指引
 | **Superpowers**           | Brainstorming、TDD、系统化调试、计划、代码审查、worktrees 和验证                                             |
 | **Deep Research**         | 有硬性预算的 `auto`/`quick`/`standard`/`deep` 模式、lease 安全恢复、来源支撑的证据、确定性审计和 Jinja2 报告 |
 | **Parallel Execution**    | 在 OpenCode、DSH 和 Pi 上通过共享 Core 执行模型使用宿主原生后台 agents                                       |
+| **持久 Job Board**        | 每个 profile 单一 writer、受限 `read_artifact` 访问、类型化结果身份，以及显式的恢复/不支持状态               |
 | **DSH Web Job Board**     | 原生 React 筛选、详情、通知状态、确认取消、重连和健康状态显示                                                |
 | **Pi 后台 Subagents**     | 真实 `pi` 子进程、即时 Job Board ID、取消升级和重启核对                                                      |
 | **内置 MCPs**             | agentmemory、codegraph、context7、websearch/keenable/youdotcom 和 github/grep_app                            |
 | **Python 工具链**         | 持久 agent base 和按需项目 overlay，不修改已有项目 `.venv`                                                   |
 | **文档与 Web 工具**       | MarkItDown 转换、OfficeCLI 文档和 Playwright 抓取                                                            |
-| **Code Intelligence**     | 宿主提供时使用原生 LSP，通过 MCP 使用 codegraph，以及带 grep 回退的 AST 感知搜索/重写                        |
+| **Code Intelligence**     | 共享原生 `lsp` 工具（Codex 为 `mcp__lsp__lsp`），先预览后应用编辑，通过 MCP 使用 codegraph，以及带 grep 回退的 AST 感知搜索/重写 |
 | **Hyperplan 与 Refactor** | 风险自适应计划审查（0-3 个有价值的独立 reviewer）和证据约束的行为保持重构                                    |
 
 ## Python 环境
@@ -144,13 +145,35 @@ Dispatch lease 保留任务、尝试、dispatch 和原生 job 的身份，因此
 
 任务只有在获得有来源支撑的可用证据，或具有包含 attempted queries、原因以及预算内经校验的 search/fetch/elapsed `usage` 的明确 `no_evidence` 结果时才算完成。确定性审计在合成前检查证据，最终验证在合成后检查引用、必需章节、图表块以及 checkpoint/run 身份。语义冲突、来源独立性和额外缺口由父模型判断，而不是由字符串比较判断。
 
+### 受信任的研究派发
+
+Pi 还将受信任的研究路径暴露为原生工具：`research_create_run` 在当前项目根目录内注册精确的 run 身份，`research_seal_run` 封存规范化 plan 字节，`research_dispatch` 在带 key 的后台子进程上启动一个不可变 action，`research_status` 读取注册与 attempt 状态且绝不启动工作。completion 导出会在受信摄入前重新校验 findings 与证据，然后以确定性工件身份记录类型化结果；重复派发会复用原 attempt，只有权威终态才能开启新 generation。OpenCode 与 DSH 仅把 `research_dispatch` 暴露为显式 `unsupported` 能力，因为它们由模型调用的 subagent 接口无法证明持久化的启动前屏障；上文的常规 deep-research 流程不变。
+
+受信任的注册读取在需要通过描述符相对父目录读取来固定证据与封存 plan 字节时仅限 Linux：JavaScript 读取器要求 Linux `/proc/self/fd`，Python 注册读取在无法固定父目录时（包括 Windows）失败关闭。因此 macOS 和 Windows 上的受信任注册路径返回 `unsupported`；注册/状态仍可报告既有状态，但需要固定读取的 completion 摄入不可用。旧版非注册 deep-research 保留其单 FD 回退，行为不变。
+
+### Board 所有权与受限结果
+
+每个持久化 profile Board 只有一个 owner，通过 Core tenure 目录获取。获得该 tenure 的 runtime 是持久写入者。DSH 在同一进程内对每个 profile 路径使用一个带引用计数的 singleton，因此第二个 loader 会加入同一 Board 而不是争用。未能获取 tenure 的 runtime——通常是另一个进程，或未加入 singleton 的同进程宿主——仅保留实例本地的内存 Board 来运行 unkeyed 子任务，并返回有界 inline 结果；它不会写入共享 Board、写入或回收共享工件，也不会启动 keyed 或 research 工作。崩溃、owner 文件不可读或所有权不确定时，持久状态保持只读并进入 `recovery_required`；本次 rollout 不支持自动接管陈旧锁或陈旧 tenure。恢复需要在所有可能的 writer 都已停止的、由操作者确认的维护窗口内显式清除 tenure。Pi 先获取旧的 `job-board.lock`，再获取同一个 `profile-tenure` 目录，并按相反顺序释放；只有同时持有两把锁才是持久写入者，仅删除旧锁绝不能在 tenure 失败后恢复持久性。所有宿主都不支持混版本并发 writer。
+
+结果可以通过不透明 ID 引用工件，OpenCode、DSH 和 Pi 通过 `read_artifact` 读取：偏移按字节计算，单次调用最多返回 64 KiB，每次调用都重新检查 job scope，缺失与越界 ID 返回相同的 not-found。类型化结果由 content hash 标识，因此相同 summary 的不同 payload 会再次投递，旧版 summary 也永远不会覆盖它。终态并不证明进程树已被回收：Pi 记录直接 leader 的证据，并将后代状态保持为 `unknown`。
+
+### 代码智能（LSP）
+
+所有宿主共用同一套 Core LSP 引擎：OpenCode、DSH、Pi 使用原生 `lsp` 工具，Codex 使用 `mcp__lsp__lsp`。支持 `diagnostics`、`definition`、`type_definition`、`implementation`、`references`、`hover`、`symbols`、`status`、`capabilities`、`reload`，以及先预览的编辑动作 `format`、`rename`、`rename_file`、`code_actions` 和持久事务的 `recovery` 检查。请求本身从不携带 principal、root 或 grant：授权始终来自宿主会话。
+
+服务器配置来自 `~/.omagents/lsp.json`（用户级）或 `<project>/.omagents/lsp.json`（仅在项目受信任且命令已获批准时）。已验证的 TypeScript 6.0.x 与 7.1.x 布局会被自动检测。语言服务器始终由用户自行安装，不会自动下载；工作区解析不到服务器时既没有工具也没有进程。读取限定在工作区内，并在结果结算时重新哈希，因此过期结果会被如实报告而不是编造。
+
+每个写动作先返回带 apply token 的预览。真正应用还需要与这次预览精确绑定的宿主 grant，以及宿主能够证明的安全变更能力；缺少任何一项时，apply、rollback 与 recovery 都返回 `unsupported` 且不触碰工作区，也不存在基于路径的回退。
+
+注册、`status` 与 `capabilities` 在能解析到服务器时可用。需要读取或重新哈希工作区文档的动作——导航、hover、symbols、诊断校验、reload 同步以及所有编辑预览或应用——需要描述符相对的 secure read，而 JavaScript 引擎仅在 Linux（`/proc/self/fd`）提供；在 macOS 和 Windows 上这些动作返回 `unsupported`，不会回退到路径检查。应用编辑还需要仅限 Linux 的 secure mutation 原语和带外 grant。Codex 通过复制进插件缓存的 stdio MCP 服务器接入同一引擎，并且只有在宿主明确声明「一个 stdio 连接恰好服务一个会话」并给出会话角色与规范化工作区根目录时才暴露该工具。默认安装器不提供这类证据，因此在宿主提供之前 Codex 保持失败关闭。
+
 ## Skills 与 MCP Servers
 
 16 个 OmAgents skills 为：
 
 `deep-research`、`privilege-escalation`、`agents-python-tools`、`markitdown-converter`、`officecli`、`playwright-web-scraping`、`init-deep`、`remove-ai-slops`、`remove-deadcode`、`github-triage`、`tech-debt-audit`、`ast-grep`、`work-with-pr`、`pre-publish-review`、`hyperplan` 和 `refactor`。
 
-诊断使用确定性的独立 doctor/health CLI：OpenCode 用 `omagents-doctor`，Codex 用 `omagents-codex-doctor`，DSH 用 `omagents-dsh-doctor`，Pi 用 `omagents-pi-doctor`。它们默认只读且离线，`--json` 输出结构化健康信息，DSH 还支持通过 `--runtime-health <path>` 读取导出的原生健康记录；无需模型可调用的诊断 skill。原生后台执行、`/ps`、`parallel_status`、`cancel_task`、宿主提供时的 LSP，以及通过 MCP 提供的 codegraph 仍可直接使用，无需专门的路由 skill。
+诊断使用确定性的独立 doctor/health CLI：OpenCode 用 `omagents-doctor`，Codex 用 `omagents-codex-doctor`，DSH 用 `omagents-dsh-doctor`，Pi 用 `omagents-pi-doctor`。它们默认只读且离线，`--json` 输出结构化健康信息，DSH 还支持通过 `--runtime-health <path>` 读取导出的原生健康记录；无需模型可调用的诊断 skill。原生后台执行、`/ps`、`parallel_status`、`cancel_task`、共享的 `lsp` 工具，以及通过 MCP 提供的 codegraph 仍可直接使用，无需专门的路由 skill。
 
 Superpowers 另外提供 15 个流程 skills。Core 为 `opencode-v1`、`opencode-v2`、`codex`、`dsh` 和 `pi` 渲染共享 skills；控制流程不同时使用完整的宿主专用覆盖版本。对于 Superpowers skills，所有以 `docs/superpowers` 为根目录的文档路径都会渲染为以 `docs` 为根目录，并保留后续目录（例如 `docs/specs/` 和 `docs/plans/`）。每个渲染后的 Superpowers skill 还附带一条文档路径注记：项目中扁平化之前的遗留目录树是只读历史，新文档一律写入扁平化后的 `docs/` 路径。现有文档永远不会被自动迁移、移动或删除。OpenCode V2、DSH 和 Pi 使用原生 `subagent` 语义，均不带 `background` 参数。
 
@@ -217,7 +240,7 @@ Pi 软件包注册 `subagent`、`wait_for_jobs`、`parallel_status`、`cancel_ta
 
 `wait_for_jobs` 会等待当前会话的后台任务，默认超时为 120000 毫秒，并返回 `settled`、`timeout`、`aborted` 或 `no-active`；超时不代表子任务失败。Board 变化和 15 秒心跳通过 partial result 更新工具行，这些更新不会进入对话；结果正文仍由 Board note 投递。中止等待绝不会取消子任务。需要同步点时可显式调用它，也可以在 TUI 中结束回合，由 wake-on-idle 恢复工作流。原生 `agent_start`/`agent_settled` 只向有待处理结果的空闲 TUI 父会话发送一次去重后的轻量 `omagents-board-wakeup`，其中只有别名和状态，没有结果正文。忙碌或正在等待的父会话继续使用普通 Board note；非 TUI 会话和启动核对不会自动唤醒。始终禁止 `sleep` 轮询。
 
-实际子进程结果决定任务是否完成，空闲本身绝不会把任务标记为完成。若子进程在显式的 `OMAGENTS_PI_TASK_TIMEOUT_MS` 截止时间（默认一小时，非正值禁用）内没有产生结果，则记录为 `CHILD_TIMEOUT` 失败：截止时间发送 `SIGTERM`，五秒后再发送 `SIGKILL`。取消会发送 `SIGTERM`，五秒后升级为 `SIGKILL`，并在子进程退出前保持 `cancelling`；仅接受取消请求并不等于 `cancelled`。每个 profile 只有一个持久写入者：打开 Job Board 时会占用 `omagents/job-board.lock`，第二个仍在运行的 Pi 进程只为自己的任务维护内存 Board，不会核对或覆盖 profile 文件；锁的持有者已消失时会被接管。锁以原子方式发布；若 config 目录不可写，则同样回退到内存 Board。父进程重启会将未完成任务核对为 `interrupted`；OmAgents 绝不会重新附着旧进程或推断成功。Pi 没有确认边界，因此终态结果只注入一次并保持 `injected`；`parallel_status` 是权威完整读取接口。
+实际子进程结果决定任务是否完成，空闲本身绝不会把任务标记为完成。若子进程在显式的 `OMAGENTS_PI_TASK_TIMEOUT_MS` 截止时间（默认一小时，非正值禁用）内没有产生结果，则记录为 `CHILD_TIMEOUT` 失败：截止时间发送 `SIGTERM`，五秒后再发送 `SIGKILL`。取消会发送 `SIGTERM`，五秒后升级为 `SIGKILL`，并在子进程退出前保持 `cancelling`；仅接受取消请求并不等于 `cancelled`。每个 profile 只有一个持久写入者：打开 Job Board 时先占用旧的 `omagents/job-board.lock`，再占用 Core 的 `omagents/profile-tenure` 目录，并按相反顺序释放两者。旧的锁在持有者消失后可能被接管，但这本身绝不恢复持久性：遗留或不可读的 Core tenure 会让 Board 保持只读并进入 `recovery_required`，直到操作者在所有 writer 停止的静止维护窗口内确认并显式清除 tenure；仅删除 `job-board.lock` 不是恢复。未同时持有两把锁的第二个仍在运行的 Pi 进程只为自己的任务维护内存 Board，不会核对或覆盖 profile 文件。若 config 目录不可写，则同样回退到内存 Board。父进程重启会将未完成任务核对为 `interrupted`；OmAgents 绝不会重新附着旧进程或推断成功。Pi 没有确认边界，因此终态结果只注入一次并保持 `injected`；`parallel_status` 是权威完整读取接口。
 
 ## 架构
 
@@ -245,14 +268,20 @@ OmAgents 提供基础设施和引导式路由，不强制指定开发方法论�
 # 所有根测试和 workspace 测试
 npm test
 
+# 离线生命周期评估（core、LSP navigation/recovery 或 all）
+npm run test:eval -- --suite all
+
 # 构建并测试 DSH
 npm run build --workspace @omagents/omagents-dsh && npm test --workspace @omagents/omagents-dsh
 
-# 打包产物与浏览器验证
+# 先校验离线 cache seal，再验证打包产物与浏览器流程
+npm run cache:seal:offline
 npm run pack:all
 npm run test:packed
 npm run test:browser
 ```
+
+只有显式的准备命令 `npm run cache:seed` 和 `npm run browser:install` 可以联网。`npm run test:packed` 需要已存在的离线 seal，缺少依赖或 fingerprint 不符时立即失败；`npm run test:browser` 只接受 `OMAGENTS_PLAYWRIGHT_EXECUTABLE` 或预置的固定版本 Chromium。
 
 每个版本都必须使用统一版本号，并**一起构建、测试、打包和发布全部五个软件包**，顺序固定为：
 

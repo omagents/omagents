@@ -18,6 +18,24 @@ const SEARCH_PROXY_MODULES = [
   "router.mjs",
   "stdio-server.mjs",
 ]
+const LSP_RUNTIME_MODULES = [
+  "mcp-servers/lsp/index.mjs",
+  "schemas/lsp-config-v1.json",
+  "schemas/lsp-request-v1.json",
+  "schemas/lsp-result-v1.json",
+  "schemas/lsp-transaction-v1.json",
+  "src/authorization.js",
+  "src/env.js",
+  "src/lsp/config.js",
+  "src/lsp/documents.js",
+  "src/lsp/edits.js",
+  "src/lsp/engine.js",
+  "src/lsp/mutation-adapter.js",
+  "src/lsp/paths.js",
+  "src/lsp/protocol.js",
+  "src/lsp/results.js",
+  "src/lsp/transactions.js",
+]
 const PUBLIC_JOB_BOARD_MODULES = [
   "src/index.js",
   "src/job-board/job-board.js",
@@ -372,7 +390,7 @@ test("workspace-packed Core bundles the pinned Superpowers plugin and all 15 ski
   assert.ok(artifact.bundled.includes("superpowers"), "npm must bundle Superpowers itself")
 })
 
-test("Core npm pack includes search proxy and public durable Board modules", () => {
+test("Core npm pack includes search proxy, the LSP entry, and public durable Board modules", () => {
   const result = withCorePackLock(() =>
     runNpm(["pack", "--workspace", "@omagents/core", "--dry-run", "--json"], {
       cwd: ROOT,
@@ -389,6 +407,9 @@ test("Core npm pack includes search proxy and public durable Board modules", () 
     assert.ok(packedPaths.has(relativePath), `Core tarball must contain ${relativePath}`)
   }
   for (const relativePath of PUBLIC_JOB_BOARD_MODULES) {
+    assert.ok(packedPaths.has(relativePath), `Core tarball must contain ${relativePath}`)
+  }
+  for (const relativePath of LSP_RUNTIME_MODULES) {
     assert.ok(packedPaths.has(relativePath), `Core tarball must contain ${relativePath}`)
   }
 })
@@ -449,7 +470,11 @@ test("new durable runtime modules have no test, host, credential, or provider de
   const openCodePackage = JSON.parse(
     fs.readFileSync(path.join(ROOT, "packages", "opencode", "package.json"), "utf8")
   )
-  assert.deepEqual(Object.keys(corePackage.dependencies), ["superpowers"])
+  assert.deepEqual(Object.keys(corePackage.dependencies), [
+    "superpowers",
+    "vscode-jsonrpc",
+    "vscode-languageserver-protocol",
+  ])
   assert.deepEqual(openCodePackage.dependencies, { "@omagents/core": corePackage.version })
   for (const pkg of [corePackage, openCodePackage]) {
     assert.equal(pkg.devDependencies, undefined, `${pkg.name} must not publish test tooling`)

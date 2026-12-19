@@ -66,9 +66,30 @@ layer without replacing native DSH execution.
 
 - **31 skills**: 16 OmAgents plus 15 Superpowers, listed through native lazy providers and rendered on demand with DSH-native tool and delegation semantics.
 - **Native background execution**: asynchronous `subagent` without an OpenCode `background` argument, authoritative lifecycle tracking, committed snapshot injection, native `agent/turn-stopping` acknowledgement, and idempotent handling of repeated events.
-- **Shared status and control**: `/ps`, `parallel_status`, and idempotent `cancel_task` use the same Core Board as the Web UI.
+- **Shared status and control**: `/ps`, `parallel_status`, idempotent `cancel_task`, and `read_artifact` use the same Core Board as the Web UI. `read_artifact` reads one authorized opaque artifact ID with byte offsets and at most 64 KiB per call, re-checking scope every time and returning the same not-found for missing and out-of-scope IDs. `research_dispatch` is registered only to report an explicit `unsupported` capability, because DSH cannot prove the durable pre-start research barrier.
 - **Durable state**: profile-scoped `job-board.json`, restart reconciliation, pending-outcome recovery, and visible degraded-health diagnostics.
 - **Built-in integrations**: Core MCP resolution with native on-demand tool loading for large catalogs (`agentmemory`, `github`), a small resident Superpowers routing contract with full lazy skill bodies, deep research, hyperplan, and on-demand Python project overlays. Small and research-critical servers stay eager; user-defined profile rows keep precedence and can set their own `toolLoading`.
+
+- **Native LSP tool**: the shared Core engine as one `lsp` tool, registered only when the host
+  workspace resolves a server. Servers come from `~/.omagents/lsp.json` or an explicitly
+  trusted project `.omagents/lsp.json`; verified TypeScript 6.0.x/7.1.x layouts are detected
+  automatically, and language servers are user-installed. Each call uses the Agent's canonical
+  workspace root — symlink and `..` aliases share one engine — and an unproven root is refused.
+  Reads stay inside the workspace; write actions return previews, and
+  apply/rollback/recovery report `unsupported` without a proven secure mutation capability.
+  Secure document reads and secure mutation are Linux-only (`/proc/self/fd` descriptor-relative
+  opens); registration, status, and capabilities can still work wherever a server resolves, but
+  navigation, hover, symbols, diagnostics verification, reload synchronization, and every edit
+  preview or apply return `unsupported` on macOS and Windows rather than a pathname fallback.
+
+Within one process, DSH shares one refcounted runtime per profile path, so a second loader joins
+the same durable Board. A runtime that cannot acquire Core's tenure — typically another process —
+keeps an instance-local Board for unkeyed children with bounded inline results; it never writes
+the shared Board or artifacts and never starts keyed or research work. A crash or unreadable owner
+leaves durable state read-only in `recovery_required`; there is no automatic stale recovery, and
+an operator-confirmed quiescent maintenance window must explicitly clear the tenure. Terminal
+state is not proof of process-tree reclamation, and a retried launch reuses its recorded attempt
+rather than claiming exactly-once execution.
 
 ## Native Web Job Board
 
@@ -145,11 +166,14 @@ The browser keeps an ephemeral view, not an independent job database. Remote res
 npm run typecheck --workspace @omagents/omagents-dsh
 npm run build --workspace @omagents/omagents-dsh && npm test --workspace @omagents/omagents-dsh
 npm test
+npm run test:eval -- --suite all
+npm run cache:seal:offline
+npm run pack:all
 npm run test:packed
 npm run test:browser
 ```
 
-Current 0.21.3 release-candidate verification includes local **Linux x64** formatting, unit, pack, packed-install, and browser gates; the tag-triggered publish workflow reruns the complete release gate including browser verification with the default pinned **`chromium_headless_shell-1259`** on Ubuntu before publishing. The prior 0.18.2 candidate passed PR CI run **`46791326081`** on Linux, macOS, and Windows with the default pinned Chromium.
+Verification history: the released 0.21.3 candidate passed local **Linux x64** formatting, unit, pack, packed-install, and browser gates; the tag-triggered publish workflow reruns the complete release gate including browser verification with the default pinned **`chromium_headless_shell-1259`** on Ubuntu. The prior 0.18.2 candidate passed PR CI run **`46791326081`** on Linux, macOS, and Windows with the default pinned Chromium. The current Unreleased integrated delivery also passed every local gate on **Linux x64 with Node v24.22.3 and the pinned `chromium_headless_shell-1259`**, including the real browser/Web UI composition (`1 test / 1 pass / 0 fail`, all Host capability health records `ready`). Earlier blocked attempts on Node v24.14.0/Chromium 1255 are historical only; this result does not claim macOS or Windows browser verification.
 
 ## License
 

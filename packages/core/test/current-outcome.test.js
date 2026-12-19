@@ -218,7 +218,7 @@ test("presented outcome observation and acknowledgement are fingerprint-scoped a
   assert.equal(fingerprintCurrentOutcome(board.get(finished.id)), expected[0].fingerprint)
 })
 
-test("conditional transitions reject wrong, missing, pruned, pending, and omitted outcomes", () => {
+test("conditional transitions reject wrong, missing, pruned, pending, and omitted outcomes", async () => {
   const { board } = createHarness()
   const first = board.registerLaunch(launch({ hostTaskId: "host-task-1" }))
   const second = board.registerLaunch(launch({ hostTaskId: "host-task-2" }))
@@ -272,7 +272,7 @@ test("conditional transitions reject wrong, missing, pruned, pending, and omitte
   assert.equal(first.notificationState, "acknowledged")
   assert.equal(second.notificationState, "injected", "an omitted injected job stays unresolved")
 
-  assert.deepEqual(board.prune({ maxAcknowledged: 0 }), [first])
+  assert.deepEqual(await board.prune({ maxAcknowledged: 0 }), [first])
   assert.equal(board.get(first.id), undefined)
   const prunedRevision = board.revision
   assert.deepEqual(board.observePresentedOutcomes("parent-1", [firstEntry]), [])

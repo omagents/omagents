@@ -7,13 +7,17 @@ import * as openCodePresenters from "../packages/opencode/src/job-presenters.js"
 import {
   buildParallelStatus,
   buildPsText,
+  createInvocationContext,
   JOB_BOARD_ACK,
   JobBoard,
 } from "../packages/core/src/index.js"
 import { registerDshTools } from "../packages/dsh/dist/host/register-tools.js"
 
-const { buildLegacyParallelStatus, buildOpenCodeJobBoardContext, matchOpenCodePresentedOutcomes } =
-  openCodePresenters
+const {
+  buildOpenCodeJobBoardContext,
+  buildOpenCodeParallelStatus,
+  matchOpenCodePresentedOutcomes,
+} = openCodePresenters
 
 class MemoryStore {
   constructor() {
@@ -34,6 +38,18 @@ class MemoryStore {
   async close() {}
 }
 
+function opencodeInvocation(parentSessionId = "parent-1") {
+  return createInvocationContext({
+    principal: {
+      host: "opencode",
+      profileId: "profile-a",
+      sessionId: "local",
+      kind: "local",
+    },
+    scope: { host: "opencode", profileId: "profile-a", parentSessionId },
+  })
+}
+
 function launch(overrides = {}) {
   return {
     host: "dsh",
@@ -50,6 +66,7 @@ function createOpenCodeCaptureHarness() {
   const ids = ["core-result", "core-error", "core-active", "core-other"]
   let nextId = 0
   const board = new JobBoard({
+    profileId: "profile-a",
     clock: () => 1_000,
     idGenerator: () => ids[nextId++],
   })
@@ -182,7 +199,7 @@ async function validateDshStatus(board) {
   }
 }
 
-test("legacy Board-like consumers keep the prior status shape without snapshot()", () => {
+test("a minimal Board-like object yields the shared status shape without snapshot()", () => {
   const board = {
     revision: 1,
     now: () => 1_000,
@@ -197,27 +214,17 @@ test("legacy Board-like consumers keep the prior status shape without snapshot()
       },
     ],
   }
-  const coreStatus = {
-    revision: 1,
-    total: 0,
-    running: 0,
-    cancelling: 0,
-    completed: 0,
-    failed: 0,
-    cancelled: 0,
-    interrupted: 0,
-    pendingOutcomes: 0,
-    message: "No background tasks found.",
-    tasks: [],
-  }
-
-  assert.deepEqual(buildParallelStatus(board), coreStatus)
-  assert.equal(buildPsText(board), "No background tasks.")
-  assert.deepEqual(buildLegacyParallelStatus(board), {
+  const invocation = opencodeInvocation()
+  const coreStatus = buildParallelStatus(board, invocation)
+  assert.equal(coreStatus.schemaVersion, 1)
+  assert.match(coreStatus.scopeProjectionHash, /^[0-9a-f]{64}$/)
+  assert.equal(coreStatus.total, 0)
+  assert.deepEqual(coreStatus.tasks, [])
+  assert.equal("revision" in coreStatus, false)
+  assert.equal(buildPsText(board, invocation), "No background tasks.")
+  const status = buildOpenCodeParallelStatus(board, invocation)
+  assert.deepEqual(status, {
     ...coreStatus,
-    running: 0,
-    completed: 0,
-    error: 0,
     diagnostics: [
       {
         code: "ERR_JOB_BOARD_PERSIST",
@@ -230,40 +237,62 @@ test("legacy Board-like consumers keep the prior status shape without snapshot()
   })
 })
 
-test("candidate diagnostics use the redacted serializer without changing two-argument status", () => {
+test("top-level OpenCode diagnostics are sanitized and never carry raw store evidence", () => {
   const board = {
     revision: 1,
     now: () => 1_000,
     list: () => [],
-    diagnostics: [],
+    diagnostics: [
+      {
+        code: "ERR_JOB_STORE_WRITE",
+        operation: "save",
+        message:
+          "write /home/secret/project failed for https://api.example.com?token=sup3r-s3cret-token Authorization: Bearer sup3r-s3cret-token",
+        cause: new Error("EACCES: permission denied, open '/home/secret/project/job-board.json'"),
+        filePath: "/home/secret/project/job-board.json",
+        occurrences: 1,
+        lastAt: 900,
+      },
+    ],
   }
-  const baseline = buildLegacyParallelStatus(board)
-  const withCandidate = buildLegacyParallelStatus(board, undefined, [
+  const invocation = opencodeInvocation()
+  const baseline = buildOpenCodeParallelStatus(board, invocation)
+  assert.equal(baseline.diagnostics.length, 1)
+  assert.equal(baseline.diagnostics[0].code, "ERR_JOB_STORE_WRITE")
+  assert.equal(baseline.diagnostics[0].operation, "save")
+  assert.equal(baseline.diagnostics[0].message.includes("sup3r-s3cret-token"), false)
+  assert.equal(baseline.diagnostics[0].message.includes("api.example.com"), false)
+  assert.equal(baseline.diagnostics[0].message.includes("/home/secret"), false)
+  assert.equal(JSON.stringify(baseline).includes("cause"), false)
+  assert.equal(JSON.stringify(baseline).includes("filePath"), false)
+
+  const withCandidate = buildOpenCodeParallelStatus(board, invocation, [
     {
       code: "ERR_CANDIDATE_HOST_UNSUPPORTED",
       parentSessionId: "candidate-parent",
-      message: "candidate recovery is paused",
+      message: "candidate recovery is paused for https://api.example.com?token=sup3r-s3cret-token",
       occurrences: 2,
       payload: { text: "must never leak" },
     },
   ])
-
-  assert.deepEqual(baseline.diagnostics, [])
-  assert.deepEqual(withCandidate.diagnostics, [
-    {
-      code: "ERR_CANDIDATE_HOST_UNSUPPORTED",
-      message: "candidate recovery is paused",
-      occurrences: 2,
-    },
-  ])
+  assert.deepEqual(
+    withCandidate.diagnostics.map((diagnostic) => diagnostic.code),
+    ["ERR_JOB_STORE_WRITE", "ERR_CANDIDATE_HOST_UNSUPPORTED"]
+  )
+  assert.equal(withCandidate.diagnostics[1].message.includes("sup3r-s3cret-token"), false)
   assert.equal(JSON.stringify(withCandidate).includes("must never leak"), false)
+  assert.equal(JSON.stringify(withCandidate).includes("candidate-parent"), false)
 })
 
-test("OpenCode status keeps complete results alongside its legacy preview", () => {
+test("OpenCode status is exactly the shared Core DTO with no legacy alias fields", () => {
   const resultSummary = "legacy-λ-result\n".repeat(100)
-  const board = new JobBoard({ clock: () => 1_000, idGenerator: () => "job-1" })
+  const board = new JobBoard({
+    profileId: "profile-a",
+    clock: () => 1_000,
+    idGenerator: () => "job-1",
+  })
   const job = board.registerLaunch({
-    host: "host-a",
+    host: "opencode",
     hostTaskId: "host-task-1",
     parentSessionId: "parent-1",
     agent: "explore",
@@ -272,10 +301,19 @@ test("OpenCode status keeps complete results alongside its legacy preview", () =
   board.markTerminal(job.id, { state: "completed", resultSummary })
   const before = board.snapshot()
 
-  const status = buildLegacyParallelStatus(board, "parent-1")
+  const status = buildOpenCodeParallelStatus(board, opencodeInvocation("parent-1"))
+  const core = buildParallelStatus(board, opencodeInvocation("parent-1"))
+  const task = status.tasks[0]
 
-  assert.equal(status.tasks[0].resultSummary, resultSummary)
-  assert.equal(status.tasks[0].result, resultSummary.slice(0, 200))
+  assert.deepEqual(status.tasks, core.tasks, "the model-facing status is the Core DTO")
+  assert.equal(task.resultPreview, resultSummary)
+  assert.equal(task.executionState, "completed")
+  assert.equal(task.notificationState, "pending")
+  // The removed compatibility projections must not come back.
+  for (const legacy of ["task_id", "state", "elapsed_s", "result", "resultSummary"]) {
+    assert.equal(legacy in task, false, `${legacy} must not be a public field`)
+  }
+  assert.equal("hostTaskId" in task, false)
   assert.equal(status.pendingOutcomes, 1)
   assert.deepEqual(board.snapshot(), before)
 })
@@ -288,21 +326,24 @@ test("captured OpenCode formatting maps captured records without changing two-ar
     "Do not poll running jobs. Wait for hook-driven completion notifications.",
     "",
     "#### Running",
-    "- gen-3 / host-active / general / running",
+    "- gen-3 / core-active / general / running",
     "  Objective: Keep working",
     "",
     "#### Pending outcomes",
-    "- exp-1 / host-result / explore / completed",
+    "- exp-1 / core-result / explore / completed",
     "  Objective: Produce result",
     `  Result: ${"r".repeat(500)}`,
-    "- tes-2 / host-error / test / error",
+    "- tes-2 / core-error / test / error",
     "  Objective: Report failure",
     "  Error: captured failure",
     "",
     "Acknowledge completed jobs before your final response.",
   ].join("\n")
 
-  assert.equal(buildOpenCodeJobBoardContext(board, "parent-1", capture), expectedCaptured)
+  assert.equal(
+    buildOpenCodeJobBoardContext(board, opencodeInvocation("parent-1"), capture),
+    expectedCaptured
+  )
 
   const expectedUncaptured = [
     "### Background Job Board",
@@ -310,22 +351,25 @@ test("captured OpenCode formatting maps captured records without changing two-ar
     "Do not poll running jobs. Wait for hook-driven completion notifications.",
     "",
     "#### Running",
-    "- gen-3 / host-active / general / running",
+    "- gen-3 / core-active / general / running",
     "  Objective: Keep working",
     "",
     "#### Pending outcomes",
-    "- exp-1 / host-result / explore / completed",
+    "- exp-1 / core-result / explore / completed",
     "  Objective: Produce result",
     `  Result: ${"r".repeat(500)}`,
     "",
     "Acknowledge completed jobs before your final response.",
   ].join("\n")
-  assert.equal(buildOpenCodeJobBoardContext(board, "parent-1"), expectedUncaptured)
+  assert.equal(
+    buildOpenCodeJobBoardContext(board, opencodeInvocation("parent-1")),
+    expectedUncaptured
+  )
 })
 
 test("OpenCode outcome matching requires every complete captured block", async (t) => {
   const { board, capture, failure, result } = createOpenCodeCaptureHarness()
-  const context = buildOpenCodeJobBoardContext(board, "parent-1", capture)
+  const context = buildOpenCodeJobBoardContext(board, opencodeInvocation("parent-1"), capture)
   const all = capture.outcomes.map(({ job, fingerprint }) => ({ jobId: job.id, fingerprint }))
   const resultOnly = all.filter(({ jobId }) => jobId === result.id)
   const errorOnly = all.filter(({ jobId }) => jobId === failure.id)
@@ -333,7 +377,7 @@ test("OpenCode outcome matching requires every complete captured block", async (
     { name: "complete captured text", text: context, expected: all },
     {
       name: "result identifying row removed",
-      text: context.replace("- exp-1 / host-result / explore / completed\n", ""),
+      text: context.replace("- exp-1 / core-result / explore / completed\n", ""),
       expected: errorOnly,
     },
     {
@@ -348,7 +392,7 @@ test("OpenCode outcome matching requires every complete captured block", async (
     },
     {
       name: "error identifying row removed",
-      text: context.replace("- tes-2 / host-error / test / error\n", ""),
+      text: context.replace("- tes-2 / core-error / test / error\n", ""),
       expected: resultOnly,
     },
     {
@@ -365,16 +409,19 @@ test("OpenCode outcome matching requires every complete captured block", async (
 
   for (const { name, text, expected } of cases) {
     await t.test(name, () => {
-      assert.deepEqual(matchOpenCodePresentedOutcomes(capture, text), expected)
+      assert.deepEqual(
+        matchOpenCodePresentedOutcomes(capture, text, opencodeInvocation("parent-1")),
+        expected
+      )
     })
   }
 })
 
 test("OpenCode outcome matching rejects reordered blocks and a missing or altered final ACK", async (t) => {
   const { board, capture } = createOpenCodeCaptureHarness()
-  const context = buildOpenCodeJobBoardContext(board, "parent-1", capture)
-  const resultRow = "- exp-1 / host-result / explore / completed\n"
-  const errorRow = "- tes-2 / host-error / test / error\n"
+  const context = buildOpenCodeJobBoardContext(board, opencodeInvocation("parent-1"), capture)
+  const resultRow = "- exp-1 / core-result / explore / completed\n"
+  const errorRow = "- tes-2 / core-error / test / error\n"
   const resultStart = context.indexOf(resultRow)
   const errorStart = context.indexOf(errorRow)
   const acknowledgementStart = context.length - JOB_BOARD_ACK.length
@@ -386,11 +433,18 @@ test("OpenCode outcome matching rejects reordered blocks and a missing or altere
     context.slice(0, resultStart) + errorBlock + resultBlock + context.slice(acknowledgementStart)
 
   await t.test("swapped complete outcome blocks return no evidence", () => {
-    assert.deepEqual(matchOpenCodePresentedOutcomes(capture, reordered), [])
+    assert.deepEqual(
+      matchOpenCodePresentedOutcomes(capture, reordered, opencodeInvocation("parent-1")),
+      []
+    )
   })
   await t.test("missing final ACK returns no evidence", () => {
     assert.deepEqual(
-      matchOpenCodePresentedOutcomes(capture, context.slice(0, acknowledgementStart)),
+      matchOpenCodePresentedOutcomes(
+        capture,
+        context.slice(0, acknowledgementStart),
+        opencodeInvocation("parent-1")
+      ),
       []
     )
   })
@@ -398,7 +452,8 @@ test("OpenCode outcome matching rejects reordered blocks and a missing or altere
     assert.deepEqual(
       matchOpenCodePresentedOutcomes(
         capture,
-        context.slice(0, acknowledgementStart) + `X${JOB_BOARD_ACK.slice(1)}`
+        context.slice(0, acknowledgementStart) + `X${JOB_BOARD_ACK.slice(1)}`,
+        opencodeInvocation("parent-1")
       ),
       []
     )
@@ -407,10 +462,10 @@ test("OpenCode outcome matching rejects reordered blocks and a missing or altere
 
 test("OpenCode outcome matching validates the terminal ACK before collecting evidence", async (t) => {
   const { board, capture } = createOpenCodeCaptureHarness()
-  const context = buildOpenCodeJobBoardContext(board, "parent-1", capture)
+  const context = buildOpenCodeJobBoardContext(board, opencodeInvocation("parent-1"), capture)
   const endMarker = "<!-- omagents-job-board-end -->"
   const all = capture.outcomes.map(({ job, fingerprint }) => ({ jobId: job.id, fingerprint }))
-  const errorRow = "- tes-2 / host-error / test / error\n"
+  const errorRow = "- tes-2 / core-error / test / error\n"
   const earlierAckContext = context.replace(errorRow, `${JOB_BOARD_ACK}\n${errorRow}`)
   const finalAckStart = earlierAckContext.lastIndexOf(JOB_BOARD_ACK)
   const missingFinalAck = earlierAckContext.slice(0, finalAckStart)
@@ -451,14 +506,17 @@ test("OpenCode outcome matching validates the terminal ACK before collecting evi
 
   for (const { name, text, expected } of cases) {
     await t.test(name, () => {
-      assert.deepEqual(matchOpenCodePresentedOutcomes(capture, text), expected)
+      assert.deepEqual(
+        matchOpenCodePresentedOutcomes(capture, text, opencodeInvocation("parent-1")),
+        expected
+      )
     })
   }
 })
 
 test("OpenCode outcome matching rejects unrelated or prefix-only text", async (t) => {
   const { board, capture, failure, longResult } = createOpenCodeCaptureHarness()
-  const context = buildOpenCodeJobBoardContext(board, "parent-1", capture)
+  const context = buildOpenCodeJobBoardContext(board, opencodeInvocation("parent-1"), capture)
   const otherCapture = board.captureCurrentDelivery("parent-2")
   const errorOnly = capture.outcomes
     .filter(({ job }) => job.id === failure.id)
@@ -466,7 +524,7 @@ test("OpenCode outcome matching rejects unrelated or prefix-only text", async (t
   const cases = [
     {
       name: "active-only text",
-      text: buildOpenCodeJobBoardContext(board, "parent-1", {
+      text: buildOpenCodeJobBoardContext(board, opencodeInvocation("parent-1"), {
         active: capture.active,
         outcomes: [],
       }),
@@ -474,7 +532,7 @@ test("OpenCode outcome matching rejects unrelated or prefix-only text", async (t
     },
     {
       name: "another parent's captured text",
-      text: buildOpenCodeJobBoardContext(board, "parent-2", otherCapture),
+      text: buildOpenCodeJobBoardContext(board, opencodeInvocation("parent-2"), otherCapture),
       expected: [],
     },
     {
@@ -491,13 +549,20 @@ test("OpenCode outcome matching rejects unrelated or prefix-only text", async (t
 
   for (const { name, text, expected } of cases) {
     await t.test(name, () => {
-      assert.deepEqual(matchOpenCodePresentedOutcomes(capture, text), expected)
+      assert.deepEqual(
+        matchOpenCodePresentedOutcomes(capture, text, opencodeInvocation("parent-1")),
+        expected
+      )
     })
   }
 })
 
 test("OpenCode outcome matching accepts a terminal row with only its Objective", async (t) => {
-  const board = new JobBoard({ clock: () => 1_000, idGenerator: () => "core-detail-free" })
+  const board = new JobBoard({
+    profileId: "profile-a",
+    clock: () => 1_000,
+    idGenerator: () => "core-detail-free",
+  })
   const job = board.registerLaunch(
     launch({
       host: "opencode",
@@ -507,19 +572,23 @@ test("OpenCode outcome matching accepts a terminal row with only its Objective",
   )
   board.markTerminal(job.id, { state: "completed" })
   const capture = board.captureCurrentDelivery("parent-1")
-  const context = buildOpenCodeJobBoardContext(board, "parent-1", capture)
+  const context = buildOpenCodeJobBoardContext(board, opencodeInvocation("parent-1"), capture)
   const presented = [{ jobId: job.id, fingerprint: capture.outcomes[0].fingerprint }]
 
   assert.equal(context.includes("  Result:"), false)
   assert.equal(context.includes("  Error:"), false)
   await t.test("row and Objective are sufficient", () => {
-    assert.deepEqual(matchOpenCodePresentedOutcomes(capture, context), presented)
+    assert.deepEqual(
+      matchOpenCodePresentedOutcomes(capture, context, opencodeInvocation("parent-1")),
+      presented
+    )
   })
   await t.test("Objective is still required", () => {
     assert.deepEqual(
       matchOpenCodePresentedOutcomes(
         capture,
-        context.replace("  Objective: No result or error detail\n", "")
+        context.replace("  Objective: No result or error detail\n", ""),
+        opencodeInvocation("parent-1")
       ),
       []
     )
@@ -528,7 +597,11 @@ test("OpenCode outcome matching accepts a terminal row with only its Objective",
 
 test("DSH closed parallel_status schema accepts every retained event history state", async (t) => {
   await t.test("event-free Board", async () => {
-    const board = new JobBoard({ clock: () => 1_000, idGenerator: () => "dsh-job-legacy" })
+    const board = new JobBoard({
+      profileId: "default",
+      clock: () => 1_000,
+      idGenerator: () => "dsh-job-legacy",
+    })
     board.registerLaunch(launch({ hostTaskId: "legacy-child" }))
 
     assert.deepEqual(await validateDshStatus(board), [])
@@ -556,4 +629,66 @@ test("DSH closed parallel_status schema accepts every retained event history sta
       await board.close()
     }
   })
+})
+
+test("OpenCode status and context never reveal internal evidence or legacy aliases", () => {
+  const board = new JobBoard({
+    profileId: "profile-a",
+    clock: () => 1_000,
+    idGenerator: () => "job-audit",
+  })
+  const job = board.registerLaunch({
+    host: "opencode",
+    hostTaskId: "native-child-handle",
+    childName: "native-child-name",
+    parentSessionId: "parent-1",
+    agent: "explore",
+    description: "Inspect the project",
+    launch: {
+      launchKey: "launch-key-secret",
+      requestHash: "request-hash-secret",
+      hostAttemptId: "attempt-secret",
+      nativeProcess: "not_created",
+    },
+  })
+  const error = new Error(
+    "spawn failed at /home/secret/project/main.js for https://api.example.com/v1?token=sup3r-s3cret-token"
+  )
+  error.code = "E_SPAWN"
+  error.stack = "native-stack-frame"
+  board.markTerminal(job.id, { state: "failed", error })
+
+  const invocation = opencodeInvocation("parent-1")
+  const status = buildOpenCodeParallelStatus(board, invocation)
+  const task = status.tasks[0]
+  assert.equal(task.executionState, "failed")
+  assert.equal(task.notificationState, "pending")
+  assert.equal(task.error.code, "E_SPAWN")
+  for (const legacy of ["task_id", "state", "elapsed_s", "result"]) {
+    assert.equal(legacy in task, false, `${legacy} must not be a public field`)
+  }
+
+  const context = buildOpenCodeJobBoardContext(board, invocation)
+  const tui = openCodePresenters.buildTuiState(board)
+  const legacyState = JSON.stringify({ status, context, tui })
+  for (const secret of [
+    "native-child-handle",
+    "native-child-name",
+    "launch-key-secret",
+    "request-hash-secret",
+    "attempt-secret",
+    "/home/secret",
+    "sup3r-s3cret-token",
+    "native-stack-frame",
+  ]) {
+    assert.equal(legacyState.includes(secret), false, `${secret} must not leak`)
+  }
+  assert.equal("hostTaskId" in task, false)
+  assert.equal("launch" in task, false)
+  assert.equal("reaping" in task, false)
+  assert.equal("revision" in task, false)
+  assert.ok(context.startsWith("### Background Job Board"))
+  assert.ok(context.includes(job.alias))
+  // The human TUI projection keeps its display vocabulary deliberately.
+  assert.equal(tui.jobs[0].state, "error")
 })

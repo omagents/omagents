@@ -1,0 +1,404 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://omagents.dev/schemas/lsp-transaction-v1.json",
+  "title": "OmAgents LSP transaction journal v1",
+  "description": "The durable LSP transaction journal. One record is written before the first workspace mutation and records the exact operation intents, file identities/hashes/modes, staging and backup evidence, notification intents, phase, and terminal outcome. Physical staging/backup paths are internal and are never part of a sanitized recovery DTO.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "transactionId",
+    "tokenHash",
+    "principal",
+    "sessionId",
+    "root",
+    "operations",
+    "notificationIntents",
+    "phase",
+    "createdAt",
+    "updatedAt",
+    "journalRevision",
+    "resyncRequired"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "transactionId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16,64}$"
+    },
+    "tokenHash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "principal": {
+      "$ref": "#/$defs/principal"
+    },
+    "sessionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "root": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "configGeneration": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "maxLength": 128
+        }
+      ]
+    },
+    "serverGeneration": {
+      "type": "object",
+      "maxProperties": 64,
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "operationKind": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "editDigest": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      ]
+    },
+    "grantDigest": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      ]
+    },
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/operation"
+      }
+    },
+    "notificationIntents": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/notificationIntent"
+      }
+    },
+    "reverseNotificationIntents": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/notificationIntent"
+      }
+    },
+    "phase": {
+      "enum": [
+        "prepared",
+        "authorized",
+        "applying",
+        "applied",
+        "partial",
+        "rolling_back",
+        "rolled_back",
+        "rollback_failed",
+        "recovery_required",
+        "resolved"
+      ]
+    },
+    "outcome": {
+      "enum": [
+        "accepted-applied",
+        "accepted-partial",
+        "accepted-rollback",
+        "aborted-before-mutation"
+      ]
+    },
+    "resolvedAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "recoveryReason": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "createdAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "updatedAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "journalRevision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "resyncRequired": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/serverName"
+      }
+    },
+    "selected": {
+      "type": "object",
+      "maxProperties": 16
+    }
+  },
+  "$defs": {
+    "serverName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dev", "ino"],
+      "properties": {
+        "dev": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ino": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "principal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host", "profileId", "sessionId"],
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "profileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "kind": {
+          "enum": ["local", "subagent", "remote"]
+        }
+      }
+    },
+    "paths": {
+      "source": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      },
+      "destination": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
+    "expectedHashes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          ]
+        },
+        "destination": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          ]
+        }
+      }
+    },
+    "expectedIdentities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/identity"
+            }
+          ]
+        },
+        "destination": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/identity"
+            }
+          ]
+        }
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "source", "expectedHashes", "expectedIdentities", "mode", "state"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "kind": {
+          "enum": ["replace", "create", "delete", "rename"]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "expectedHashes": {
+          "$ref": "#/$defs/expectedHashes"
+        },
+        "expectedIdentities": {
+          "$ref": "#/$defs/expectedIdentities"
+        },
+        "mode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4095
+        },
+        "stagingPath": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "maxLength": 4096
+            }
+          ]
+        },
+        "backupPath": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "maxLength": 4096
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "staged",
+            "backed_up",
+            "applying",
+            "applied",
+            "failed",
+            "unknown",
+            "rolling_back",
+            "rolled_back",
+            "rollback_failed"
+          ]
+        },
+        "afterHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "afterIdentity": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/identity"
+            }
+          ]
+        },
+        "backupHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "backupIdentity": {
+          "$ref": "#/$defs/identity"
+        },
+        "backupMode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4095
+        },
+        "stagingHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "stagingIdentity": {
+          "$ref": "#/$defs/identity"
+        },
+        "stagingMode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4095
+        }
+      }
+    },
+    "notificationIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "state"],
+      "properties": {
+        "server": {
+          "$ref": "#/$defs/serverName"
+        },
+        "state": {
+          "enum": ["pending", "sent", "failed", "unknown", "resynced"]
+        }
+      }
+    }
+  }
+}

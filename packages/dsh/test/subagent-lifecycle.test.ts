@@ -17,6 +17,7 @@ function createBoard() {
   let nextId = 0
   return {
     board: new JobBoard({
+      profileId: "default",
       clock: () => now,
       idGenerator: () => `dsh-subagent-job-${++nextId}`,
     }),
@@ -69,7 +70,13 @@ async function setup(t, { withTools = false } = {}) {
   const tracker = createSubagentTracker(root, board)
   t.after(() => tracker.dispose())
   await new Promise((resolve) => setImmediate(resolve))
-  if (withTools) registerDshTools(root, board, tracker, createHealthRecords(() => []))
+  if (withTools)
+    registerDshTools(
+      root,
+      board,
+      tracker,
+      createHealthRecords(() => [])
+    )
   return { root, board, setNow, tracker, tools, subagents }
 }
 
@@ -131,6 +138,9 @@ test("native result/start correlation records the durable child and maps complet
   assert.equal(job.agent, "spawn")
   assert.equal(job.description, "Inspect lifecycle")
   assert.equal(job.executionState, "running")
+  assert.equal(job.launch.admission, "admitted")
+  assert.equal(job.launch.binding, "host-assigned")
+  assert.equal(job.launch.hostAttemptId, "child-complete")
 
   emitEnd(root, owner, start, "completed", [{ type: "text", text: "Lifecycle verified" }])
   assert.equal(job.executionState, "completed")

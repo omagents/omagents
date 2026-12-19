@@ -2,13 +2,25 @@ import { z } from "zod";
 import { createTypertRemoteInfo } from "@deepseek-ai/dsh-typert-protocol/remote-info";
 const scopeSchema = z.object({ parentSessionId: z.string().optional() });
 const strictScopeSchema = z.strictObject({ parentSessionId: z.string().optional() });
-const jobSchema = z.looseObject({
+const artifactRefSchema = z.strictObject({
+    schemaVersion: z.literal(1),
     id: z.string(),
-    host: z.string(),
-    hostTaskId: z.string(),
-    parentSessionId: z.string(),
-    childName: z.string().optional(),
+    mediaType: z.string(),
+    sha256: z.string(),
+    sourceBytes: z.number().int().nonnegative().nullable(),
+    storedBytes: z.number().int().nonnegative(),
+    complete: z.boolean(),
+});
+const jobErrorSchema = z.strictObject({
+    code: z.string().optional(),
+    message: z.string().optional(),
+});
+const jobSchema = z.strictObject({
+    schemaVersion: z.literal(1),
+    id: z.string(),
     alias: z.string(),
+    host: z.string(),
+    parentSessionId: z.string(),
     agent: z.string(),
     description: z.string(),
     executionState: z.union([
@@ -19,24 +31,25 @@ const jobSchema = z.looseObject({
         z.literal("cancelled"),
         z.literal("interrupted"),
     ]),
-    notificationState: z.union([
-        z.literal("pending"),
-        z.literal("injected"),
-        z.literal("acknowledged"),
-    ]).optional(),
+    notificationState: z
+        .union([z.literal("pending"), z.literal("injected"), z.literal("acknowledged")])
+        .optional(),
     launchedAt: z.number(),
     updatedAt: z.number(),
     terminalAt: z.number().optional(),
     cancelRequestedAt: z.number().optional(),
-    revision: z.number(),
-    resultSummary: z.unknown().optional(),
-    error: z.unknown().optional(),
+    elapsedSeconds: z.number().int().nonnegative(),
+    resultPreview: z.string(),
+    resultPreviewTruncated: z.boolean(),
+    projectionConflict: z.boolean(),
+    artifacts: z.array(artifactRefSchema),
+    error: jobErrorSchema.optional(),
 });
-const healthRecordSchema = z.object({
+const healthRecordSchema = z.strictObject({
     status: z.union([z.literal("ready"), z.literal("degraded")]),
-    diagnostics: z.array(z.object({ code: z.string(), message: z.string() })),
+    diagnostics: z.array(z.strictObject({ code: z.string(), message: z.string() })),
 });
-const healthSchema = z.object({
+const healthSchema = z.strictObject({
     host: healthRecordSchema,
     persistence: healthRecordSchema,
     tracking: healthRecordSchema,
@@ -47,7 +60,12 @@ const healthSchema = z.object({
     commands: healthRecordSchema,
     context: healthRecordSchema,
 });
-const frameSchema = z.object({ revision: z.number(), jobs: z.array(jobSchema) });
+const frameSchema = z.strictObject({
+    schemaVersion: z.literal(1),
+    connectionEpoch: z.number().int().nonnegative(),
+    sequence: z.number().int().nonnegative(),
+    jobs: z.array(jobSchema),
+});
 function codec(typeSymbol, schema, jsonSchema) {
     return { mode: "strict", typeSymbol, create: () => schema, jsonSchema };
 }
@@ -64,9 +82,120 @@ const scopeJson = {
     properties: { parentSessionId: { type: "string" } },
     additionalProperties: false,
 };
-const jobJson = { type: "object", additionalProperties: true };
-const healthJson = { type: "object", additionalProperties: false };
-const frameJson = { type: "object", additionalProperties: false };
+const artifactRefJson = {
+    type: "object",
+    additionalProperties: false,
+    required: ["schemaVersion", "id", "mediaType", "sha256", "sourceBytes", "storedBytes", "complete"],
+    properties: {
+        schemaVersion: { const: 1 },
+        id: { type: "string" },
+        mediaType: { type: "string" },
+        sha256: { type: "string" },
+        sourceBytes: { type: ["integer", "null"] },
+        storedBytes: { type: "integer" },
+        complete: { type: "boolean" },
+    },
+};
+const jobJson = {
+    type: "object",
+    additionalProperties: false,
+    required: [
+        "schemaVersion",
+        "id",
+        "alias",
+        "host",
+        "parentSessionId",
+        "agent",
+        "description",
+        "executionState",
+        "launchedAt",
+        "updatedAt",
+        "elapsedSeconds",
+        "resultPreview",
+        "resultPreviewTruncated",
+        "projectionConflict",
+        "artifacts",
+    ],
+    properties: {
+        schemaVersion: { const: 1 },
+        id: { type: "string" },
+        alias: { type: "string" },
+        host: { type: "string" },
+        parentSessionId: { type: "string" },
+        agent: { type: "string" },
+        description: { type: "string" },
+        executionState: { type: "string" },
+        notificationState: { type: "string" },
+        launchedAt: { type: "number" },
+        updatedAt: { type: "number" },
+        terminalAt: { type: "number" },
+        cancelRequestedAt: { type: "number" },
+        elapsedSeconds: { type: "integer" },
+        resultPreview: { type: "string" },
+        resultPreviewTruncated: { type: "boolean" },
+        projectionConflict: { type: "boolean" },
+        artifacts: { type: "array", items: artifactRefJson },
+        error: {
+            type: "object",
+            additionalProperties: false,
+            properties: { code: { type: "string" }, message: { type: "string" } },
+        },
+    },
+};
+const healthRecordJson = {
+    type: "object",
+    additionalProperties: false,
+    required: ["status", "diagnostics"],
+    properties: {
+        status: { enum: ["ready", "degraded"] },
+        diagnostics: {
+            type: "array",
+            items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["code", "message"],
+                properties: { code: { type: "string" }, message: { type: "string" } },
+            },
+        },
+    },
+};
+const healthJson = {
+    type: "object",
+    additionalProperties: false,
+    required: [
+        "host",
+        "persistence",
+        "skills",
+        "mcp",
+        "python",
+        "tracking",
+        "tools",
+        "commands",
+        "context",
+    ],
+    properties: Object.fromEntries([
+        "host",
+        "persistence",
+        "skills",
+        "mcp",
+        "python",
+        "tracking",
+        "tools",
+        "commands",
+        "context",
+    ].map((key) => [key, healthRecordJson])),
+};
+const frameJson = {
+    type: "object",
+    additionalProperties: false,
+    required: ["schemaVersion", "connectionEpoch", "sequence", "jobs"],
+    properties: {
+        schemaVersion: { const: 1 },
+        connectionEpoch: { type: "integer" },
+        sequence: { type: "integer" },
+        jobs: { type: "array", items: jobJson },
+    },
+};
 const listJobs = {
     service: "omagentsRemote",
     invocation: { kind: "direct" },

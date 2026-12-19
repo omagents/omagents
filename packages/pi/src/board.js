@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -6,7 +6,21 @@ import path from "node:path"
 export const HOST_RESTARTED = "HOST_RESTARTED"
 export const JOB_BOARD_LOCK = "job-board.lock"
 
+/**
+ * Additional adapter-owned diagnostics that withdraw durable launch admission
+ * and artifact writes. Core's own store/Board codes are recognized through
+ * `isJobBoardPersistenceDegraded`, which also covers the fenced-store rejection
+ * recorded as `ERR_JOB_BOARD_PERSIST`.
+ */
+const DEGRADED_ADAPTER_CODES = new Set([
+  "ERR_PI_JOB_BOARD_FENCE",
+  "ERR_JOB_STORE_UNSUPPORTED_VERSION",
+])
+
 const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted"])
+
+// Bounded wait for a late native handle during disposal.
+const DISPOSAL_HANDOFF_TIMEOUT_MS = 5000
 
 // A zero-length or partial lock file is usually a publish in progress, so it is
 // treated as held until this window has passed.
@@ -270,8 +284,11 @@ export async function createPiBoard({
   configDir,
   runner,
   onTerminal,
+  hostVersion,
+  supervisorCapabilities,
   clock,
   idGenerator = randomUUID,
+  disposalHandoffTimeoutMs = DISPOSAL_HANDOFF_TIMEOUT_MS,
   pid = process.pid,
   hostname = os.hostname(),
   processAlive = defaultProcessAlive,
@@ -282,21 +299,35 @@ export async function createPiBoard({
   if (!core?.JobBoard || !core?.JsonJobStore) throw new TypeError("createPiBoard requires core")
 
   const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
+  const profileId = createHash("sha256").update(path.resolve(configDir)).digest("hex")
   let ownership
+  let durable = false
   let lockError = null
   try {
-    ownership = claimJobBoardLock({ lockPath, pid, hostname, processAlive, now })
+    // Pi acquires its legacy lock file first, then the shared tenure directory.
+    // A failed tenure releases the legacy lock immediately; only both locks make
+    // this process the durable writer.
+    ownership = await core.acquireProfileOwnership({
+      lockDirectory: path.join(configDir, "omagents", "profile-tenure"),
+      legacyLock: {
+        claim: () => claimJobBoardLock({ lockPath, pid, hostname, processAlive, now }),
+        release: () => releaseJobBoardLock(lockPath, { pid, hostname }),
+      },
+    })
+    durable = ownership.status === "owned"
   } catch (error) {
     // A read-only or otherwise unusable config directory must not remove the
     // Board: fall back to the in-memory Board and report the reason once.
-    ownership = { owned: false, owner: null, reason: "unavailable" }
+    ownership = undefined
     lockError = error
   }
 
   let board
   let store
+  let artifacts
+  const mutationQueue = core.createProfileMutationQueue?.()
   try {
-    store = ownership.owned
+    store = durable
       ? createFencedStore(
           new core.JsonJobStore({
             filePath: path.join(configDir, "omagents", "job-board.json"),
@@ -309,46 +340,273 @@ export async function createPiBoard({
           }
         )
       : undefined
-    board = store
-      ? await core.JobBoard.open({ store, clock, idGenerator })
-      : new core.JobBoard({ clock, idGenerator })
+    board = await core.JobBoard.open({
+      ...(store === undefined ? {} : { store }),
+      // An inline-only runtime still gets a process-local scope so its own jobs
+      // can be authorized; it never writes the durable profile file.
+      profileId,
+      clock,
+      idGenerator,
+      keyedLaunch: true,
+      ...(ownership?.status === "owned" ? { ownership } : {}),
+      ...(mutationQueue === undefined ? {} : { mutationQueue }),
+    })
 
-    // Only the lock owner may reconcile: another live Pi process is still
-    // executing its children, so its `running` jobs are not orphans. A lock
+    if (durable) {
+      if (typeof board.adoptLegacyJobs === "function") {
+        await board.adoptLegacyJobs({ profileId, host: "pi" })
+      }
+      artifacts = core.createArtifactStore?.({
+        root: path.join(configDir, "omagents", "artifacts"),
+        ownership,
+        mutationQueue,
+        authorize: { job: (owner) => board.get(owner.jobId) },
+      })
+    }
+
+    // Only the durable owner may reconcile: another live Pi process is still
+    // executing its children, so its `running` jobs are not orphans. A tenure
     // whose owner is gone is claimed above, and its unfinished jobs become
     // `interrupted`; never infer success or reattach.
-    if (ownership.owned) {
+    if (durable) {
+      // Normalize a pending/unknown native cancellation handoff without claiming
+      // exactly-once delivery. A host interrupt is only ever re-sent by a caller
+      // that can prove host-side idempotency.
+      try {
+        await board.reconcileLaunchHandoffs?.({})
+      } catch (error) {
+        console.error(`[omagents] Job Board launch handoff reconciliation failed: ${error.message}`)
+      }
       for (const job of board.list()) {
         if (job.executionState !== "running" && job.executionState !== "cancelling") continue
         board.markTerminal(job.id, { state: "interrupted", error: restartError() })
       }
     }
   } catch (error) {
-    if (ownership.owned) {
+    if (ownership?.status === "owned") {
       try {
-        releaseJobBoardLock(lockPath, { pid, hostname })
+        await ownership.close()
       } catch {
-        // Preserve the original failure; a leftover lock is reported next time.
+        // Preserve the original failure; a leftover tenure is reported next time.
       }
     }
     throw error
   }
+  const resultWriter = durable
+    ? core.createTrustedResultWriter?.({ host: "pi", profileId, kind: "runner" })
+    : undefined
+
+  /**
+   * A Board that can no longer persist must not advertise durable launch
+   * admission, replay, or shared artifact writes. Board-level persistence
+   * evidence covers a lost lock/fence (`ERR_JOB_BOARD_PERSIST`) as well as a
+   * store-level write failure, so degradation is never inferred from only one
+   * of the two layers.
+   */
+  function storeDegraded() {
+    const coreDegraded =
+      typeof core.isJobBoardPersistenceDegraded === "function"
+        ? core.isJobBoardPersistenceDegraded(board.diagnostics)
+        : false
+    if (coreDegraded) return true
+    return (store?.diagnostics ?? []).some((diagnostic) =>
+      DEGRADED_ADAPTER_CODES.has(diagnostic.code)
+    )
+  }
+
+  // Runtime evidence, not a static version claim: the version Pi can prove, the
+  // OS primitives the supervisor actually has, and this process's ownership and
+  // Board durability. Anything unproven stays unknown and is refused.
+  function readCapabilities() {
+    if (typeof core.resolveHostCapabilities !== "function") return undefined
+    const status = durable && !storeDegraded() ? "durable" : "inline"
+    return core.resolveHostCapabilities({
+      host: "pi",
+      hostVersion,
+      evidence: {
+        ownership: ownership === undefined ? undefined : ownership.status,
+        board: {
+          status,
+          writable: status === "durable",
+          artifacts: status === "durable" && artifacts !== undefined,
+        },
+        os: {
+          "process-group": supervisorCapabilities?.group === true,
+          "process-direct": supervisorCapabilities?.direct === true,
+        },
+        activation: { tools: true },
+      },
+    })
+  }
 
   const handles = new Map()
+  const pendingResults = new Set()
+  const interruptedAttempts = new Set()
+  const keyedStarts = new Map()
+  const pendingKeyedCalls = new Map()
+  const inflightLaunches = new Map()
   let disposed
   let closed = false
 
+  async function boundedHandoff(work) {
+    let timer
+    try {
+      return await Promise.race([
+        Promise.resolve()
+          .then(() => (typeof work === "function" ? work() : work))
+          .then(
+            (value) => ({ timedOut: false, value }),
+            (error) => ({ timedOut: false, error })
+          ),
+        new Promise((resolve) => {
+          timer = setTimeout(
+            () => resolve({ timedOut: true, error: new Error("handoff timed out") }),
+            disposalHandoffTimeoutMs
+          )
+          timer?.unref?.()
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  function trackResult(work) {
+    pendingResults.add(work)
+    work.finally(() => pendingResults.delete(work)).catch(() => {})
+    return work
+  }
+
+  /**
+   * Reaping evidence is written independently of the outcome and may arrive
+   * after a terminal state. It never changes execution or notification.
+   */
+  function recordReaping(jobId, reaping) {
+    if (closed || reaping === undefined) return
+    if (typeof board.updateReaping !== "function") return
+    // Reaping writes are tracked so disposal cannot outrun the final evidence.
+    trackResult(
+      Promise.resolve()
+        .then(() => board.updateReaping(jobId, reaping))
+        .catch((error) => {
+          console.error(`[omagents] Job Board reaping evidence failed: ${error.message}`)
+        })
+    )
+  }
+
   function settle(jobId, event) {
-    if (closed) return
+    if (closed) {
+      recordReaping(jobId, event?.reaping)
+      return
+    }
     const job = board.get(jobId)
-    if (!job || TERMINAL.has(job.executionState)) return
-    const state = job.executionState === "cancelling" ? "cancelled" : event.state
-    board.markTerminal(jobId, {
-      state,
-      ...(event.resultSummary === undefined ? {} : { resultSummary: event.resultSummary }),
-      ...(event.error === undefined ? {} : { error: event.error }),
-    })
-    handles.delete(jobId)
+    if (!job) return
+    const boundAttempt = job.launch?.hostAttemptId
+    const eventAttempt = event?.hostAttemptId
+    if (eventAttempt !== undefined && boundAttempt !== undefined && eventAttempt !== boundAttempt) {
+      // A late event addressed to another attempt/generation is evidence only;
+      // it can never backfill execution, admission, or typed results.
+      recordReaping(jobId, event.reaping)
+      return
+    }
+    const attemptId = eventAttempt ?? boundAttempt
+    const keyed = job.launch?.launchKey !== undefined
+    const alreadyTerminal = TERMINAL.has(job.executionState)
+    // The runner's terminal state is authoritative. A job merely sitting in
+    // `cancelling` is not proof of cancellation: timeout, IPC, output and
+    // artifact failures must stay failed.
+    recordReaping(jobId, event.reaping)
+    if (!alreadyTerminal) {
+      board.markTerminal(jobId, {
+        state: event.state,
+        ...(event.resultSummary === undefined ? {} : { resultSummary: event.resultSummary }),
+        ...(event.error === undefined ? {} : { error: event.error }),
+      })
+      handles.delete(jobId)
+    }
+
+    if (
+      attemptId !== undefined &&
+      typeof board.recordLaunchAdmission === "function" &&
+      job.launch !== undefined &&
+      (keyed || job.launch.admission !== undefined)
+    ) {
+      const requestHash = job.launch.requestHash
+      const hash = requestHash === undefined ? {} : { requestHash }
+      if (
+        event.state === "failed" &&
+        event.failedSafe === true &&
+        typeof core.isTrustedFailedSafeEvidence === "function" &&
+        core.isTrustedFailedSafeEvidence(event.spawnEvidence)
+      ) {
+        trackResult(
+          board
+            .recordLaunchAdmission({
+              jobId,
+              attemptId,
+              state: "failed-safe",
+              evidence: event.spawnEvidence,
+              ...hash,
+            })
+            .catch((error) => {
+              console.error(`[omagents] Job Board failed-safe admission failed: ${error.message}`)
+            })
+        )
+      } else if (
+        event.state === "failed" &&
+        event.direct === "unknown" &&
+        job.launch.admission !== "unknown"
+      ) {
+        trackResult(
+          board
+            .recordLaunchAdmission({
+              jobId,
+              attemptId,
+              state: "unknown",
+              nativeProcess: "unknown",
+              handoff: { state: "unknown" },
+              ...hash,
+            })
+            .catch((error) => {
+              console.error(`[omagents] Job Board unknown admission failed: ${error.message}`)
+            })
+        )
+      }
+    }
+
+    if (
+      event.result !== undefined &&
+      typeof board.recordResult === "function" &&
+      resultWriter &&
+      !storeDegraded()
+    ) {
+      const typed = event.result
+      // A keyed result must carry the runner's own attempt identity; a legacy
+      // unkeyed launch may fall back to its single bound attempt.
+      const resultAttempt = eventAttempt ?? (keyed ? undefined : boundAttempt)
+      if (resultAttempt !== undefined || !keyed) {
+        trackResult(
+          board
+            .recordResult(jobId, typed, {
+              writer: resultWriter,
+              ...(resultAttempt === undefined ? {} : { attemptId: resultAttempt }),
+            })
+            .then(async () => {
+              // The Board reference is durable before its blobs are promoted, so a
+              // crash leaves link_pending work for maintenance rather than an
+              // unreadable artifact.
+              await board.flush()
+              const ids = (typed.artifacts ?? []).map((artifact) => artifact.id)
+              if (ids.length > 0 && typeof artifacts?.markReferenced === "function") {
+                await artifacts.markReferenced(ids)
+              }
+            })
+            .catch((error) => {
+              console.error(`[omagents] Job Board typed result failed: ${error.message}`)
+            })
+        )
+      }
+    }
     try {
       onTerminal?.(board.get(jobId))
     } catch (error) {
@@ -357,40 +615,529 @@ export async function createPiBoard({
   }
 
   function launch({ parentSessionId, description, prompt, cwd, model, thinking, onEvent }) {
+    // A degraded store keeps this launch inline-only: no shared artifact owner
+    // and no durable typed result can be admitted.
+    const durableNow = durable && !storeDegraded()
+    // The first launch allocates the durable host attempt identity; the output
+    // artifact import key is derived from it, so a finalization retry reuses the
+    // same deterministic ArtifactRef.
+    const hostAttemptId = idGenerator()
     const job = board.registerLaunch({
       host: "pi",
-      hostTaskId: idGenerator(),
+      hostTaskId: hostAttemptId,
       parentSessionId,
       agent: "pi",
       description,
+      launch: { schemaVersion: 1, hostAttemptId },
     })
+    const owner = durableNow
+      ? {
+          kind: "job",
+          host: "pi",
+          profileId,
+          parentSessionId,
+          jobId: job.id,
+        }
+      : undefined
     const handle =
       runner.start({
+        jobId: job.id,
+        hostAttemptId,
+        owner: artifacts === undefined || !durableNow ? undefined : owner,
+        artifacts: artifacts === undefined || !durableNow ? undefined : artifacts,
         description,
         prompt,
         cwd,
         model,
         thinking,
         onEvent,
+        onReaping: (reaping) => recordReaping(job.id, reaping),
         onExit: (event) => settle(job.id, event),
       }) ?? {}
-    handles.set(job.id, handle)
+    const current = board.get(job.id)
+    if (
+      current &&
+      (current.executionState === "running" || current.executionState === "cancelling")
+    ) {
+      handles.set(job.id, handle)
+    } else {
+      // A synchronous terminal outcome (for example a synchronous supervisor
+      // start failure) must not leave a stale handle registered.
+      handles.delete(job.id)
+      handle?.dispose?.()
+    }
     return job
+  }
+
+  /**
+   * Keyed Pi launch: durable prepare, flush, and authorized readback happen
+   * before the start gate, and the preallocated host attempt ID is the native
+   * task ID from the first byte. The same launch key with the same canonical
+   * request reuses the original job; a different request conflicts without
+   * spawning. Cancel-before-start is settled by the Board gate and never
+   * reaches the runner.
+   */
+  let unknownRequestFingerprint = 0
+
+  function keyedRequestFingerprint(input) {
+    if (typeof core.canonicalLaunchRequest !== "function") return undefined
+    try {
+      return core.canonicalLaunchRequest({
+        host: "pi",
+        profileId,
+        parentSessionId: input.parentSessionId,
+        agent: "pi",
+        prompt: input.prompt,
+        cwd: input.cwd,
+        model: input.model,
+        thinking: input.thinking,
+        resultBinding: input.resultBinding,
+        leaseAttempts: input.leaseAttempts,
+        env: input.env,
+        hostAttemptId: "pending-attempt",
+      }).requestHash
+    } catch {
+      return undefined
+    }
+  }
+
+  function launchKeyed(input = {}) {
+    const { launchKey } = input
+    if (typeof launchKey !== "string" || launchKey.length === 0) {
+      return launchKeyedInner(input)
+    }
+    const fingerprint = keyedRequestFingerprint(input)
+    const joinKey = JSON.stringify([
+      "pi",
+      profileId,
+      input.parentSessionId ?? "",
+      launchKey,
+      fingerprint ?? `unfingerprinted-${++unknownRequestFingerprint}`,
+    ])
+    const existing = pendingKeyedCalls.get(joinKey)
+    if (existing) return existing
+    let resolve
+    let reject
+    const joined = new Promise((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    // A caller that never joins must not surface an unhandled rejection.
+    joined.catch(() => {})
+    pendingKeyedCalls.set(joinKey, joined)
+    return launchKeyedInner(input)
+      .then(
+        (result) => {
+          resolve(result)
+          return result
+        },
+        (error) => {
+          reject(error)
+          throw error
+        }
+      )
+      .finally(() => {
+        if (pendingKeyedCalls.get(joinKey) === joined) pendingKeyedCalls.delete(joinKey)
+      })
+  }
+
+  async function launchKeyedInner({
+    parentSessionId,
+    description,
+    prompt,
+    cwd,
+    model,
+    thinking,
+    launchKey,
+    resultBinding,
+    leaseAttempts,
+    env,
+    previousJobId,
+    binding,
+    hostAttemptId,
+    retryGrant,
+    agent,
+    onEvent,
+  } = {}) {
+    if (closed) {
+      return { action: "interrupted", replay: "never", reason: "the Pi session is closing" }
+    }
+    const durableNow = durable && !storeDegraded()
+    if (!durableNow) {
+      return {
+        action: "unsupported",
+        replay: "never",
+        reason: "keyed launch requires the durable profile Board owner",
+      }
+    }
+    if (typeof launchKey !== "string" || launchKey.length === 0) {
+      return { action: "unsupported", replay: "never", reason: "launchKey is required" }
+    }
+
+    let preparedLaunch
+    try {
+      preparedLaunch = await board.prepareLaunch({
+        host: "pi",
+        profileId,
+        parentSessionId,
+        agent: agent ?? "pi",
+        description,
+        launchKey,
+        binding: binding ?? "preallocated",
+        prompt,
+        cwd,
+        model,
+        thinking,
+        ...(resultBinding === undefined ? {} : { resultBinding }),
+        ...(leaseAttempts === undefined ? {} : { leaseAttempts }),
+        ...(env === undefined ? {} : { env }),
+        ...(previousJobId === undefined ? {} : { previousJobId }),
+        ...(hostAttemptId === undefined ? {} : { hostAttemptId, hostTaskId: hostAttemptId }),
+        ...(retryGrant === undefined ? {} : { retryGrant }),
+      })
+    } catch (error) {
+      if (error?.code === "LAUNCH_UNSUPPORTED") {
+        return {
+          action: "unsupported",
+          replay: "never",
+          reason:
+            typeof core?.sanitizePublicText === "function"
+              ? core.sanitizePublicText(error.message)
+              : "the launch is unsupported on this host",
+        }
+      }
+      throw error
+    }
+    if (preparedLaunch.action !== "start") {
+      const attemptId = preparedLaunch.attemptId
+      const inFlight = attemptId === undefined ? undefined : keyedStarts.get(attemptId)
+      if (
+        inFlight &&
+        (preparedLaunch.effects === "pending" ||
+          (preparedLaunch.action === "reuse" && preparedLaunch.admission === "prepared"))
+      ) {
+        return await inFlight
+      }
+      return preparedLaunch
+    }
+
+    const jobId = preparedLaunch.job.id
+    const attemptId = preparedLaunch.attemptId
+    const requestHash = preparedLaunch.requestHash
+    const startPromise = (async () => {
+      if (closed) {
+        await board.disposeLaunch(jobId, attemptId, { requestHash })
+        return {
+          action: "interrupted",
+          job: board.get(jobId),
+          attemptId,
+          replay: "never",
+        }
+      }
+      const gate = board.enterLaunchGate(jobId, attemptId, { requestHash })
+      if (gate.action !== "start") {
+        return {
+          ...preparedLaunch,
+          action: gate.action,
+          job: board.get(jobId),
+          replay: "never",
+        }
+      }
+
+      const owner =
+        artifacts === undefined
+          ? undefined
+          : { kind: "job", host: "pi", profileId, parentSessionId, jobId }
+      let handle
+      let terminalEvent
+      let admission
+      let admissionError
+      let launchFinished
+      const launchDone = new Promise((resolve) => {
+        launchFinished = resolve
+      })
+      inflightLaunches.set(jobId, launchDone)
+
+      try {
+        try {
+          handle =
+            runner.start({
+              jobId,
+              hostAttemptId: attemptId,
+              owner: artifacts === undefined ? undefined : owner,
+              artifacts,
+              description,
+              prompt,
+              cwd,
+              model,
+              thinking,
+              onEvent,
+              onReaping: (reaping) => recordReaping(jobId, reaping),
+              onExit: (event) => {
+                terminalEvent = event
+                settle(jobId, event)
+              },
+            }) ?? {}
+        } catch (error) {
+          // A synchronous start exception is post-gate ambiguity: never claim
+          // not_created, and record unknown before surfacing the failure.
+          try {
+            await board.recordLaunchAdmission({
+              jobId,
+              attemptId,
+              state: "unknown",
+              nativeProcess: "unknown",
+              handoff: { state: "unknown" },
+              requestHash,
+            })
+          } catch (admissionFailure) {
+            admissionError = admissionFailure
+          }
+          throw error
+        }
+
+        const currentGate = board.getLaunchGate(jobId)
+        const intent = currentGate?.disposeIntent
+          ? { state: "pending", intent: "dispose" }
+          : currentGate?.cancelIntent
+            ? { state: "pending", intent: "cancel" }
+            : { state: "sent" }
+        const currentAdmission = board.get(jobId)?.launch?.admission
+        if (currentAdmission === "failed-safe" || currentAdmission === "unknown") {
+          // An asynchronous terminal event won the admission race; its evidence
+          // is authoritative and admitted may not overwrite it.
+          admission = { interruptRequired: false }
+        } else if (
+          terminalEvent?.failedSafe === true &&
+          terminalEvent.direct === "not_created" &&
+          typeof core.isTrustedFailedSafeEvidence === "function" &&
+          core.isTrustedFailedSafeEvidence(terminalEvent.spawnEvidence)
+        ) {
+          admission = await board.recordLaunchAdmission({
+            jobId,
+            attemptId,
+            state: "failed-safe",
+            evidence: terminalEvent.spawnEvidence,
+            requestHash,
+          })
+        } else if (
+          terminalEvent !== undefined &&
+          terminalEvent.state === "failed" &&
+          terminalEvent.direct === "unknown"
+        ) {
+          admission = await board.recordLaunchAdmission({
+            jobId,
+            attemptId,
+            state: "unknown",
+            nativeProcess: "unknown",
+            handoff: { state: "unknown" },
+            requestHash,
+          })
+        } else {
+          admission = await board.recordLaunchAdmission({
+            jobId,
+            attemptId,
+            state: "admitted",
+            hostTaskId: attemptId,
+            handoff: intent,
+            requestHash,
+          })
+        }
+      } catch (error) {
+        admissionError ??= error
+      } finally {
+        const currentGate = board.getLaunchGate(jobId)
+        const intent = currentGate?.disposeIntent
+          ? "dispose"
+          : currentGate?.cancelIntent
+            ? "cancel"
+            : undefined
+        if (intent !== undefined && !interruptedAttempts.has(attemptId)) {
+          interruptedAttempts.add(attemptId)
+          // The native handle is retained first, and the interrupt is sent even
+          // when the admission write above failed.
+          const cancelled = await boundedHandoff(() => handle?.cancel?.())
+          const delivered = !cancelled.timedOut && cancelled.value?.status === "accepted"
+          const handoffState = delivered ? "sent" : "unknown"
+          try {
+            await boundedHandoff(
+              board.markLaunchHandoff({
+                jobId,
+                attemptId,
+                state: handoffState,
+                requestHash,
+              })
+            )
+          } catch {
+            // A degraded Board keeps the last durable handoff state.
+          }
+          if (intent === "dispose" && !admissionError) {
+            // Disposal after the gate settles only after a real late handle was
+            // interrupted; the bound covers the handoff when no handle arrives.
+            const current = board.get(jobId)
+            if (
+              current &&
+              (current.executionState === "running" || current.executionState === "cancelling")
+            ) {
+              const handoff = current.launch?.handoff
+              const deliveryProven =
+                delivered || (handoff?.state === "sent" && handoff.intent !== undefined)
+              if (!deliveryProven) {
+                current.launch.nativeProcess = "unknown"
+                const reaping = await boundedHandoff(() =>
+                  board.updateReaping(jobId, {
+                    schemaVersion: 1,
+                    direct: "unknown",
+                    descendants: "unknown",
+                    failedSafe: false,
+                  })
+                )
+                if (reaping.error) {
+                  console.error(
+                    `[omagents] Job Board disposal reaping evidence failed: ${reaping.error.message}`
+                  )
+                }
+              }
+              board.markTerminal(jobId, {
+                state: "interrupted",
+                error: deliveryProven
+                  ? {
+                      code: "LAUNCH_DISPOSED",
+                      message: "The host disposed while the native attempt was being admitted",
+                    }
+                  : {
+                      code: "LAUNCH_DISPOSAL_UNKNOWN",
+                      message:
+                        "The host disposed before the native attempt handoff could be proven; reaping remains unknown",
+                    },
+              })
+              const settlement = await boundedHandoff(
+                Promise.resolve()
+                  .then(() => board.flush())
+                  .then(() => board.readbackLaunch({ jobId, attemptId, requestHash }))
+              )
+              if (settlement.error) {
+                console.error(
+                  `[omagents] Job Board disposal settlement failed: ${settlement.error.message}`
+                )
+              }
+            }
+          }
+        }
+        launchFinished()
+        if (inflightLaunches.get(jobId) === launchDone) inflightLaunches.delete(jobId)
+      }
+      if (admissionError) throw admissionError
+
+      const current = board.get(jobId)
+      if (
+        current &&
+        (current.executionState === "running" || current.executionState === "cancelling")
+      ) {
+        handles.set(jobId, handle)
+      } else {
+        handles.delete(jobId)
+        handle?.dispose?.()
+      }
+      return {
+        action: "start",
+        job: current,
+        attemptId,
+        replay: "never",
+        interruptRequired: admission?.interruptRequired === true,
+      }
+    })()
+
+    keyedStarts.set(attemptId, startPromise)
+    try {
+      return await startPromise
+    } finally {
+      if (keyedStarts.get(attemptId) === startPromise) keyedStarts.delete(attemptId)
+    }
   }
 
   function cancel(idOrAlias) {
     const before = board.get(idOrAlias)
-    const wasRunning = before?.executionState === "running"
+    if (!before) return before
+    const handle = handles.get(before.id)
+    // A host that cannot prove a safe process capability never signals and never
+    // enters `cancelling`; the job stays running.
+    if (before.executionState === "running" && handle?.cancellationSupported === false) {
+      return before
+    }
+    const gate = board.getLaunchGate?.(before.id)
+    if (gate && before.launch?.launchKey !== undefined) {
+      // The Core call registers safety intent synchronously before any await;
+      // the native interrupt must not wait for its durable settlement.
+      return (async () => {
+        const durability = board.requestLaunchCancellation(before.id, gate.attemptId, {
+          requestHash: before.launch.requestHash,
+        })
+        durability.catch(() => {})
+        const currentHandle = handles.get(before.id)
+        if (currentHandle && !interruptedAttempts.has(gate.attemptId)) {
+          interruptedAttempts.add(gate.attemptId)
+          const cancelled = await boundedHandoff(() => currentHandle.cancel?.())
+          const delivered = !cancelled.timedOut && cancelled.value?.status === "accepted"
+          try {
+            await boundedHandoff(
+              board.markLaunchHandoff({
+                jobId: before.id,
+                attemptId: gate.attemptId,
+                state: delivered ? "sent" : "unknown",
+                requestHash: before.launch.requestHash,
+              })
+            )
+          } catch {
+            // The durable handoff keeps its previous bounded state.
+          }
+        }
+        const settled = await boundedHandoff(durability)
+        if (settled.error) throw settled.error
+        if (settled.timedOut) {
+          const error = new Error("keyed cancellation durability timed out")
+          error.code = "LAUNCH_SETTLEMENT_TIMEOUT"
+          throw error
+        }
+        return board.get(before.id)
+      })()
+    }
+    const wasRunning = before.executionState === "running"
     const job = board.requestCancellation(idOrAlias)
     if (!job) return job
     if (wasRunning && job.executionState === "cancelling") {
-      handles.get(job.id)?.cancel?.()
+      handle?.cancel?.()
     }
     return board.get(job.id)
   }
 
   function markInjected(ids) {
     board.markInjected(ids)
+  }
+
+  function invocationForParent(parentSessionId) {
+    if (!parentSessionId || !board.profileId) return undefined
+    return core.createInvocationContext({
+      principal: {
+        host: "pi",
+        profileId: board.profileId,
+        sessionId: parentSessionId,
+        kind: "local",
+      },
+      scope: { host: "pi", profileId: board.profileId, parentSessionId },
+    })
+  }
+
+  function publicJob(parentSessionId, job) {
+    const invocation = invocationForParent(parentSessionId)
+    if (!invocation) return undefined
+    const project = typeof core?.view === "function" ? core.view : core?.toPublicJobDto
+    if (typeof project !== "function") return undefined
+    try {
+      return project(job, invocation, { now: board.now() })
+    } catch {
+      return undefined
+    }
   }
 
   /**
@@ -401,7 +1148,10 @@ export async function createPiBoard({
    * promoted to `acknowledged`.
    */
   function contextBlock(parentSessionId) {
-    const jobs = board.list({ parentSessionId })
+    const jobs = board
+      .list({ parentSessionId })
+      .map((job) => publicJob(parentSessionId, job))
+      .filter(Boolean)
     const active = jobs.filter(
       (job) => job.executionState === "running" || job.executionState === "cancelling"
     )
@@ -431,11 +1181,10 @@ export async function createPiBoard({
       for (const job of pending) {
         lines.push(`- ${job.alias} / ${job.id} / ${job.agent} / ${job.executionState}`)
         lines.push(`  Objective: ${job.description}`)
-        if (job.resultSummary !== undefined) {
-          lines.push(`  Result: ${String(job.resultSummary).slice(0, 2000)}`)
+        if (job.resultPreview.length > 0) {
+          lines.push(`  Result: ${job.resultPreview.slice(0, 2000)}`)
         }
-        const error = formatError(job.error)
-        if (error !== undefined) lines.push(`  Error: ${error}`)
+        if (job.error !== undefined) lines.push(`  Error: ${job.error.message ?? ""}`)
       }
       lines.push(
         "",
@@ -452,9 +1201,13 @@ export async function createPiBoard({
    * error so a reader never has to guess why a job ended.
    */
   function snapshotText(parentSessionId) {
-    const lines = [core.buildPsText(board, parentSessionId)]
+    const invocation = invocationForParent(parentSessionId)
+    if (!invocation) return "No background tasks."
+    const lines = [core.buildPsText(board, invocation, { now: board.now() })]
     const details = board
       .list({ parentSessionId })
+      .map((job) => publicJob(parentSessionId, job))
+      .filter(Boolean)
       .filter(
         (job) =>
           TERMINAL.has(job.executionState) &&
@@ -465,11 +1218,10 @@ export async function createPiBoard({
       lines.push("", "Outcomes")
       for (const job of details) {
         lines.push(`- ${job.alias} / ${job.id} / ${job.executionState} / ${job.notificationState}`)
-        if (job.resultSummary !== undefined) {
-          lines.push(`  Result: ${String(job.resultSummary).slice(0, 500)}`)
+        if (job.resultPreview.length > 0) {
+          lines.push(`  Result: ${job.resultPreview.slice(0, 500)}`)
         }
-        const error = formatError(job.error)
-        if (error !== undefined) lines.push(`  Error: ${error}`)
+        if (job.error !== undefined) lines.push(`  Error: ${job.error.message ?? ""}`)
       }
     }
 
@@ -479,27 +1231,106 @@ export async function createPiBoard({
   function dispose() {
     disposed ??= (async () => {
       closed = true
+      const settlements = []
       for (const job of board.list()) {
         if (job.executionState !== "running" && job.executionState !== "cancelling") continue
-        handles.get(job.id)?.cancel?.()
-        board.markTerminal(job.id, { state: "interrupted", error: restartError() })
+        const gate = board.getLaunchGate?.(job.id)
+        const keyed = job.launch?.launchKey !== undefined
+        const handle = handles.get(job.id)
+        if (gate) {
+          settlements.push(
+            board
+              .disposeLaunch(job.id, gate.attemptId, {
+                ...(keyed ? { requestHash: job.launch.requestHash } : {}),
+              })
+              .catch((error) => {
+                console.error(`[omagents] Job Board disposal intent failed: ${error.message}`)
+              })
+          )
+          if (gate.state !== "prepared" && handle && !interruptedAttempts.has(gate.attemptId)) {
+            interruptedAttempts.add(gate.attemptId)
+            const cancelled = await boundedHandoff(() => handle.cancel?.())
+            const delivered = !cancelled.timedOut && cancelled.value?.status === "accepted"
+            if (keyed) {
+              try {
+                await boundedHandoff(
+                  board.markLaunchHandoff({
+                    jobId: job.id,
+                    attemptId: gate.attemptId,
+                    state: delivered ? "sent" : "unknown",
+                    requestHash: job.launch.requestHash,
+                  })
+                )
+              } catch {
+                // Keep the last durable bounded handoff state.
+              }
+            }
+          } else if (gate.state !== "prepared") {
+            // The native handle may still be inside launchKeyed(); its finally
+            // observes the shared disposal intent and interrupts it once.
+          }
+        } else {
+          handle?.cancel?.()
+          board.markTerminal(job.id, { state: "interrupted", error: restartError() })
+        }
       }
+
+      // Bound the handoff wait: a late handle gets the disposal intent and the
+      // launcher settles once it observes it.
+      const inflight = [...inflightLaunches.values()]
+      if (inflight.length > 0) {
+        await boundedHandoff(Promise.allSettled(inflight))
+      }
+
+      for (const job of board.list()) {
+        if (job.executionState !== "running" && job.executionState !== "cancelling") continue
+        let deliveryProven = true
+        if (job.launch?.launchKey !== undefined) {
+          deliveryProven = job.launch.handoff?.state === "sent"
+          job.launch.nativeProcess ??= "unknown"
+          if (!deliveryProven) {
+            job.launch.handoff = { ...(job.launch.handoff ?? {}), state: "unknown" }
+          }
+        }
+        board.markTerminal(job.id, {
+          state: "interrupted",
+          error:
+            job.launch?.launchKey === undefined
+              ? restartError()
+              : deliveryProven
+                ? {
+                    code: "LAUNCH_DISPOSED",
+                    message:
+                      "The host disposed while the native attempt was active; its interrupt delivery was proven",
+                  }
+                : {
+                    code: "LAUNCH_DISPOSAL_UNKNOWN",
+                    message:
+                      "The host disposed before the native attempt handoff could be proven; reaping remains unknown",
+                  },
+        })
+      }
+      await boundedHandoff(Promise.allSettled(settlements))
       handles.clear()
+      await Promise.allSettled([...pendingResults])
 
       let failure
-      try {
-        await board.flush()
-      } catch (error) {
-        failure = error
+      const flushed = await boundedHandoff(board.flush())
+      if (flushed.error) failure = flushed.error
+      if (flushed.timedOut) failure = new Error("Job Board flush timed out during disposal")
+      const closedBoard = await boundedHandoff(board.close())
+      if (closedBoard.error) failure ??= closedBoard.error
+      if (closedBoard.timedOut) {
+        failure ??= new Error("Job Board close timed out during disposal")
       }
       try {
-        await board.close()
+        await artifacts?.close()
       } catch (error) {
         failure ??= error
       }
-      if (ownership.owned) {
+      if (ownership?.status === "owned") {
         try {
-          releaseJobBoardLock(lockPath, { pid, hostname })
+          await ownership.close()
         } catch (error) {
           failure ??= error
         }
@@ -512,15 +1343,23 @@ export async function createPiBoard({
   return {
     board,
     store,
+    get capabilities() {
+      return readCapabilities()
+    },
     launch,
+    launchKeyed,
     cancel,
     markInjected,
     snapshotText,
     contextBlock,
     dispose,
-    persistence: ownership.owned ? "durable" : "isolated",
-    owner: ownership.owner ?? null,
+    persistence: durable ? "durable" : "isolated",
+    owner: ownership?.owner ?? null,
     lockError,
     lockPath,
+    profileId,
+    ownership,
+    artifacts,
+    durable,
   }
 }

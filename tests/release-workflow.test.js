@@ -189,6 +189,28 @@ test("release checker refuses a dirty publish checkout before running any gate",
   assert.deepEqual(commands, [])
 })
 
+test("a rebuilt dist does not count as a dirty worktree, but source edits still fail", async () => {
+  const { assertCleanWorkingTree } = await import("../scripts/release-utils.js")
+  // The release prepack rebuilds dist and tsc output is not byte-stable across
+  // checkouts, so a rebuilt dist is not a source change.
+  assert.doesNotThrow(() =>
+    assertCleanWorkingTree(ROOT, () => " M packages/dsh/dist/client/components/JobTable.js\n")
+  )
+  assert.throws(
+    () =>
+      assertCleanWorkingTree(
+        ROOT,
+        () =>
+          " M packages/dsh/dist/client/components/JobTable.js\n M packages/dsh/src/host/index.ts\n"
+      ),
+    /clean working tree/i
+  )
+  assert.throws(
+    () => assertCleanWorkingTree(ROOT, () => " M packages/dsh/src/host/index.ts\n"),
+    /clean working tree/i
+  )
+})
+
 test("release checker runs build, full tests, inspected packs, clean-room installs, and browser checks", async () => {
   const { checkRelease } = await releaseChecker()
   const events = []
@@ -211,12 +233,42 @@ test("release checker runs build, full tests, inspected packs, clean-room instal
     "npm run format:check",
     "npm run build --workspace @omagents/omagents-dsh",
     "npm test",
+    "npm run test:eval -- --suite all",
     "npm run pack:all",
     `inspect:${readJson(path.join(ROOT, "package.json")).version}`,
     "npm run test:packed",
     "npm run test:browser",
   ])
   assert.equal(result.artifacts.artifacts.length, 5)
+})
+
+test("release checker runs the full lifecycle eval before packing and stops when it fails", async () => {
+  const { checkRelease } = await releaseChecker()
+  const events = []
+
+  await assert.rejects(
+    checkRelease({
+      root: ROOT,
+      gitStatus: () => "",
+      echo: false,
+      runNpm: async (args) => {
+        events.push(`npm ${args.join(" ")}`)
+        if (args[0] === "run" && args[1] === "test:eval") throw new Error("lifecycle eval failed")
+      },
+      inspectArtifacts: async () => {
+        events.push("inspect")
+        return fakeArtifacts()
+      },
+    }),
+    /lifecycle eval failed/
+  )
+  assert.deepEqual(events, [
+    "npm run format:check",
+    "npm run build --workspace @omagents/omagents-dsh",
+    "npm test",
+    "npm run test:eval -- --suite all",
+  ])
+  assert.ok(!events.some((event) => event.includes("pack:all")))
 })
 
 test("publisher without --execute is a side-effect-free plan", async () => {
@@ -501,4 +553,365 @@ test("release workflow creates an idempotent GitHub Release after npm publicatio
   assert.match(releaseStep, /--title "\$\{GITHUB_REF_NAME\}"/)
   assert.match(releaseStep, /--generate-notes/)
   assert.match(releaseStep, /--verify-tag/)
+})
+
+// --- offline cache seal and browser fail-fast -------------------------------
+
+function fakeCacheIndex(cacheDir, { resolved, integrity }) {
+  const indexDirectory = path.join(cacheDir, "_cacache", "index-v5", "aa", "bb")
+  fs.mkdirSync(indexDirectory, { recursive: true })
+  const name = `fixture-index-${integrity.replace(/[^a-z0-9]/gi, "")}`
+  fs.writeFileSync(
+    path.join(indexDirectory, name),
+    `deadbeef\t${JSON.stringify({
+      key: `make-fetch-happen:request-cache:${resolved}`,
+      integrity,
+    })}\n`
+  )
+}
+
+test("offline seal verification is network-free and fails fast when the seal is missing", async (t) => {
+  const { verifyOfflineCacheSeal } = await import("../scripts/packed-harness.js")
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-seal-missing-"))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+
+  assert.throws(
+    () =>
+      verifyOfflineCacheSeal({
+        sealPath: path.join(directory, "missing-seal.json"),
+        cacheDir: path.join(directory, "cache"),
+      }),
+    /cache:seed/
+  )
+})
+
+test("offline seal verification fails closed on stale fingerprints and incomplete cache entries", async (t) => {
+  const { buildOfflineCacheSeal, seedOfflineCache, verifyOfflineCacheSeal, verifySealDocument } =
+    await import("../scripts/packed-harness.js")
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-seal-stale-"))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const cacheDir = path.join(directory, "cache")
+  const sealPath = path.join(directory, "seal.json")
+  const expected = buildOfflineCacheSeal({ root: ROOT })
+  const dependency = {
+    spec: "fixture-package@1.0.0",
+    resolved: "https://registry.npmjs.org/fixture-package/-/fixture-package-1.0.0.tgz",
+    integrity: "sha512-fixture",
+  }
+
+  fs.writeFileSync(
+    sealPath,
+    JSON.stringify({ ...expected, schemaVersion: 2, evalsSha256: "0".repeat(64) })
+  )
+  assert.throws(() => verifyOfflineCacheSeal({ root: ROOT, cacheDir, sealPath }), /stale/)
+
+  const seedCalls = []
+  const seal = await seedOfflineCache({
+    root: ROOT,
+    cacheDir,
+    sealPath,
+    dependencies: [dependency],
+    echo: false,
+    runNpm: async (args) => {
+      seedCalls.push(args)
+      fakeCacheIndex(cacheDir, dependency)
+      return { stdout: "", stderr: "" }
+    },
+  })
+  assert.deepEqual(seedCalls, [
+    [
+      "cache",
+      "add",
+      dependency.spec,
+      "--cache",
+      cacheDir,
+      "--registry",
+      new URL(dependency.resolved).origin,
+    ],
+  ])
+  assert.equal(seal.schemaVersion, 2)
+  assert.equal(seal.dependencies.length, 1)
+  assert.doesNotThrow(() =>
+    verifyOfflineCacheSeal({ root: ROOT, cacheDir, sealPath, expected: seal })
+  )
+
+  // A seal with the right fingerprints but no matching cache entry is incomplete.
+  fs.rmSync(cacheDir, { recursive: true, force: true })
+  fs.mkdirSync(cacheDir, { recursive: true })
+  assert.throws(() => verifySealDocument(seal, { cacheDir, expected: seal }), /incomplete|missing/i)
+  assert.throws(
+    () => verifySealDocument({ ...seal, lockSha256: "1".repeat(64) }, { cacheDir, expected: seal }),
+    /lock/i
+  )
+})
+
+test("test-only dependency closures are verified and seeded alongside production", async (t) => {
+  const { buildOfflineCacheSeal, refreshOfflineCacheSeal, seedOfflineCache, verifySealDocument } =
+    await import("../scripts/packed-harness.js")
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-seal-test-closure-"))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const cacheDir = path.join(directory, "cache")
+  const sealPath = path.join(directory, "seal.json")
+  const production = {
+    spec: "production-package@1.0.0",
+    resolved: "https://registry.npmjs.org/production-package/-/production-package-1.0.0.tgz",
+    integrity: "sha512-production",
+  }
+  const testOnly = {
+    spec: "test-package@1.0.0",
+    resolved: "https://registry.npmjs.org/test-package/-/test-package-1.0.0.tgz",
+    integrity: "sha512-test-only",
+  }
+  const expected = {
+    ...buildOfflineCacheSeal({ root: ROOT }),
+    dependencies: [production],
+    testDependencies: [testOnly],
+  }
+  // Only the production tarball is cached; the test-only tarball is missing.
+  fakeCacheIndex(cacheDir, production)
+  fs.writeFileSync(sealPath, JSON.stringify(expected))
+  assert.throws(() => verifySealDocument(expected, { cacheDir, expected }), /incomplete|missing/i)
+  assert.throws(
+    () => refreshOfflineCacheSeal({ root: ROOT, cacheDir, sealPath, expected }),
+    /incomplete|missing/i
+  )
+
+  const seedCalls = []
+  const seeded = await seedOfflineCache({
+    root: ROOT,
+    cacheDir,
+    sealPath,
+    dependencies: [production],
+    testDependencies: [testOnly],
+    echo: false,
+    runNpm: async (args) => {
+      seedCalls.push(args)
+      const dependency = args[2] === testOnly.spec ? testOnly : production
+      fakeCacheIndex(cacheDir, dependency)
+      return { stdout: "", stderr: "" }
+    },
+  })
+  assert.equal(seedCalls.length, 2, "explicit seeding must include both closure classes")
+  assert.deepEqual(seedCalls.map((args) => args[2]).sort(), [production.spec, testOnly.spec].sort())
+  assert.equal(seeded.dependencies.length, 1)
+  assert.equal(seeded.testDependencies.length, 1)
+  const report = verifySealDocument(seeded, { cacheDir, expected: seeded })
+  assert.equal(report.dependencies, 1)
+  assert.equal(report.testDependencies, 1)
+  assert.equal(report.checkedDependencies, 2)
+})
+
+test("cache:seal:offline refreshes evidence fingerprints without npm but refuses a changed closure", async (t) => {
+  const {
+    buildOfflineCacheSeal,
+    seedOfflineCache,
+    refreshOfflineCacheSeal,
+    verifyOfflineCacheSeal,
+  } = await import("../scripts/packed-harness.js")
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-seal-refresh-"))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const cacheDir = path.join(directory, "cache")
+  const sealPath = path.join(directory, "seal.json")
+  const dependency = {
+    spec: "fixture-package@1.0.0",
+    resolved: "https://registry.npmjs.org/fixture-package/-/fixture-package-1.0.0.tgz",
+    integrity: "sha512-fixture",
+  }
+  const seedCalls = []
+  await seedOfflineCache({
+    root: ROOT,
+    cacheDir,
+    sealPath,
+    dependencies: [dependency],
+    echo: false,
+    runNpm: async () => {
+      seedCalls.push("npm")
+      fakeCacheIndex(cacheDir, dependency)
+      return { stdout: "", stderr: "" }
+    },
+  })
+  const staleSeal = JSON.parse(fs.readFileSync(sealPath, "utf8"))
+  staleSeal.sourceSha256 = "0".repeat(64)
+  staleSeal.schemaSha256 = "0".repeat(64)
+  staleSeal.evalsSha256 = "0".repeat(64)
+  fs.writeFileSync(sealPath, JSON.stringify(staleSeal))
+
+  // Verification-only paths fail on stale evidence.
+  assert.throws(() => verifyOfflineCacheSeal({ root: ROOT, cacheDir, sealPath }), /stale/)
+
+  // The explicit offline seal refreshes evidence fingerprints and never runs npm.
+  const expectedSeal = {
+    ...buildOfflineCacheSeal({ root: ROOT }),
+    dependencies: [dependency],
+    testDependencies: [],
+  }
+  const refreshed = refreshOfflineCacheSeal({
+    root: ROOT,
+    cacheDir,
+    sealPath,
+    expected: expectedSeal,
+  })
+  assert.equal(refreshed.refreshed, true)
+  assert.equal(seedCalls.length, 1, "refresh must not run the network seeder")
+  const current = JSON.parse(fs.readFileSync(sealPath, "utf8"))
+  const expected = buildOfflineCacheSeal({ root: ROOT })
+  assert.equal(current.sourceSha256, expected.sourceSha256)
+  assert.equal(current.schemaSha256, expected.schemaSha256)
+  assert.equal(current.evalsSha256, expected.evalsSha256)
+  assert.equal(current.dependencies[0].spec, dependency.spec)
+  assert.doesNotThrow(() =>
+    verifyOfflineCacheSeal({ root: ROOT, cacheDir, sealPath, expected: expectedSeal })
+  )
+
+  // A changed lockfile or dependency closure still requires an explicit seed.
+  fs.writeFileSync(sealPath, JSON.stringify({ ...current, lockSha256: "1".repeat(64) }))
+  assert.throws(
+    () => refreshOfflineCacheSeal({ root: ROOT, cacheDir, sealPath, expected: expectedSeal }),
+    /cache:seed/
+  )
+  fs.writeFileSync(
+    sealPath,
+    JSON.stringify({ ...current, dependencies: [{ ...dependency, spec: "other@1.0.0" }] })
+  )
+  assert.throws(
+    () => refreshOfflineCacheSeal({ root: ROOT, cacheDir, sealPath, expected: expectedSeal }),
+    /cache:seed/
+  )
+})
+
+test("offline preparation requires the seal and never seeds the cache implicitly", () => {
+  const harness = fs.readFileSync(path.join(ROOT, "scripts", "packed-harness.js"), "utf8")
+  const preparation = fs.readFileSync(
+    path.join(ROOT, "scripts", "prepare-browser-clean-room.js"),
+    "utf8"
+  )
+  assert.match(harness, /verifyOfflineCacheSeal/)
+  assert.match(harness, /--seal-offline/)
+  assert.match(harness, /--seed/)
+  assert.doesNotMatch(preparation, /seedOfflineCache/)
+})
+
+test("browser verification fails fast without installation and only --install touches the network", () => {
+  const launcher = fs.readFileSync(path.join(ROOT, "scripts", "test-browser.js"), "utf8")
+  assert.match(launcher, /browser:install/)
+  assert.match(launcher, /--install/)
+  assert.match(launcher, /executablePath\(\)/)
+  const installIndex = launcher.indexOf("--install")
+  const cleanRoomIndex = launcher.indexOf(
+    'path.join(ROOT, "scripts", "prepare-browser-clean-room.js")'
+  )
+  assert.ok(installIndex >= 0)
+  assert.ok(cleanRoomIndex > installIndex, "install mode must return before clean-room preparation")
+})
+
+test("every release and verification gate entry point is in the deterministic source fingerprint", async () => {
+  const { EVIDENCE_FINGERPRINT_ENTRIES } = await import("../scripts/pack-all.js")
+  assert.ok(Object.isFrozen(EVIDENCE_FINGERPRINT_ENTRIES), "the fingerprint list must be immutable")
+  const entries = [...EVIDENCE_FINGERPRINT_ENTRIES]
+  assert.deepEqual(entries, [...entries].sort(), "the fingerprint list must be sorted")
+  assert.equal(new Set(entries).size, entries.length, "the fingerprint list must be unique")
+
+  const covered = (entryPoint) =>
+    entries.some((entry) => entry === entryPoint || entryPoint.startsWith(`${entry}/`))
+  const commandTexts = Object.values(readJson(path.join(ROOT, "package.json")).scripts)
+  for (const file of ["ci.yml", "publish.yml"]) {
+    commandTexts.push(fs.readFileSync(path.join(ROOT, ".github", "workflows", file), "utf8"))
+  }
+  const entryPoints = new Set()
+  for (const text of commandTexts) {
+    for (const match of text.matchAll(
+      /\bnode(?:\s+--test)?\s+((?:scripts|evals)\/[A-Za-z0-9_./-]+)/g
+    )) {
+      entryPoints.add(match[1])
+    }
+  }
+  assert.ok(entryPoints.size >= 6, "the scan must find the real gate entry points")
+  for (const entryPoint of entryPoints) {
+    assert.ok(covered(entryPoint), `${entryPoint} must be fingerprinted`)
+  }
+  for (const required of [
+    "scripts/check-release.js",
+    "scripts/pack-all.js",
+    "scripts/packed-harness.js",
+    "scripts/prepare-browser-clean-room.js",
+    "scripts/publish-all.js",
+    "scripts/release-utils.js",
+    "scripts/set-release-version.js",
+    "scripts/test-browser.js",
+    "scripts/test-packed-installs.js",
+    "scripts/opencode-v2-board/run.js",
+    "packages/core/schemas",
+    "evals",
+  ]) {
+    assert.ok(covered(required), `${required} must be in the source fingerprint`)
+  }
+})
+
+test("the source fingerprint excludes derived build output so packing cannot invalidate the seal", async (t) => {
+  // CI seeds the offline cache on a fresh checkout (no dist yet), then
+  // `test:packed` runs `npm pack`, whose dsh prepack builds dist. tsc emits
+  // byte-unstable output across checkouts (jsx-runtime import and union member
+  // ordering follow filesystem enumeration order), so hashing dist made every
+  // fresh-checkout seal stale. The tarball sha256 covers built artifacts.
+  const { computeSourceFingerprint } = await import("../scripts/pack-all.js")
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-fingerprint-root-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(root, "package-lock.json"), "{}\n")
+  for (const definition of PACKAGE_DEFINITIONS) {
+    writeJson(path.join(root, "packages", definition.id, "package.json"), {
+      name: definition.name,
+      version: "0.0.0",
+    })
+  }
+  fs.mkdirSync(path.join(root, "packages", "dsh", "src", "host"), { recursive: true })
+  fs.writeFileSync(path.join(root, "packages", "dsh", "src", "host", "index.ts"), "export {}\n")
+  fs.mkdirSync(path.join(root, "packages", "dsh", "dist"), { recursive: true })
+  fs.writeFileSync(path.join(root, "packages", "dsh", "dist", "client.js"), "export {}\n")
+
+  const before = computeSourceFingerprint(root)
+  fs.writeFileSync(path.join(root, "packages", "dsh", "dist", "client.js"), "rebuilt\n")
+  fs.writeFileSync(path.join(root, "packages", "dsh", "dist", "client.js.map"), "{}\n")
+  assert.equal(
+    computeSourceFingerprint(root),
+    before,
+    "rebuilding derived dist must not change the source fingerprint"
+  )
+  // Derived Python bytecode caches appear in-tree when the deep-research suite
+  // runs after the seal is written (publish.yml seeds before `npm test`).
+  fs.mkdirSync(path.join(root, "packages", "core", "skills", "x", "__pycache__"), {
+    recursive: true,
+  })
+  fs.writeFileSync(
+    path.join(root, "packages", "core", "skills", "x", "__pycache__", "a.pyc"),
+    "pyc\n"
+  )
+  assert.equal(
+    computeSourceFingerprint(root),
+    before,
+    "__pycache__/.pyc bytecode caches must not change the source fingerprint"
+  )
+  fs.writeFileSync(path.join(root, "packages", "core", ".DS_Store"), "junk\n")
+  assert.equal(computeSourceFingerprint(root), before, ".DS_Store must not change the fingerprint")
+  fs.writeFileSync(
+    path.join(root, "packages", "dsh", "src", "host", "index.ts"),
+    "export const x\n"
+  )
+  assert.notEqual(
+    computeSourceFingerprint(root),
+    before,
+    "source changes must still change the fingerprint"
+  )
+})
+
+test("CI and publish preparation explicitly seed the cache and install the pinned browser", () => {
+  for (const file of ["ci.yml", "publish.yml"]) {
+    const workflow = fs.readFileSync(path.join(ROOT, ".github", "workflows", file), "utf8")
+    assert.match(workflow, /npm run cache:seed/, `${file} must seed explicitly`)
+    assert.match(workflow, /npm run cache:seal:offline/, `${file} must verify the seal`)
+    if (file === "publish.yml") assert.match(workflow, /npm run browser:install/)
+  }
+  const ci = fs.readFileSync(path.join(ROOT, ".github", "workflows", "ci.yml"), "utf8")
+  const browserJob = ci.split("  browser:")[1]
+  assert.match(browserJob, /npm run browser:install/)
+  assert.match(ci.split("  browser:")[0], /npm run test:eval/)
 })

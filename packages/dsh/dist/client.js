@@ -168,8 +168,6 @@ function JobDetails({ job, id }) {
 		["Job ID", job.id],
 		["Alias", job.alias],
 		["Parent session", job.parentSessionId],
-		["Child session", job.hostTaskId],
-		["Child name", job.childName ?? "Not supplied"],
 		["Agent", job.agent],
 		["Host", job.host],
 		["Notification", job.notificationState ?? "None"]
@@ -186,8 +184,35 @@ function JobDetails({ job, id }) {
 					children: value
 				})] }, label))
 			}),
+			job.projectionConflict && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+				role: "status",
+				className: styles.degraded,
+				children: "The legacy result summary disagrees with the typed result. The typed result is authoritative; the legacy projection is kept only for older readers."
+			}),
 			/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h3", { children: "Result" }),
-			/* @__PURE__ */ (0, react_jsx_runtime.jsx)("pre", { children: printable(job.resultSummary) }),
+			/* @__PURE__ */ (0, react_jsx_runtime.jsx)("pre", { children: job.resultPreview.length > 0 ? job.resultPreview : "None" }),
+			job.resultPreviewTruncated && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+				className: styles.notice,
+				children: "Result preview is truncated."
+			}),
+			/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h3", { children: "Artifacts" }),
+			job.artifacts.length === 0 ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: "No artifacts." }) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("ul", {
+				"aria-label": `Artifacts for ${job.description}`,
+				children: job.artifacts.map((artifact) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("li", { children: [
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("code", { children: artifact.mediaType }),
+					" / ",
+					artifact.storedBytes,
+					" bytes /",
+					" ",
+					artifact.complete ? "complete" : "incomplete",
+					" /",
+					" ",
+					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+						title: artifact.sha256,
+						children: [artifact.id.slice(0, 12), "…"]
+					})
+				] }, artifact.id))
+			}),
 			/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h3", { children: "Error" }),
 			/* @__PURE__ */ (0, react_jsx_runtime.jsx)("pre", { children: printable(job.error) })
 		]
@@ -546,7 +571,8 @@ var RemoteJobBoardStore = class {
 		this.reconnectDelayMs = options.reconnectDelayMs ?? 1e3;
 		this.snapshot = {
 			jobs: [],
-			revision: 0,
+			connectionEpoch: 0,
+			sequence: 0,
 			status: "loading",
 			now: this.readNow(),
 			cancellingIds: []
@@ -577,10 +603,6 @@ var RemoteJobBoardStore = class {
 			if (this.disposed || watchMutation !== this.watchMutation) return;
 			if (!listed.ok) {
 				this.applyReadFailure(listed.error);
-				return;
-			}
-			if (!health.ok && isPermissionDenied(health.error)) {
-				this.applyReadFailure(health.error);
 				return;
 			}
 			this.publish({
@@ -644,7 +666,7 @@ var RemoteJobBoardStore = class {
 			}
 			const currentJob = this.snapshot.jobs.find((job) => job.id === jobId);
 			if (!currentJob || result.value.id !== jobId) return;
-			if (result.value.revision < currentJob.revision) return;
+			if (result.value.updatedAt < currentJob.updatedAt) return;
 			if (isTerminalExecutionState(currentJob.executionState) && !isTerminalExecutionState(result.value.executionState)) return;
 			const jobs = this.snapshot.jobs.map((job) => job.id === result.value.id ? result.value : job);
 			this.publish({
@@ -721,7 +743,10 @@ var RemoteJobBoardStore = class {
 				const next = await watch.iterator.next();
 				if (this.watch !== watch || this.generation !== generation) return;
 				if (next.done) throw new Error("The OmAgents Job Board watch ended unexpectedly");
-				if (!baseline && next.value.revision < this.snapshot.revision) continue;
+				if (!baseline) {
+					if (next.value.connectionEpoch < this.snapshot.connectionEpoch) continue;
+					if (next.value.connectionEpoch === this.snapshot.connectionEpoch && next.value.sequence <= this.snapshot.sequence) continue;
+				}
 				const isBaseline = baseline;
 				this.applyFrame(next.value);
 				baseline = false;
@@ -739,7 +764,8 @@ var RemoteJobBoardStore = class {
 		this.publish({
 			...this.snapshot,
 			jobs: frame.jobs,
-			revision: frame.revision,
+			connectionEpoch: frame.connectionEpoch,
+			sequence: frame.sequence,
 			status: "ready",
 			error: void 0,
 			lastUpdatedAt: this.readNow(),
@@ -754,7 +780,6 @@ var RemoteJobBoardStore = class {
 				...this.snapshot,
 				health: result.value
 			});
-			else if (isPermissionDenied(result.error)) this.applyReadFailure(result.error);
 		} catch {}
 	}
 	handleWatchFailure(error, generation, hasSnapshot) {
@@ -987,13 +1012,25 @@ var ResultValue = class {
 // src/client/remote-contribution.ts
 const scopeSchema = zod.z.object({ parentSessionId: zod.z.string().optional() });
 const strictScopeSchema = zod.z.strictObject({ parentSessionId: zod.z.string().optional() });
-const jobSchema = zod.z.looseObject({
+const artifactRefSchema = zod.z.strictObject({
+	schemaVersion: zod.z.literal(1),
 	id: zod.z.string(),
-	host: zod.z.string(),
-	hostTaskId: zod.z.string(),
-	parentSessionId: zod.z.string(),
-	childName: zod.z.string().optional(),
+	mediaType: zod.z.string(),
+	sha256: zod.z.string(),
+	sourceBytes: zod.z.number().int().nonnegative().nullable(),
+	storedBytes: zod.z.number().int().nonnegative(),
+	complete: zod.z.boolean()
+});
+const jobErrorSchema = zod.z.strictObject({
+	code: zod.z.string().optional(),
+	message: zod.z.string().optional()
+});
+const jobSchema = zod.z.strictObject({
+	schemaVersion: zod.z.literal(1),
+	id: zod.z.string(),
 	alias: zod.z.string(),
+	host: zod.z.string(),
+	parentSessionId: zod.z.string(),
 	agent: zod.z.string(),
 	description: zod.z.string(),
 	executionState: zod.z.union([
@@ -1013,18 +1050,21 @@ const jobSchema = zod.z.looseObject({
 	updatedAt: zod.z.number(),
 	terminalAt: zod.z.number().optional(),
 	cancelRequestedAt: zod.z.number().optional(),
-	revision: zod.z.number(),
-	resultSummary: zod.z.unknown().optional(),
-	error: zod.z.unknown().optional()
+	elapsedSeconds: zod.z.number().int().nonnegative(),
+	resultPreview: zod.z.string(),
+	resultPreviewTruncated: zod.z.boolean(),
+	projectionConflict: zod.z.boolean(),
+	artifacts: zod.z.array(artifactRefSchema),
+	error: jobErrorSchema.optional()
 });
-const healthRecordSchema = zod.z.object({
+const healthRecordSchema = zod.z.strictObject({
 	status: zod.z.union([zod.z.literal("ready"), zod.z.literal("degraded")]),
-	diagnostics: zod.z.array(zod.z.object({
+	diagnostics: zod.z.array(zod.z.strictObject({
 		code: zod.z.string(),
 		message: zod.z.string()
 	}))
 });
-const healthSchema = zod.z.object({
+const healthSchema = zod.z.strictObject({
 	host: healthRecordSchema,
 	persistence: healthRecordSchema,
 	tracking: healthRecordSchema,
@@ -1035,8 +1075,10 @@ const healthSchema = zod.z.object({
 	commands: healthRecordSchema,
 	context: healthRecordSchema
 });
-const frameSchema = zod.z.object({
-	revision: zod.z.number(),
+const frameSchema = zod.z.strictObject({
+	schemaVersion: zod.z.literal(1),
+	connectionEpoch: zod.z.number().int().nonnegative(),
+	sequence: zod.z.number().int().nonnegative(),
 	jobs: zod.z.array(jobSchema)
 });
 function codec(typeSymbol, schema, jsonSchema) {
@@ -1062,7 +1104,141 @@ const scopeJson = {
 };
 const jobJson = {
 	type: "object",
-	additionalProperties: true
+	additionalProperties: false,
+	required: [
+		"schemaVersion",
+		"id",
+		"alias",
+		"host",
+		"parentSessionId",
+		"agent",
+		"description",
+		"executionState",
+		"launchedAt",
+		"updatedAt",
+		"elapsedSeconds",
+		"resultPreview",
+		"resultPreviewTruncated",
+		"projectionConflict",
+		"artifacts"
+	],
+	properties: {
+		schemaVersion: { const: 1 },
+		id: { type: "string" },
+		alias: { type: "string" },
+		host: { type: "string" },
+		parentSessionId: { type: "string" },
+		agent: { type: "string" },
+		description: { type: "string" },
+		executionState: { type: "string" },
+		notificationState: { type: "string" },
+		launchedAt: { type: "number" },
+		updatedAt: { type: "number" },
+		terminalAt: { type: "number" },
+		cancelRequestedAt: { type: "number" },
+		elapsedSeconds: { type: "integer" },
+		resultPreview: { type: "string" },
+		resultPreviewTruncated: { type: "boolean" },
+		projectionConflict: { type: "boolean" },
+		artifacts: {
+			type: "array",
+			items: {
+				type: "object",
+				additionalProperties: false,
+				required: [
+					"schemaVersion",
+					"id",
+					"mediaType",
+					"sha256",
+					"sourceBytes",
+					"storedBytes",
+					"complete"
+				],
+				properties: {
+					schemaVersion: { const: 1 },
+					id: { type: "string" },
+					mediaType: { type: "string" },
+					sha256: { type: "string" },
+					sourceBytes: { type: ["integer", "null"] },
+					storedBytes: { type: "integer" },
+					complete: { type: "boolean" }
+				}
+			}
+		},
+		error: {
+			type: "object",
+			additionalProperties: false,
+			properties: {
+				code: { type: "string" },
+				message: { type: "string" }
+			}
+		}
+	}
+};
+const healthRecordJson = {
+	type: "object",
+	additionalProperties: false,
+	required: ["status", "diagnostics"],
+	properties: {
+		status: { enum: ["ready", "degraded"] },
+		diagnostics: {
+			type: "array",
+			items: {
+				type: "object",
+				additionalProperties: false,
+				required: ["code", "message"],
+				properties: {
+					code: { type: "string" },
+					message: { type: "string" }
+				}
+			}
+		}
+	}
+};
+const healthJson = {
+	type: "object",
+	additionalProperties: false,
+	required: [
+		"host",
+		"persistence",
+		"skills",
+		"mcp",
+		"python",
+		"tracking",
+		"tools",
+		"commands",
+		"context"
+	],
+	properties: Object.fromEntries([
+		"host",
+		"persistence",
+		"skills",
+		"mcp",
+		"python",
+		"tracking",
+		"tools",
+		"commands",
+		"context"
+	].map((key) => [key, healthRecordJson]))
+};
+const frameJson = {
+	type: "object",
+	additionalProperties: false,
+	required: [
+		"schemaVersion",
+		"connectionEpoch",
+		"sequence",
+		"jobs"
+	],
+	properties: {
+		schemaVersion: { const: 1 },
+		connectionEpoch: { type: "integer" },
+		sequence: { type: "integer" },
+		jobs: {
+			type: "array",
+			items: jobJson
+		}
+	}
 };
 /** Host-for-Client Remote metadata mounted by the browser Client. */
 const TYPERT_REMOTE = createTypertRemoteInfo({
@@ -1087,10 +1263,7 @@ const TYPERT_REMOTE = createTypertRemoteInfo({
 			service: "omagentsRemote",
 			invocation: { kind: "direct" },
 			parameters: [],
-			result: codec("HealthDto", healthSchema, {
-				type: "object",
-				additionalProperties: false
-			})
+			result: codec("HealthDto", healthSchema, healthJson)
 		},
 		"omagents/watchJobs": {
 			service: "omagentsRemote",
@@ -1098,10 +1271,7 @@ const TYPERT_REMOTE = createTypertRemoteInfo({
 			mode: "stream",
 			parameters: [parameter("scope", "JobScope", scopeSchema, strictScopeSchema, scopeJson)],
 			cancellation: { parameter: "signal" },
-			result: codec("JobWatchFrame", frameSchema, {
-				type: "object",
-				additionalProperties: false
-			})
+			result: codec("JobWatchFrame", frameSchema, frameJson)
 		}
 	}
 }, zod.z);

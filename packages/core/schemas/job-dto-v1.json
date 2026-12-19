@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://omagents.dev/schemas/job-dto-v1.json",
+  "title": "OmAgents Job DTO v1",
+  "description": "The only public job projection. Internal revision, hostTaskId, owner, launch, reaping, physical handles, and raw diagnostics are not part of this contract.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "alias",
+    "host",
+    "parentSessionId",
+    "agent",
+    "description",
+    "executionState",
+    "launchedAt",
+    "updatedAt",
+    "elapsedSeconds",
+    "resultPreview",
+    "resultPreviewTruncated",
+    "projectionConflict",
+    "artifacts"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": { "type": "string", "minLength": 1 },
+    "alias": { "type": "string", "minLength": 1 },
+    "host": { "type": "string", "minLength": 1 },
+    "parentSessionId": { "type": "string", "minLength": 1 },
+    "agent": { "type": "string", "minLength": 1 },
+    "description": { "type": "string", "minLength": 1 },
+    "executionState": {
+      "enum": ["running", "cancelling", "completed", "failed", "cancelled", "interrupted"]
+    },
+    "notificationState": { "enum": ["pending", "injected", "acknowledged"] },
+    "launchedAt": { "type": "number" },
+    "updatedAt": { "type": "number" },
+    "terminalAt": { "type": "number" },
+    "cancelRequestedAt": { "type": "number" },
+    "elapsedSeconds": { "type": "integer", "minimum": 0 },
+    "resultPreview": {
+      "type": "string",
+      "description": "At most 4096 UTF-8 bytes; truncation is reported separately."
+    },
+    "resultPreviewTruncated": { "type": "boolean" },
+    "projectionConflict": { "type": "boolean" },
+    "artifacts": {
+      "type": "array",
+      "items": { "$ref": "https://omagents.dev/schemas/artifact-ref-v1.json" }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string", "maxLength": 128 },
+        "message": { "type": "string", "maxLength": 1024 }
+      }
+    }
+  }
+}

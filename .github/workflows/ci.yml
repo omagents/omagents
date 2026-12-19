@@ -86,6 +86,14 @@ jobs:
           OMAGENTS_TEST_PYTHON: ${{ github.workspace }}/${{ matrix.python_bin }}
         run: npm test
 
+      - name: Run offline lifecycle evaluation
+        run: npm run test:eval
+
+      - name: Prepare offline release resources
+        run: |
+          npm run cache:seed
+          npm run cache:seal:offline
+
       - name: Run clean-room tarball verification
         run: npm run test:packed
 
@@ -127,11 +135,20 @@ jobs:
           python -m venv .omagents/ci-venv
           ${{ matrix.python_bin }} -m pip install jinja2
 
+      - name: Prepare offline release resources
+        run: |
+          npm run cache:seed
+          npm run cache:seal:offline
+
+      - name: Install pinned browser
+        env:
+          OMAGENTS_PLAYWRIGHT_WITH_DEPS: ${{ matrix.playwright-deps }}
+        run: npm run browser:install
+
       - name: Install packed DSH offline
         run: npm run test:packed
 
       - name: Run real DSH browser verification
         env:
-          OMAGENTS_PLAYWRIGHT_WITH_DEPS: ${{ matrix.playwright-deps }}
           OMAGENTS_TEST_PYTHON: ${{ github.workspace }}/${{ matrix.python_bin }}
         run: npm run test:browser

@@ -12,6 +12,51 @@ import {
   JOB_BOARD_LOCK,
   releaseJobBoardLock,
 } from "../src/board.js"
+import { createChildRunner } from "../src/runner.js"
+import { createFakeSupervisor } from "./fixtures/fake-supervisor.js"
+
+async function waitFor(predicate, timeoutMs = 5000) {
+  const started = Date.now()
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error("timed out waiting for condition")
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+function createIntegratedRunner({ taskTimeoutMs = 0, drainTimeoutMs = 200 } = {}) {
+  const supervisor = createFakeSupervisor()
+  const runner = createChildRunner({
+    supervisor,
+    env: {},
+    execPath: "/usr/bin/node",
+    scriptPath: "/tmp/pi.js",
+    taskTimeoutMs,
+    drainTimeoutMs,
+    timers: globalThis,
+  })
+  return { supervisor, runner }
+}
+
+const OK_RECORDS = [
+  { type: "session", version: 3, id: "fixture", cwd: "." },
+  {
+    type: "message_end",
+    message: { role: "user", content: "do it", timestamp: 1 },
+  },
+  {
+    type: "message_end",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "integrated result" }],
+      stopReason: "stop",
+      usage: { input: 1, output: 1, totalTokens: 2 },
+    },
+  },
+]
+
+function jsonl(records) {
+  return `${records.map((record) => JSON.stringify(record)).join("\n")}\n`
+}
 
 function makeConfigDir(t) {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-board-"))
@@ -404,9 +449,18 @@ test("a reconciliation failure releases the claimed lock", async (t) => {
 test("saves are refused once the lock names another process", async (t) => {
   const configDir = makeConfigDir(t)
   const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
-  const piBoard = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  const runner = createFakeRunner()
+  const piBoard = await createPiBoard({
+    core,
+    configDir,
+    runner,
+    hostVersion: "1.10.0",
+    supervisorCapabilities: { group: true, direct: false, supported: true },
+  })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   await piBoard.board.flush()
+  assert.equal(piBoard.capabilities.board.status, "durable")
+  assert.equal(piBoard.capabilities.capabilities["artifact-write"].status, "supported")
 
   fs.writeFileSync(
     lockPath,
@@ -419,6 +473,15 @@ test("saves are refused once the lock names another process", async (t) => {
     fs.readFileSync(path.join(configDir, "omagents", "job-board.json"), "utf8")
   )
   assert.equal(stored.jobs.find((entry) => entry.id === job.id).executionState, "running")
+
+  // Losing the fence is Board-level persistence evidence: durable capabilities
+  // are withdrawn and a later launch can no longer take the shared store.
+  assert.equal(piBoard.capabilities.board.status, "inline")
+  assert.equal(piBoard.capabilities.capabilities["keyed-dispatch"].status, "unsupported")
+  assert.equal(piBoard.capabilities.capabilities["artifact-write"].status, "unsupported")
+  piBoard.launch({ parentSessionId: "p1", description: "after-fence-loss", prompt: "go" })
+  assert.equal(runner.started.at(-1).options.artifacts, undefined)
+  assert.equal(runner.started.at(-1).options.owner, undefined)
 
   await assert.rejects(piBoard.dispose())
   assert.equal(fs.existsSync(lockPath), true)
@@ -436,4 +499,366 @@ test("an unusable config directory degrades to the in-memory board", async (t) =
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   assert.equal(piBoard.board.get(job.id).executionState, "running")
   await piBoard.dispose()
+})
+
+test("launch persists the hostAttemptId and passes that exact identity to the runner", async (t) => {
+  const fake = createFakeRunner()
+  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const stored = piBoard.board.get(job.id)
+
+  assert.equal(typeof stored.hostTaskId, "string")
+  assert.ok(stored.hostTaskId.length > 0)
+  assert.equal(stored.launch.schemaVersion, 1)
+  assert.equal(stored.launch.hostAttemptId, stored.hostTaskId)
+  assert.equal(fake.last.options.hostAttemptId, stored.hostTaskId)
+  assert.equal(fake.last.options.jobId, job.id)
+  assert.ok(fake.last.options.artifacts, "a durable owner passes the shared artifact store")
+  assert.deepEqual(fake.last.options.owner, {
+    kind: "job",
+    host: "pi",
+    profileId: piBoard.profileId,
+    parentSessionId: "p1",
+    jobId: job.id,
+  })
+
+  await piBoard.board.flush()
+  const persisted = JSON.parse(
+    fs.readFileSync(path.join(piBoard.lockPath, "..", "job-board.json"), "utf8")
+  )
+  assert.equal(
+    persisted.jobs.find((entry) => entry.id === job.id).launch.hostAttemptId,
+    stored.hostTaskId
+  )
+
+  await piBoard.dispose()
+})
+
+test("a non-owner launch stays inline-only and never writes shared artifacts", async (t) => {
+  const parent = makeConfigDir(t)
+  const configDir = path.join(parent, "blocked")
+  fs.writeFileSync(configDir, "not a directory")
+  const fake = createFakeRunner()
+  const piBoard = await createPiBoard({ core, configDir, runner: fake })
+
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  assert.equal(fake.last.options.artifacts, undefined)
+  assert.equal(fake.last.options.owner, undefined)
+  assert.equal(piBoard.artifacts, undefined)
+
+  fake.last.emitExit({ state: "completed", resultSummary: "inline only" })
+  assert.equal(piBoard.board.get(job.id).executionState, "completed")
+  assert.equal(piBoard.board.get(job.id).result, undefined)
+  await piBoard.dispose()
+})
+
+test("reaping evidence is only added after a terminal outcome and never changes it", async (t) => {
+  const fake = createFakeRunner()
+  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  fake.last.emitExit({ state: "completed", resultSummary: "done" })
+
+  assert.equal(piBoard.board.get(job.id).executionState, "completed")
+  assert.equal(piBoard.board.get(job.id).notificationState, "pending")
+
+  fake.last.options.onReaping({
+    schemaVersion: 1,
+    direct: "exited",
+    stdout: "clean",
+    stderr: "clean",
+    parserEnded: true,
+    descendants: "unknown",
+  })
+
+  const start = Date.now()
+  while (piBoard.board.get(job.id).reaping === undefined && Date.now() - start < 2000) {
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  assert.equal(piBoard.board.get(job.id).reaping.direct, "exited")
+  assert.equal(piBoard.board.get(job.id).executionState, "completed")
+  assert.equal(piBoard.board.get(job.id).notificationState, "pending")
+
+  await piBoard.dispose()
+})
+
+test("a timeout that settled failed is not overwritten by a later cancellation event", async (t) => {
+  const fake = createFakeRunner()
+  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+
+  fake.last.options.onExit({
+    state: "failed",
+    error: { code: "CHILD_TIMEOUT", message: "no outcome" },
+  })
+  fake.last.options.onExit({ state: "cancelled" })
+
+  assert.equal(piBoard.board.get(job.id).executionState, "failed")
+  assert.equal(piBoard.board.get(job.id).error.code, "CHILD_TIMEOUT")
+  piBoard.cancel(job.id)
+  assert.equal(piBoard.board.get(job.id).executionState, "failed")
+  await piBoard.dispose()
+})
+
+test("an artifact finalize failure is failed with direct exit evidence, never failed-safe", async (t) => {
+  const fake = createFakeRunner()
+  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+
+  fake.last.emitExit({
+    state: "failed",
+    error: { code: "ARTIFACT_FINALIZE_FAILED", message: "fsync failed" },
+    reaping: { schemaVersion: 1, direct: "exited", failedSafe: false },
+  })
+
+  const waitStart = Date.now()
+  while (piBoard.board.get(job.id).reaping === undefined && Date.now() - waitStart < 2000) {
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  const stored = piBoard.board.get(job.id)
+  assert.equal(stored.executionState, "failed")
+  assert.equal(stored.error.code, "ARTIFACT_FINALIZE_FAILED")
+  assert.equal(stored.reaping.direct, "exited")
+  assert.notEqual(stored.reaping.direct, "not_created")
+  assert.equal(stored.reaping.failedSafe, false)
+  await piBoard.dispose()
+})
+
+test("unsupported cancellation leaves the running job untouched and sends no signal", async (t) => {
+  const fake = createFakeRunner()
+  fake.start = (options) => {
+    const entry = {
+      options,
+      cancelled: 0,
+      cancel() {
+        entry.cancelled += 1
+      },
+      cancellationSupported: false,
+    }
+    fake.started.push(entry)
+    return { cancel: () => entry.cancel(), cancellationSupported: false }
+  }
+  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+
+  const result = piBoard.cancel(job.id)
+  assert.equal(result.executionState, "running")
+  assert.equal(fake.last.cancelled, 0)
+  await piBoard.dispose()
+})
+
+/* ------------------------------------------- integrated runner/Board boundary */
+
+test("a never-acknowledged cancel is stored failed, never cancelled, at the Board", async (t) => {
+  const { supervisor, runner } = createIntegratedRunner()
+  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const entry = supervisor.starts.at(-1)
+  entry.spawn()
+  entry.cancelResult = { status: "failed", reason: "ipc-timeout" }
+
+  piBoard.cancel(job.id)
+  await waitFor(() => piBoard.board.get(job.id).executionState !== "running")
+
+  const stored = piBoard.board.get(job.id)
+  assert.equal(stored.executionState, "failed")
+  assert.equal(stored.error.code, "SUPERVISOR_IPC_FAILED")
+  assert.notEqual(stored.executionState, "cancelled")
+  await piBoard.dispose()
+})
+
+test("a timeout that wins before a cancel acknowledgement stays failed at the Board", async (t) => {
+  const { supervisor, runner } = createIntegratedRunner({ taskTimeoutMs: 30 })
+  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const entry = supervisor.starts.at(-1)
+  entry.spawn()
+
+  await waitFor(() => piBoard.board.get(job.id).executionState === "failed")
+  piBoard.cancel(job.id)
+  assert.equal(piBoard.board.get(job.id).executionState, "failed")
+  assert.equal(piBoard.board.get(job.id).error.code, "CHILD_TIMEOUT")
+  await piBoard.dispose()
+})
+
+test("an admitted cancel is not masked by malformed output at the Board", async (t) => {
+  const { supervisor, runner } = createIntegratedRunner()
+  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const entry = supervisor.starts.at(-1)
+  entry.spawn()
+
+  piBoard.cancel(job.id)
+  await waitFor(() => piBoard.board.get(job.id).executionState === "cancelling")
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  entry.writeStdout("not-json\n")
+  entry.exit(0, "SIGTERM")
+  entry.close()
+  await waitFor(() => piBoard.board.get(job.id).executionState !== "cancelling")
+
+  const stored = piBoard.board.get(job.id)
+  assert.equal(stored.executionState, "failed")
+  assert.equal(stored.error.code, "JSONL_INVALID")
+  await piBoard.dispose()
+})
+
+test("an artifact failure during a cancel stays failed at the Board", async (t) => {
+  const failingArtifacts = {
+    createArtifactWriter() {
+      return {
+        async start() {},
+        async write() {},
+        async finalize() {
+          throw new Error("fsync failed")
+        },
+        async abort() {
+          return { state: "aborted" }
+        },
+      }
+    },
+    async markReferenced() {
+      return []
+    },
+    async close() {},
+  }
+  const customCore = { ...core, createArtifactStore: () => failingArtifacts }
+  const { supervisor, runner } = createIntegratedRunner()
+  const piBoard = await createPiBoard({ core: customCore, configDir: makeConfigDir(t), runner })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const entry = supervisor.starts.at(-1)
+  entry.spawn()
+
+  piBoard.cancel(job.id)
+  await waitFor(() => piBoard.board.get(job.id).executionState === "cancelling")
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  entry.writeStdout(jsonl(OK_RECORDS))
+  entry.exit(0, "SIGTERM")
+  entry.close()
+  await waitFor(() => piBoard.board.get(job.id).executionState !== "cancelling")
+
+  const stored = piBoard.board.get(job.id)
+  assert.equal(stored.executionState, "failed")
+  assert.equal(stored.error.code, "ARTIFACT_FINALIZE_FAILED")
+  await piBoard.dispose()
+})
+
+test("a completed integrated job exposes artifacts only after Board flush and reference", async (t) => {
+  const configDir = makeConfigDir(t)
+  const { supervisor, runner } = createIntegratedRunner()
+  const piBoard = await createPiBoard({ core, configDir, runner })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const entry = supervisor.starts.at(-1)
+  entry.spawn()
+  entry.writeStdout(jsonl(OK_RECORDS))
+  entry.exit(0)
+  entry.close()
+
+  await waitFor(() => piBoard.board.get(job.id).executionState === "completed")
+  await waitFor(() => {
+    const stored = piBoard.board.get(job.id)
+    return Array.isArray(stored.result?.artifacts) && stored.result.artifacts.length === 2
+  })
+  const storePath = path.join(configDir, "omagents", "artifacts", "artifacts.json")
+  await waitFor(() => {
+    try {
+      const state = JSON.parse(fs.readFileSync(storePath, "utf8"))
+      const records = Object.values(state.artifacts)
+      return records.length === 2 && records.every((record) => record.state === "referenced")
+    } catch {
+      return false
+    }
+  })
+
+  const artifacts = piBoard.board.get(job.id).result.artifacts
+  assert.equal(artifacts.length, 2)
+  assert.ok(artifacts.every((artifact) => artifact.complete === true))
+  await piBoard.dispose()
+})
+
+test("late output after a terminal Board outcome leaves execution and notification unchanged", async (t) => {
+  const { supervisor, runner } = createIntegratedRunner()
+  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const entry = supervisor.starts.at(-1)
+  entry.spawn()
+  entry.writeStdout(jsonl(OK_RECORDS))
+  entry.exit(0)
+  entry.close()
+  await waitFor(() => piBoard.board.get(job.id).executionState === "completed")
+  const before = piBoard.board.get(job.id)
+  const notification = before.notificationState
+
+  entry.stdout.emit("data", Buffer.from('{"late":true}\n'))
+  await waitFor(() => (piBoard.board.get(job.id).reaping?.lateBytes ?? 0) > 0)
+
+  const stored = piBoard.board.get(job.id)
+  assert.equal(stored.executionState, "completed")
+  assert.equal(stored.notificationState, notification)
+  assert.ok(stored.reaping.lateBytes > 0)
+  await piBoard.dispose()
+})
+
+test("an ambiguous post-spawn failure is terminal at the Board and cleans up the runner", async (t) => {
+  const { supervisor, runner } = createIntegratedRunner({ drainTimeoutMs: 40 })
+  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const entry = supervisor.starts.at(-1)
+  entry.spawn()
+  entry.writeStdout(jsonl(OK_RECORDS))
+  entry.spawnError({ code: "EIO", message: "post-spawn", created: true })
+
+  await waitFor(() => piBoard.board.get(job.id).executionState === "failed")
+  assert.equal(piBoard.board.get(job.id).error.code, "SPAWN_FAILED")
+  assert.equal(entry.cancelCalls.length, 1)
+  await waitFor(() => entry.disconnected === true, 3000)
+  await piBoard.dispose()
+})
+
+test("real deadman evidence is persisted without changing execution or notification", async (t) => {
+  const { supervisor, runner } = createIntegratedRunner()
+  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const entry = supervisor.starts.at(-1)
+  entry.spawn()
+
+  entry.deadman("heartbeat-timeout")
+  await waitFor(
+    () => piBoard.board.get(job.id).reaping?.supervisor?.deadman === "heartbeat-timeout"
+  )
+
+  const stored = piBoard.board.get(job.id)
+  assert.equal(stored.executionState, "running")
+  assert.equal(stored.reaping.supervisor.deadman, "heartbeat-timeout")
+  assert.equal(stored.reaping.supervisor.error, undefined)
+  await piBoard.dispose()
+})
+
+test("a synchronous terminal start failure leaves no stale cancellable handle", async (t) => {
+  let cancelCalls = 0
+  const synchronousRunner = {
+    start(options) {
+      options.onExit({
+        state: "failed",
+        error: { code: "SPAWN_FAILED", message: "synchronous start failure" },
+      })
+      return {
+        cancellationSupported: true,
+        cancel() {
+          cancelCalls += 1
+        },
+      }
+    },
+  }
+  const piBoard = await createPiBoard({
+    core,
+    configDir: makeConfigDir(t),
+    runner: synchronousRunner,
+  })
+  const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+
+  assert.equal(piBoard.board.get(job.id).executionState, "failed")
+  piBoard.cancel(job.id)
+  assert.equal(cancelCalls, 0)
+  await piBoard.dispose()
+  assert.equal(cancelCalls, 0)
 })

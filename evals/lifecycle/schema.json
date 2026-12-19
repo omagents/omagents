@@ -1,0 +1,444 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://omagents.dev/schemas/lifecycle-eval-v1.json",
+  "title": "OmAgents lifecycle evaluation corpus v1",
+  "type": "object",
+  "required": ["schemaVersion", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/case"
+      }
+    }
+  },
+  "$defs": {
+    "host": {
+      "enum": ["core", "pi", "opencode-v2", "dsh", "codex"]
+    },
+    "suite": {
+      "enum": ["core", "lsp-navigation", "lsp-recovery"]
+    },
+    "tracePoint": {
+      "type": "string",
+      "minLength": 1
+    },
+    "case": {
+      "type": "object",
+      "required": ["id", "suite", "hosts", "title", "scenario", "expect"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "suite": {
+          "enum": ["core", "lsp-navigation", "lsp-recovery"]
+        },
+        "hosts": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/host"
+          }
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scenario": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "fixture": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expect": {
+          "$ref": "#/$defs/expect"
+        }
+      }
+    },
+    "expect": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output": {},
+        "failureClasses": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "traceIncludes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/tracePoint"
+          }
+        },
+        "traceExcludes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/tracePoint"
+          }
+        }
+      }
+    },
+    "traceRecord": {
+      "type": "object",
+      "required": ["schemaVersion", "seq", "at", "type"],
+      "additionalProperties": true,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "at": {
+          "type": "number",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {}
+      }
+    },
+    "bytes": {
+      "type": "object",
+      "required": ["before", "processLifetimePeak", "after"],
+      "additionalProperties": false,
+      "properties": {
+        "before": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Case-local RSS immediately before the sample."
+        },
+        "processLifetimePeak": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Node process-lifetime maxRSS high-water mark, not a per-case peak."
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Case-local RSS after the sample."
+        }
+      }
+    },
+    "tokens": {
+      "type": "object",
+      "required": ["input", "output", "total", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "cost": {
+      "type": "object",
+      "required": ["valueUsd", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "valueUsd": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "recovery": {
+      "type": "object",
+      "required": ["applicable", "outcome", "code"],
+      "additionalProperties": false,
+      "properties": {
+        "applicable": {
+          "type": "boolean"
+        },
+        "outcome": {
+          "type": ["string", "null"]
+        },
+        "code": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "caseId",
+        "host",
+        "suite",
+        "wallTimeMs",
+        "modelTimeMs",
+        "toolUnionTimeMs",
+        "timingSource",
+        "tokens",
+        "cost",
+        "rssBytes",
+        "storageBytes",
+        "recovery",
+        "failureClasses"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "caseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host": {
+          "$ref": "#/$defs/host"
+        },
+        "suite": {
+          "$ref": "#/$defs/suite"
+        },
+        "wallTimeMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "modelTimeMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "toolUnionTimeMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "timingSource": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tokens": {
+          "$ref": "#/$defs/tokens"
+        },
+        "cost": {
+          "$ref": "#/$defs/cost"
+        },
+        "rssBytes": {
+          "$ref": "#/$defs/bytes"
+        },
+        "storageBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "recovery": {
+          "$ref": "#/$defs/recovery"
+        },
+        "failureClasses": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "validity": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "caseId",
+        "suite",
+        "host",
+        "status",
+        "passAt1",
+        "outputEquivalent",
+        "attempts",
+        "failureClass",
+        "reasons"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "caseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "suite": {
+          "$ref": "#/$defs/suite"
+        },
+        "host": {
+          "$ref": "#/$defs/host"
+        },
+        "status": {
+          "enum": ["pass", "fail", "unproven", "skipped"]
+        },
+        "passAt1": {
+          "type": ["boolean", "null"]
+        },
+        "outputEquivalent": {
+          "type": ["boolean", "null"]
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failureClass": {
+          "type": ["string", "null"]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "suite",
+        "passed",
+        "outcome",
+        "executed",
+        "applicable",
+        "counts",
+        "fingerprints",
+        "results"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "suite": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host": {
+          "type": "string"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "counts": {
+          "type": "object",
+          "required": ["pass", "fail", "unproven", "skipped"],
+          "additionalProperties": false,
+          "properties": {
+            "pass": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "fail": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unproven": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "skipped": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "fingerprints": {
+          "type": "object",
+          "required": ["casesSha256", "schemaSha256", "runnerSha256"],
+          "additionalProperties": false,
+          "properties": {
+            "casesSha256": {
+              "type": "string",
+              "minLength": 64
+            },
+            "schemaSha256": {
+              "type": "string",
+              "minLength": 64
+            },
+            "runnerSha256": {
+              "type": "string",
+              "minLength": 64
+            }
+          }
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["caseId", "suite", "host", "trace", "metrics", "validity"],
+            "additionalProperties": false,
+            "properties": {
+              "caseId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "suite": {
+                "$ref": "#/$defs/suite"
+              },
+              "host": {
+                "$ref": "#/$defs/host"
+              },
+              "trace": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/traceRecord"
+                }
+              },
+              "metrics": {
+                "$ref": "#/$defs/metrics"
+              },
+              "validity": {
+                "$ref": "#/$defs/validity"
+              }
+            }
+          }
+        },
+        "outcome": {
+          "enum": ["passed", "failed", "unproven", "not-proven"],
+          "description": "Explicit overall verdict; not-proven means zero executed samples."
+        },
+        "executed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Samples that ran a scenario (pass + fail)."
+        },
+        "applicable": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Samples prepared for evidence (pass + fail + unproven); skipped samples are excluded."
+        }
+      }
+    }
+  }
+}

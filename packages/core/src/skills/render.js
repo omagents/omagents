@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 
 import { AGENT_VENV, AGENT_VENV_BIN, getVenvPython } from "../../hooks/python-env.js"
+import { hostToolName, resolveHostToolPolicy } from "../hosts/tool-policy.js"
 
 export const SKILL_HOSTS = Object.freeze([
   "opencode-v1",
@@ -33,13 +34,17 @@ const USING_SUPERPOWERS_OVERRIDE = path.join(
   "SKILL.md"
 )
 
+// Delegation prose is owned by the base-tool policy, so a host rewording can
+// never leave a skill naming another host's tool. Only the sentence that still
+// exists in Core skill text is rewritten here; delivery and concurrency reach a
+// host through its rendered policy instead of duplicating a sentence per host.
+const CODEX_POLICY = resolveHostToolPolicy({ host: "codex" })
+
 const CODEX_TOOL_MAPPING = {
   "# OpenCode Deep Research": "# Codex Deep Research",
   "native to OpenCode's subagent and MCP infrastructure": "native to Codex subagents and MCP infrastructure",
   "- OpenCode's built-in web search, GitHub, and codegraph tools (or MCP equivalents)": "- Codex-native subagents plus web search, GitHub, and codegraph tools (or MCP equivalents)",
-  "Background task completions are automatically injected via the Background Job Board.": "Codex delivers native subagent completion results to your mailbox.",
-  "`task(background: true)`": "`spawn_agent` with `fork_context: false` (V1) or `fork_turns: \"none\"` (V2)",
-  "Multiple `task` calls in one response execute simultaneously.": "Independent `spawn_agent` calls execute asynchronously; continue useful work while they run.",
+  "`task(background: true)`": CODEX_POLICY.delegation.call,
   websearch_search: "mcp__websearch__search",
   websearch_fetch: "mcp__websearch__fetch",
   websearch_web_search_exa: "web_search",
@@ -49,6 +54,9 @@ const CODEX_TOOL_MAPPING = {
   "youdotcom_you-search": "mcp__youdotcom__you-search",
   "youdotcom_you-extract": "mcp__youdotcom__you-extract",
   codegraph_codegraph_explore: "mcp__codegraph__codegraph_explore",
+  // The shared LSP capability reaches Codex as one stdio MCP tool; every other
+  // host registers it as a native `lsp` tool, so only this mapping changes.
+  "`lsp`": `\`${hostToolName("codex", "lsp")}\``,
   github_list_issues: "mcp__github__list_issues",
   github_issue_read: "mcp__github__issue_read",
   github_search_issues: "mcp__github__search_issues",
@@ -228,6 +236,15 @@ export function parseSkillFrontmatter(raw) {
   }
 
   return { frontmatter, body: match[2] }
+}
+
+/**
+ * The literal rewrites applied to skill text for one host: tool naming plus the
+ * delegation prose Core owns. Exposed so parity tests can prove no key is stale.
+ */
+export function hostToolMapping(host) {
+  assertSkillHost(host)
+  return TOOL_MAPPINGS[host]
 }
 
 function applyToolMapping(content, host) {

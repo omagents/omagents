@@ -1,4 +1,4 @@
-import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+import { jsxs as _jsxs, jsx as _jsx } from "react/jsx-runtime";
 import React, { useEffect, useId, useRef } from "react";
 import { styles } from "../classes.js";
 export function CancelDialog({ job, pending, onClose, onConfirm }) {

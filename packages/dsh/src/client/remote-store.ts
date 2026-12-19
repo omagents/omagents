@@ -28,7 +28,8 @@ export type JobBoardConnectionStatus = "loading" | "ready" | "stale" | "permissi
 
 export interface JobBoardSnapshot {
   readonly jobs: readonly JobDto[]
-  readonly revision: number
+  readonly connectionEpoch: number
+  readonly sequence: number
   readonly status: JobBoardConnectionStatus
   readonly health?: HealthDto | undefined
   readonly now: number
@@ -118,7 +119,8 @@ class RemoteJobBoardStore implements JobBoardStore {
     this.reconnectDelayMs = options.reconnectDelayMs ?? 1_000
     this.snapshot = {
       jobs: [],
-      revision: 0,
+      connectionEpoch: 0,
+      sequence: 0,
       status: "loading",
       now: this.readNow(),
       cancellingIds: [],
@@ -157,10 +159,6 @@ class RemoteJobBoardStore implements JobBoardStore {
       if (this.disposed || watchMutation !== this.watchMutation) return
       if (!listed.ok) {
         this.applyReadFailure(listed.error)
-        return
-      }
-      if (!health.ok && isPermissionDenied(health.error)) {
-        this.applyReadFailure(health.error)
         return
       }
       this.publish({
@@ -225,7 +223,7 @@ class RemoteJobBoardStore implements JobBoardStore {
       }
       const currentJob = this.snapshot.jobs.find((job) => job.id === jobId)
       if (!currentJob || result.value.id !== jobId) return
-      if (result.value.revision < currentJob.revision) return
+      if (result.value.updatedAt < currentJob.updatedAt) return
       if (
         isTerminalExecutionState(currentJob.executionState) &&
         !isTerminalExecutionState(result.value.executionState)
@@ -308,7 +306,15 @@ class RemoteJobBoardStore implements JobBoardStore {
         if (next.done) {
           throw new Error("The OmAgents Job Board watch ended unexpectedly")
         }
-        if (!baseline && next.value.revision < this.snapshot.revision) continue
+        if (!baseline) {
+          if (next.value.connectionEpoch < this.snapshot.connectionEpoch) continue
+          if (
+            next.value.connectionEpoch === this.snapshot.connectionEpoch &&
+            next.value.sequence <= this.snapshot.sequence
+          ) {
+            continue
+          }
+        }
         const isBaseline = baseline
         this.applyFrame(next.value)
         baseline = false
@@ -335,7 +341,8 @@ class RemoteJobBoardStore implements JobBoardStore {
     this.publish({
       ...this.snapshot,
       jobs: frame.jobs,
-      revision: frame.revision,
+      connectionEpoch: frame.connectionEpoch,
+      sequence: frame.sequence,
       status: "ready",
       error: undefined,
       lastUpdatedAt: this.readNow(),
@@ -351,9 +358,9 @@ class RemoteJobBoardStore implements JobBoardStore {
       }
       if (result.ok) {
         this.publish({ ...this.snapshot, health: result.value })
-      } else if (isPermissionDenied(result.error)) {
-        this.applyReadFailure(result.error)
       }
+      // Health is an independent management surface. A denied health read never
+      // revokes the authorized Board stream.
     } catch {
       // Watch data remains authoritative when an independent health read is unavailable.
     }

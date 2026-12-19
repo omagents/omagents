@@ -9,9 +9,10 @@ import { prepareCleanRoom } from "./packed-harness.js"
 
 const HOST_PROBE = String.raw`
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 
@@ -299,6 +300,140 @@ assert.deepEqual(codexMcp.mcpServers.websearch, { command: "node", args: [codexP
 assert.equal(codexMcp.mcpServers.keenable, undefined)
 assertSearchProxyHandshake(codexProxyEntry)
 
+// The LSP MCP runtime must be complete inside the plugin cache: entry, shared
+// modules, schemas, and the production dependency closure. It never resolves
+// the source checkout, the npx cache, or a workspace node_modules.
+const lspDir = path.join(pluginRoot, "mcp-servers", "lsp")
+const lspEntry = path.join(lspDir, "index.mjs")
+const lspModules = ["src/authorization.js", "src/env.js", "src/lsp/config.js", "src/lsp/documents.js", "src/lsp/edits.js", "src/lsp/engine.js", "src/lsp/mutation-adapter.js", "src/lsp/paths.js", "src/lsp/protocol.js", "src/lsp/results.js", "src/lsp/transactions.js"]
+const lspSchemas = ["lsp-config-v1.json", "lsp-request-v1.json", "lsp-result-v1.json", "lsp-transaction-v1.json"]
+assert.deepEqual(codexMcp.mcpServers.lsp, { command: "node", args: [lspEntry] })
+assert.equal(JSON.stringify(codexMcp.mcpServers.lsp).includes(hostProject), false)
+for (const relativePath of lspModules) {
+  assert.equal(fs.existsSync(path.join(pluginRoot, ...relativePath.split("/"))), true, relativePath)
+}
+for (const name of lspSchemas) {
+  assert.equal(fs.existsSync(path.join(pluginRoot, "schemas", name)), true, name)
+}
+assert.equal(fs.existsSync(path.join(pluginRoot, "node_modules", "vscode-jsonrpc", "package.json")), true, "the LSP dependency closure must be copied")
+
+function probeLspEntry(options) {
+  return new Promise((resolve, reject) => {
+    const env = { PATH: process.env.PATH, NODE_PATH: "", NODE_OPTIONS: "", ...options.env }
+    const child = spawn(process.execPath, [lspEntry], { cwd: options.cwd, env, stdio: ["pipe", "pipe", "pipe"] })
+    const messages = []
+    let buffered = ""
+    let stderr = ""
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      child.kill("SIGKILL")
+      reject(new Error("the packed LSP MCP probe timed out; stderr: " + stderr))
+    }, 60_000)
+    child.stdout.setEncoding("utf8")
+    child.stdout.on("data", (chunk) => {
+      buffered += chunk
+      let newline
+      while ((newline = buffered.indexOf("\n")) !== -1) {
+        const line = buffered.slice(0, newline)
+        buffered = buffered.slice(newline + 1)
+        if (line.trim() === "") continue
+        const message = JSON.parse(line)
+        messages.push(message)
+        if (message.id === 3) child.stdin.end()
+      }
+    })
+    child.stderr.setEncoding("utf8")
+    child.stderr.on("data", (chunk) => { stderr += chunk })
+    child.on("error", (error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.on("exit", (code, signal) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve({ status: code, signal, stderr, messages })
+    })
+    child.stdin.write([
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "packed-lsp-probe", version: "1" } } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "lsp", arguments: { action: "status" } } },
+    ].map((message) => JSON.stringify(message)).join("\n") + "\n")
+  })
+}
+
+const lspWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-packed-lsp-"))
+const lspHome = path.join(lspWorkspace, "home")
+fs.mkdirSync(path.join(lspHome, ".omagents"), { recursive: true })
+fs.writeFileSync(path.join(lspHome, ".omagents", "lsp.json"), JSON.stringify({
+  schemaVersion: 1,
+  servers: {
+    probe: {
+      command: process.execPath,
+      args: ["-e", ""],
+      documentSelector: [{ language: "typescript", scheme: "file", pattern: "**/*.ts" }],
+    },
+  },
+}, null, 2))
+const unprovenLsp = await probeLspEntry({ cwd: lspWorkspace, env: {} })
+assert.equal(unprovenLsp.status, 0, unprovenLsp.stderr)
+assert.equal(unprovenLsp.stderr, "")
+assert.equal(unprovenLsp.messages.length, 3)
+assert.equal(unprovenLsp.messages[0].result.serverInfo.name, "omagents-lsp")
+assert.deepEqual(unprovenLsp.messages[1].result.tools, [], "an unproven binding exposes no tool")
+assert.equal(JSON.parse(unprovenLsp.messages[2].result.content[0].text).error.code, "unsupported")
+
+const unattestedLsp = await probeLspEntry({
+  cwd: lspWorkspace,
+  env: {
+    OMAGENTS_LSP_HOST: "codex",
+    OMAGENTS_LSP_SESSION_ID: "packed-session",
+    OMAGENTS_LSP_SESSION_ROLE: "primary",
+    OMAGENTS_LSP_WORKSPACE_ROOT: lspWorkspace,
+    OMAGENTS_LSP_HOME: lspHome,
+  },
+})
+assert.equal(unattestedLsp.status, 0, unattestedLsp.stderr)
+assert.deepEqual(
+  unattestedLsp.messages[1].result.tools,
+  [],
+  "valid session/root strings without the connection attestation expose no tool"
+)
+assert.equal(
+  JSON.parse(unattestedLsp.messages[2].result.content[0].text).error.details.reason,
+  "connection-isolation-unproven"
+)
+
+const boundLsp = await probeLspEntry({
+  cwd: lspWorkspace,
+  env: {
+    OMAGENTS_LSP_HOST: "codex",
+    OMAGENTS_LSP_ATTEST: "one-connection-one-session/v1",
+    OMAGENTS_LSP_SESSION_ID: "packed-session",
+    OMAGENTS_LSP_SESSION_ROLE: "primary",
+    OMAGENTS_LSP_WORKSPACE_ROOT: lspWorkspace,
+    OMAGENTS_LSP_HOME: lspHome,
+  },
+})
+assert.equal(boundLsp.status, 0, boundLsp.stderr)
+assert.equal(boundLsp.stderr, "")
+assert.equal(
+  fs.realpathSync(lspEntry).startsWith(fs.realpathSync(hostProject) + path.sep),
+  false,
+  "the runtime entry lives outside the host project"
+)
+assert.deepEqual(boundLsp.messages[1].result.tools.map((tool) => tool.name), ["lsp"])
+const lspStatus = JSON.parse(boundLsp.messages[2].result.content[0].text)
+assert.equal(lspStatus.ok, true, JSON.stringify(lspStatus.error ?? lspStatus))
+assert.equal(lspStatus.serverResults[0].server, "probe")
+assert.equal(lspStatus.serverResults[0].state, "not-started", "status must not spawn a language server")
+fs.rmSync(lspWorkspace, { recursive: true, force: true })
+
 for (const name of ["@omagents/core", "@omagents/omagents", "@omagents/omagents-codex"]) {
   const resolved = fs.realpathSync(installed(name))
   assert.ok(resolved.startsWith(fs.realpathSync(hostProject) + path.sep))
@@ -316,6 +451,7 @@ console.log(JSON.stringify({
   codexCli: true,
   coreSearchProxy: true,
   codexSearchProxy: true,
+  codexLspRuntime: true,
   searchProxyModules: searchProxyModules.length,
   windowsPython: true,
   dshBackgroundArgument: false,
@@ -465,9 +601,19 @@ assert.ok(registered.websearch, "the packed Pi extension must register the local
 assert.deepEqual(Object.keys(tools).sort(), [
   "cancel_task",
   "parallel_status",
+  "read_artifact",
+  "research_create_run",
+  "research_dispatch",
+  "research_seal_run",
+  "research_status",
   "subagent",
   "wait_for_jobs",
 ])
+assert.equal(
+  Object.hasOwn(tools, "lsp"),
+  false,
+  "a workspace with no configured language server exposes no lsp tool"
+)
 assert.ok(commands.ps)
 
 const discovered = await handlers.get("resources_discover")({ reason: "startup" })
@@ -579,6 +725,7 @@ test(
         codexCli: true,
         coreSearchProxy: true,
         codexSearchProxy: true,
+        codexLspRuntime: true,
         searchProxyModules: 6,
         windowsPython: true,
         dshBackgroundArgument: false,

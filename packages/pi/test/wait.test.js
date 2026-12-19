@@ -72,7 +72,19 @@ function createScheduler() {
 }
 
 function makeAdapter(persistence = "durable") {
-  return { board: new core.JobBoard(), persistence }
+  return { board: new core.JobBoard({ profileId: "profile-a" }), persistence }
+}
+
+function invocationFor(parentSessionId) {
+  return core.createInvocationContext({
+    principal: {
+      host: "pi",
+      profileId: "profile-a",
+      sessionId: parentSessionId,
+      kind: "local",
+    },
+    scope: { host: "pi", profileId: "profile-a", parentSessionId },
+  })
 }
 
 function launch(adapter, parentSessionId, description = "work") {
@@ -86,7 +98,13 @@ function launch(adapter, parentSessionId, description = "work") {
 }
 
 function wait(adapter, options = {}) {
-  return waitForJobs({ core, board: adapter, parentSessionId: "p1", ...options })
+  return waitForJobs({
+    core,
+    board: adapter,
+    parentSessionId: "p1",
+    invocation: invocationFor("p1"),
+    ...options,
+  })
 }
 
 test("no-active returns pending outcomes and a next action without timers", async () => {
@@ -175,7 +193,11 @@ test("invalid IDs reject and terminal explicit IDs settle immediately", async ()
   const scheduler = createScheduler()
   const foreign = launch(adapter, "p2")
   await assert.rejects(wait(adapter, { timers: scheduler, jobIds: ["missing"] }), /missing/)
-  await assert.rejects(wait(adapter, { timers: scheduler, jobIds: [foreign.id] }), /parent/i)
+  // A foreign job is indistinguishable from an unknown one.
+  await assert.rejects(
+    wait(adapter, { timers: scheduler, jobIds: [foreign.id] }),
+    /unknown job IDs/
+  )
 
   const job = launch(adapter, "p1")
   adapter.board.markTerminal(job.id, { state: "failed", error: "boom" })
@@ -273,4 +295,34 @@ test("timeout defaults and clamps are applied to the deadline", async (t) => {
       assert.equal((await pending).details.reason, "timeout")
     })
   }
+})
+
+test("another parent's job can never be selected, settled, or leaked through a wait", async () => {
+  const adapter = makeAdapter()
+  const scheduler = createScheduler()
+  const foreign = launch(adapter, "p2", "foreign work")
+  adapter.board.markTerminal(foreign.id, { state: "completed", resultSummary: "foreign result" })
+
+  // Unknown and invisible identities share exactly one not-found outcome, and no
+  // timer is created for it.
+  await assert.rejects(
+    wait(adapter, { jobIds: [foreign.id], timers: scheduler }),
+    /Cannot wait for unknown job IDs/
+  )
+  await assert.rejects(
+    wait(adapter, { jobIds: [foreign.alias], timers: scheduler }),
+    /Cannot wait for unknown job IDs/
+  )
+  assert.equal(scheduler.pendingCount(), 0)
+
+  // Without an explicit selection the wait reads only the caller's own jobs: the
+  // foreign active job cannot make it wait, and the foreign outcome is not shown.
+  const active = launch(adapter, "p2", "still running")
+  const result = await wait(adapter, { timers: scheduler })
+  assert.equal(result.details.reason, "no-active")
+  assert.deepEqual(result.details.jobs, [])
+  assert.deepEqual(result.details.pendingOutcomes, [])
+  assert.equal(result.text.includes(foreign.alias), false)
+  assert.equal(result.text.includes(active.alias), false)
+  assert.equal(scheduler.pendingCount(), 0)
 })

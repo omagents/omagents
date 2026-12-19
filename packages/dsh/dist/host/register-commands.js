@@ -1,5 +1,6 @@
-import { buildPsText } from "@omagents/core";
+import { buildPsText, createInvocationContext } from "@omagents/core";
 import { appendDshCapabilityDiagnostic, setDshCapabilityDiagnostics, } from "./health.js";
+const makeInvocation = createInvocationContext;
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
@@ -46,9 +47,22 @@ export function registerDshCommands(ctx, board, health) {
                 recordInput: false,
                 handler(invocation) {
                     try {
+                        const parentSessionId = invocation.agent.session.id;
+                        const profileId = board.profileId;
+                        if (!profileId)
+                            throw new Error("The profile scope is unavailable");
+                        const scoped = makeInvocation({
+                            principal: {
+                                host: "dsh",
+                                profileId,
+                                sessionId: parentSessionId,
+                                kind: "local",
+                            },
+                            scope: { host: "dsh", profileId, parentSessionId },
+                        });
                         return {
                             kind: "success",
-                            text: buildPsText(board, { parentSessionId: invocation.agent.session.id }),
+                            text: buildPsText(board, scoped, { now: board.now() }),
                         };
                     }
                     catch (error) {

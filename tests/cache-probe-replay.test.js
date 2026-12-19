@@ -531,3 +531,40 @@ test("loopback: captures sanitized requests, redacts credentials, and answers SS
     rmSync(captureDir, { recursive: true, force: true })
   }
 })
+
+// --- lifecycle cache evidence gate ------------------------------------------
+
+test("the real provider cache command stays separate from offline evaluations", async () => {
+  const rootPackage = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
+  assert.equal(rootPackage.scripts["test:eval"], "node evals/lifecycle/runner.js")
+  assert.equal(rootPackage.scripts["cache:seed"], "node scripts/packed-harness.js --seed")
+  assert.equal(
+    rootPackage.scripts["cache:seal:offline"],
+    "node scripts/packed-harness.js --seal-offline"
+  )
+  const runner = readFileSync(new URL("../evals/lifecycle/runner.js", import.meta.url), "utf8")
+  assert.doesNotMatch(runner, /cache-probe/)
+  assert.doesNotMatch(runner, /npm cache add/)
+  assert.doesNotMatch(runner, /OMAGENTS_CACHE_AUTHORIZED/)
+})
+
+test("the lifecycle cache gate requires pinned version, equivalence, interleaving, IO, and latency/cost", async () => {
+  const { evaluateCacheEvidence } = await import("../evals/lifecycle/runner.js")
+  const evidence = JSON.parse(
+    readFileSync(
+      new URL("../evals/lifecycle/fixtures/cache-evidence.json", import.meta.url),
+      "utf8"
+    )
+  )
+  const expectedModel = { id: "fixture-cache-model", version: "2026-01-01" }
+  const valid = evaluateCacheEvidence(evidence, { expectedModel })
+  assert.equal(valid.valid, true, valid.failures.join("\n"))
+  assert.equal(valid.claimsImprovement, false)
+
+  const unverified = structuredClone(evidence)
+  unverified.tokenEquivalence = { verified: false, method: null, calibration: null }
+  const rejected = evaluateCacheEvidence(unverified, { expectedModel })
+  assert.equal(rejected.valid, false)
+  assert.match(rejected.failures.join("\n"), /token equivalence/i)
+  assert.equal(rejected.claimsImprovement, false)
+})

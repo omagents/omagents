@@ -40,6 +40,34 @@ function textResult(text, details = {}, isError = false) {
   return { content: [{ type: "text", text }], details, isError }
 }
 
+function invocationFor(core, board, parentSessionId) {
+  const profileId = board?.board?.profileId ?? board?.profileId
+  if (!parentSessionId || !profileId || typeof core?.createInvocationContext !== "function") {
+    return undefined
+  }
+  return core.createInvocationContext({
+    principal: {
+      host: "pi",
+      profileId,
+      sessionId: parentSessionId,
+      kind: "local",
+    },
+    scope: { host: "pi", profileId, parentSessionId },
+  })
+}
+
+function toPublic(core, job, invocation) {
+  // The shared Core projection boundary: authorization and the single public DTO
+  // shape happen in one place, and an invisible record stays invisible.
+  const project = typeof core?.view === "function" ? core.view : core?.toPublicJobDto
+  if (!job || !invocation || typeof project !== "function") return undefined
+  try {
+    return project(job, invocation, { now: Date.now() })
+  } catch {
+    return undefined
+  }
+}
+
 function sessionIdFrom(ctx, fallback) {
   try {
     return ctx?.sessionManager?.getSessionId?.() ?? fallback
@@ -48,9 +76,36 @@ function sessionIdFrom(ctx, fallback) {
   }
 }
 
+/**
+ * A Board that cannot be opened (most importantly a newer, unsupported durable
+ * snapshot) refuses every Board operation instead of presenting an empty Board
+ * as if nothing were there.
+ */
+function sanitizeHostError(core, error) {
+  const message = error?.message ?? String(error ?? "")
+  return typeof core?.sanitizePublicText === "function"
+    ? core.sanitizePublicText(message)
+    : "the Job Board reported an internal failure"
+}
+
+function boardUnavailableResult(core, error) {
+  return textResult(
+    `Job Board unavailable: ${sanitizeHostError(core, error) ?? "the Job Board could not be opened"}`,
+    {
+      ...(error?.code === undefined ? {} : { code: error.code }),
+      ...(error?.version === undefined ? {} : { version: error.version }),
+      ...(error?.capabilities === undefined ? {} : { capabilities: error.capabilities }),
+    },
+    true
+  )
+}
+
 function cancellationText(job) {
   if (job.executionState === "cancelling") {
     return `Job ${job.alias} (${job.id}) is \`cancelling\`. It becomes \`cancelled\` only after the child process exits.`
+  }
+  if (job.executionState === "running") {
+    return `Job ${job.alias} (${job.id}) is still \`running\`: this host cannot prove a safe cancellation path, so no signal was sent.`
   }
   return `Job ${job.alias} (${job.id}) is \`${job.executionState}\`. It already finished; no cancellation signal was sent.`
 }
@@ -67,10 +122,15 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     name: "subagent",
     label: "Subagent",
     description:
-      "Start a real background Pi child session and return its Job Board ID immediately. Completion, failure, and cancellation arrive as Job Board outcomes, never as inline output. Continue independent work. For a join, call `wait_for_jobs`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call `wait_for_jobs` before ending the turn. Never use sleep to poll.",
+      "Start a real background Pi child session and return its Job Board ID immediately. Multiple `subagent` calls in one message run concurrently, so launch every independent lane together. Completion, failure, and cancellation arrive as Job Board outcomes, never as inline output. Continue independent work. For a join, call `wait_for_jobs`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call `wait_for_jobs` before ending the turn. Never use sleep to poll.",
     parameters: SUBAGENT_PARAMETERS,
     async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
-      const board = await ensureBoard()
+      let board
+      try {
+        board = await ensureBoard()
+      } catch (failure) {
+        return boardUnavailableResult(core, failure)
+      }
       const parentSessionId = sessionIdFrom(ctx, getSessionId())
       if (!parentSessionId) {
         return textResult("Cannot start a subagent before the Pi session is initialized.", {}, true)
@@ -85,9 +145,19 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
         thinking: ctx?.thinkingLevel,
       })
 
+      const inlineOnly =
+        board.durable === false
+          ? " This session is inline-only: results are bounded previews and no shared artifacts are written."
+          : ""
       return textResult(
-        `Started background subagent ${job.alias} (${job.id}). It runs in its own Pi process. Continue independent work. For a join, call \`wait_for_jobs\`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call \`wait_for_jobs\` before ending the turn. Never use \`sleep\` to poll. Check \`parallel_status\` before relying on its result.`,
-        { jobId: job.id, alias: job.alias, executionState: job.executionState }
+        `Started background subagent ${job.alias} (${job.id}). It runs in its own Pi process. Continue independent work. For a join, call \`wait_for_jobs\`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call \`wait_for_jobs\` before ending the turn. Never use \`sleep\` to poll. Check \`parallel_status\` before relying on its result.${inlineOnly}`,
+        {
+          jobId: job.id,
+          alias: job.alias,
+          executionState: job.executionState,
+          persistence: board.persistence,
+          replay: "never",
+        }
       )
     },
   })
@@ -99,10 +169,30 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
       "Read the canonical Job Board for this session: every retained job, execution state, notification state, elapsed time, and result summary. This is the authoritative read.",
     parameters: Type.Object({}),
     async execute(toolCallId, params, signal, onUpdate, ctx) {
-      const board = await ensureBoard()
+      let board
+      try {
+        board = await ensureBoard()
+      } catch (failure) {
+        return boardUnavailableResult(core, failure)
+      }
       const parentSessionId = sessionIdFrom(ctx, getSessionId())
-      const status = core.buildParallelStatus(board.board, { parentSessionId })
-      return textResult(JSON.stringify(status, null, 2), status)
+      const invocation = invocationFor(core, board, parentSessionId)
+      if (!invocation || typeof core.buildScopedJobStatus !== "function") {
+        return textResult(
+          "Error: parallel_status requires a real session-scoped invocation.",
+          {},
+          true
+        )
+      }
+      const status = core.buildScopedJobStatus(board.board, invocation, {
+        now: board.board.now(),
+      })
+      // Runtime capability evidence travels with the authoritative read so a
+      // caller can see what this host can actually prove right now.
+      return textResult(
+        JSON.stringify({ ...status, capabilities: board.capabilities ?? null }, null, 2),
+        status
+      )
     },
   })
 
@@ -113,15 +203,87 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
       "Request cancellation of a background job by Job Board ID or alias. Cancellation enters `cancelling`; only the child exit confirms `cancelled`. Repeated calls never send a second signal.",
     parameters: CANCEL_PARAMETERS,
     async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
-      const board = await ensureBoard()
-      const job = board.cancel(params.jobId)
-      if (!job) return textResult(`Unknown job: ${params.jobId}`, { jobId: params.jobId }, true)
+      let board
+      try {
+        board = await ensureBoard()
+      } catch (failure) {
+        return boardUnavailableResult(core, failure)
+      }
+      const parentSessionId = sessionIdFrom(ctx, getSessionId())
+      const invocation = invocationFor(core, board, parentSessionId)
+      const candidate = board.board.get(params.jobId)
+      const before = toPublic(core, candidate, invocation)
+      if (!candidate || !before) {
+        // Authorization happens before the side effect; unknown and invisible
+        // identities return the same error.
+        return textResult(`Unknown job: ${params.jobId}`, { jobId: params.jobId }, true)
+      }
+      const job = await board.cancel(params.jobId)
+      // Post-side-effect authorization must fail closed; a revoked response is
+      // never replaced with the pre-cancellation snapshot.
+      const projected = toPublic(core, job, invocation)
+      if (!job || !projected) {
+        return textResult(`Unknown job: ${params.jobId}`, { jobId: params.jobId }, true)
+      }
 
-      return textResult(cancellationText(job), {
-        jobId: job.id,
-        alias: job.alias,
-        executionState: job.executionState,
+      return textResult(cancellationText(projected), {
+        jobId: projected.id,
+        alias: projected.alias,
+        executionState: projected.executionState,
       })
+    },
+  })
+
+  pi.registerTool({
+    name: "read_artifact",
+    label: "Read artifact",
+    description:
+      "Read one authorized result artifact by opaque ID. Every call re-checks the job scope, offsets are byte-based, and a single read returns at most 65536 bytes. Results that do not exist or are outside your scope return the same not-found error.",
+    parameters: Type.Object({
+      artifactId: Type.String({ description: "Opaque ArtifactRef id from parallel_status." }),
+      offsetBytes: Type.Optional(
+        Type.Number({ description: "Non-negative byte offset. Defaults to 0." })
+      ),
+      maxBytes: Type.Optional(
+        Type.Number({ description: "Maximum bytes to read (1-65536). Defaults to 65536." })
+      ),
+    }),
+    async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
+      let board
+      try {
+        board = await ensureBoard()
+      } catch (failure) {
+        return boardUnavailableResult(core, failure)
+      }
+      const parentSessionId = sessionIdFrom(ctx, getSessionId())
+      const invocation = invocationFor(core, board, parentSessionId)
+      if (!invocation || !board.artifacts) {
+        return textResult("Artifact reads are unavailable for this runtime.", {}, true)
+      }
+      try {
+        const read = await board.artifacts.readArtifact(
+          {
+            artifactId: params.artifactId,
+            offsetBytes: params.offsetBytes ?? 0,
+            maxBytes: params.maxBytes ?? 65536,
+          },
+          invocation
+        )
+        return textResult(read.bytes.toString("utf8"), {
+          artifact: read.artifact,
+          offsetBytes: read.offsetBytes,
+          nextOffsetBytes: read.nextOffsetBytes,
+          eof: read.eof,
+          complete: read.complete,
+          encoding: "utf-8",
+        })
+      } catch (error) {
+        return textResult(
+          `Artifact read failed: ${sanitizeHostError(core, error)}`,
+          { code: error.code },
+          true
+        )
+      }
     },
   })
 
@@ -129,20 +291,27 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     name: "wait_for_jobs",
     label: "Wait for jobs",
     description:
-      "Wait until selected background jobs reach terminal state, with live status while blocked. Use this for an explicit join instead of sleep polling. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call `wait_for_jobs` before ending the turn. Aborting stops only the wait; children continue.",
+      "Wait until selected background jobs reach terminal state, with live status while blocked. Use this for an explicit join after launching every independent lane, instead of sleep polling. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call `wait_for_jobs` before ending the turn. Aborting stops only the wait; children continue.",
     parameters: WAIT_PARAMETERS,
     async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
-      const board = await ensureBoard()
+      let board
+      try {
+        board = await ensureBoard()
+      } catch (failure) {
+        return boardUnavailableResult(core, failure)
+      }
       const parentSessionId = sessionIdFrom(ctx, getSessionId())
       if (!parentSessionId) {
         return textResult("Cannot wait for jobs before the Pi session is initialized.", {}, true)
       }
 
       try {
+        const invocation = invocationFor(core, board, parentSessionId)
         const result = await waitForJobs({
           core,
           board,
           parentSessionId,
+          invocation,
           jobIds: params.jobIds,
           timeoutMs: params.timeoutMs,
           signal,
@@ -152,7 +321,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
         return textResult(result.text, result.details)
       } catch (error) {
         return textResult(
-          error.message,
+          sanitizeHostError(core, error),
           {
             reason: "invalid-jobs",
             persistence: board.persistence,
@@ -166,5 +335,5 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     },
   })
 
-  return ["subagent", "parallel_status", "cancel_task", "wait_for_jobs"]
+  return ["subagent", "parallel_status", "cancel_task", "read_artifact", "wait_for_jobs"]
 }

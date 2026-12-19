@@ -33,10 +33,19 @@ jobs:
           python -m venv .omagents/ci-venv
           ${{ github.workspace }}/.omagents/ci-venv/bin/python -m pip install jinja2
 
+      - name: Prepare offline release resources
+        run: |
+          npm run cache:seed
+          npm run cache:seal:offline
+
+      - name: Install pinned browser
+        env:
+          OMAGENTS_PLAYWRIGHT_WITH_DEPS: "1"
+        run: npm run browser:install
+
       - name: Verify and publish the aligned five-package release
         env:
           OMAGENTS_TEST_PYTHON: ${{ github.workspace }}/.omagents/ci-venv/bin/python
-          OMAGENTS_PLAYWRIGHT_WITH_DEPS: "1"
         run: node scripts/publish-all.js --execute
 
       - name: Create GitHub Release

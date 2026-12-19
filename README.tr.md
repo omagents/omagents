@@ -36,7 +36,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 npx @omagents/omagents-pi
 ```
 
-Kurulumdan sonra ortamı yeniden başlatın. `@omagents/core` bağımlılık olarak otomatik kurulur; **ayrı bir eklenti olarak kurmayın**. Mevcut sürüm adayı beş paketin tamamını **0.21.3** sürümünde hizalar.
+Kurulumdan sonra ortamı yeniden başlatın. `@omagents/core` bağımlılık olarak otomatik kurulur; **ayrı bir eklenti olarak kurmayın**. Mevcut sürüm adayı beş paketin tamamını **0.22.0** sürümünde hizalar.
 
 Python tabanlı beceriler için PATH üzerinde Python 3.11+ bulunmalıdır. DSH, Node.js `^24.22.3 || >=26.13.1` ve DSH `>=0.3.0-rc.3 <0.3.1-0` gerektirir. Pi için Pi `>=1.10.0 <2` gerekir.
 
@@ -105,12 +105,13 @@ OpenCode, DSH ve Pi; kompakt rehberli yönlendirme ile güncel Board/durum rehbe
 | **Superpowers**                           | Beyin fırtınası, TDD, sistematik hata ayıklama, planlar, kod inceleme, worktree'ler ve doğrulama                                               |
 | **Derin Araştırma (Deep Research)**       | Katı bütçeli `auto`/`quick`/`standard`/`deep` modları, lease ile güvenli devam, kaynak destekli kanıt, deterministik audit ve Jinja2 raporları |
 | **Paralel Yürütme**                       | OpenCode, DSH ve Pi üzerinde paylaşılan Core yürütme modeliyle ortamın kendi arka plan ajanları                                                |
+| **Kalıcı Job Board**                      | Profil başına tek writer, kapsamlı `read_artifact` erişimi, türlendirilmiş sonuç kimliği ve açık kurtarma/desteklenmiyor durumları                |
 | **DSH Web Job Board**                     | Yerel React filtreleri, ayrıntılar, bildirim durumu, onaylı iptal, yeniden bağlanma ve sağlık görünümleri                                      |
 | **Pi Arka Plan Subagent'ları**            | Gerçek `pi` alt süreçleri, anında Job Board kimlikleri, iptal yükseltmesi ve yeniden başlatma uzlaştırması                                     |
 | **Yerleşik MCP'ler**                      | agentmemory, codegraph, context7, websearch/keenable/youdotcom ve github/grep_app                                                              |
 | **Python Araçları**                       | Mevcut bir projenin `.venv` ortamını değiştirmeden kalıcı ajan tabanı ve isteğe bağlı proje katmanları                                         |
 | **Belge ve Web Araçları**                 | MarkItDown dönüştürme, OfficeCLI belgeleri ve Playwright veri kazıma (scraping)                                                                |
-| **Kod Zekâsı**                            | Ortam sağladığında yerel LSP, MCP üzerinden codegraph ve grep yedekli AST tabanlı arama/yeniden yazma                                          |
+| **Kod Zekâsı**                            | Paylaşılan yerel `lsp` aracı (Codex: `mcp__lsp__lsp`), önizleme öncelikli düzenleme, MCP üzerinden codegraph ve grep yedekli AST tabanlı arama/yeniden yazma |
 | **Hyperplan ve Refactor**                 | 0-3 yararlı bağımsız reviewer ile riske uyarlanmış plan incelemesi ve kanıta bağlı davranış koruyucu refactoring                               |
 
 ## Python Ortamları
@@ -144,13 +145,35 @@ Dispatch lease; task, attempt, dispatch ve yerel job kimliğini korur. Böylece 
 
 Bir task yalnızca kaynakla desteklenen kullanılabilir kanıtla veya attempted queries, bir neden ve bütçe içinde doğrulanmış search/fetch/elapsed `usage` içeren açık bir `no_evidence` sonucuyla tamamlanır. Deterministik audit, synthesis öncesinde kanıtı denetler; son doğrulama ise synthesis sonrasında citations, zorunlu sections, chart blocks ve checkpoint/run kimliğini denetler. Anlamsal çelişkileri, kaynak bağımsızlığını ve ek gap'leri dize karşılaştırması değil, üst model değerlendirir.
 
+### Güvenilen Research dispatch
+
+Pi ayrıca güvenilen research yolunu yerel araçlar olarak sunar: `research_create_run` geçerli proje kökü içinde tam bir run kimliği kaydeder, `research_seal_run` kurallı plan baytlarını mühürler, `research_dispatch` anahtarlı bir arka plan alt sürecinde tek bir değişmez action başlatır ve `research_status` iş başlatmadan kayıt ile attempt durumunu okur. Completion export, güvenilen alımdan önce findings ve kanıtı yeniden doğrular ve deterministik bir artifact kimliğiyle türlendirilmiş sonuç kaydeder; yinelenen dispatch özgün attempt'i yeniden kullanır ve yalnızca yetkili terminal sonuç yeni bir generation açar. OpenCode ve DSH, `research_dispatch` aracını yalnızca açık bir `unsupported` yeteneği olarak sunar; çünkü model tarafından çağrılan subagent yüzeyleri kalıcı başlatma öncesi bariyeri kanıtlayamaz. Yukarıdaki normal deep-research akışı değişmez.
+
+Güvenilen kayıtlı okumalar, kanıt ve mühürlenmiş plan baytlarını descriptor-göreli ata okumalarıyla sabitlediğinde yalnızca Linux'ta çalışır: JavaScript okuyucusu Linux `/proc/self/fd` gerektirir ve Python kayıtlı okumaları ata sabitlemesi mümkün olmadığında (Windows dahil) kapalı başarısız olur. Bu nedenle macOS ve Windows'ta güvenilen kayıtlı yol `unsupported` döndürür; kayıt/status mevcut durumu bildirebilir, ancak sabitlenmiş okuma gerektiren completion alımı kullanılamaz. Kayıtlı olmayan eski deep-research tek FD geri dönüşünü korur ve değişmez.
+
+### Board sahipliği ve kapsamlı sonuçlar
+
+Her kalıcı profil Board'unun tam olarak bir owner'ı vardır ve bu, Core tenure dizini olarak alınır. Tenure'ı alan runtime kalıcı yazıcıdır. DSH, süreç içinde profil yolu başına tek bir referans sayımlı singleton kullanır; böylece ikinci bir loader çekişmeden aynı Board'a katılır. Tenure'ı alamayan runtime — genellikle başka bir süreç veya singleton'a katılmayan aynı süreçteki bir ortam — yalnızca kendi unkeyed child'ları için örnek yerel bellek içi Board tutar ve sınırlı inline sonuç döndürür; paylaşılan Board'a yazmaz, paylaşılan artifact yazmaz veya GC yapmaz, keyed ya da research işi başlatmaz. Çökme, okunamayan owner dosyası veya belirsiz sahiplik kalıcı durumu salt okunur `recovery_required` yapar; bu rollout'ta otomatik stale lock/tenure kurtarması yoktur. Kurtarma, tüm olası writer'ların durduğunu operatorün doğruladığı bir bakım penceresinde tenure'ın açıkça temizlenmesini gerektirir. Pi önce eski `job-board.lock` dosyasını, sonra aynı `profile-tenure` dizinini alır ve ters sırada bırakır; yalnızca iki kilit birlikte kalıcı yazıcı yapar ve yalnızca eski kilidi silmek tenure hatasından sonra kalıcılığı asla geri getirmez. Karışık sürümlü eşzamanlı writer'lar hiçbir ortamda desteklenmez.
+
+Sonuçlar artifact'lara opak ID ile başvurabilir; OpenCode, DSH ve Pi bunları `read_artifact` ile okur: offset'ler bayt tabanlıdır, tek çağrı en fazla 64 KiB döndürür, her çağrı job scope'unu yeniden denetler ve bulunmayan ile kapsam dışı ID'ler aynı not-found sonucunu verir. Türlendirilmiş sonuç content hash ile tanımlanır; bu nedenle aynı summary'ye sahip farklı payload yeniden iletilir ve eski summary onun üzerine yazmaz. Terminal durum, süreç ağacının geri kazanıldığını kanıtlamaz: Pi doğrudan leader kanıtını kaydeder ve descendant durumunu `unknown` olarak tutar.
+
+### Kod Zekâsı (LSP)
+
+Tüm ortamlar tek bir Core LSP motorunu paylaşır: OpenCode, DSH ve Pi'de yerel `lsp` aracı, Codex'te `mcp__lsp__lsp`. `diagnostics`, `definition`, `type_definition`, `implementation`, `references`, `hover`, `symbols`, `status`, `capabilities` ve `reload` ile birlikte önizleme öncelikli düzenleme eylemleri `format`, `rename`, `rename_file`, `code_actions` ve kalıcı işlem için `recovery` incelemesi sunar. İstekler principal, root veya grant taşımaz; yetki her zaman ortam oturumundan gelir.
+
+Sunucular `~/.omagents/lsp.json` (kullanıcı) veya `<project>/.omagents/lsp.json` (yalnızca güvenilen proje ve onaylanmış komutla) üzerinden tanımlanır. Doğrulanmış TypeScript 6.0.x ve 7.1.x düzenleri otomatik algılanır. Dil sunucusunun kendisi her zaman kullanıcı tarafından kurulur, asla indirilmez ve sunucu bulunmayan bir çalışma alanında ne araç ne de süreç oluşur. Okumalar çalışma alanıyla sınırlıdır ve sonuç kesinleşirken yeniden hash'lenir; böylece eski yanıt uydurulmak yerine bildirilir.
+
+Her yazma eylemi önce apply token içeren bir önizleme döndürür. Uygulamak için ayrıca tam olarak o önizlemeye bağlı ortam grantı ve ortamın kanıtladığı güvenli değişiklik yeteneği gerekir; ikisi birlikte yoksa apply, rollback ve recovery çalışma alanına dokunmadan `unsupported` döner ve yol tabanlı bir geri dönüş yoktur.
+
+Kayıt, `status` ve `capabilities` bir sunucunun çözüldüğü her yerde kullanılabilir. Çalışma alanı belgelerini okuması veya yeniden hash'lemesi gereken eylemler — gezinme, hover, symbols, tanılama doğrulaması, reload senkronizasyonu ve her düzenleme önizlemesi veya uygulaması — descriptor-göreli secure read gerektirir ve JavaScript motoru bunu yalnızca Linux'ta (`/proc/self/fd`) sağlar; macOS ve Windows'ta bu eylemler yol denetimine geri dönmeden `unsupported` döndürür. Düzenlemeleri uygulamak ayrıca yalnızca Linux'a özgü secure mutation ilkelini ve bant dışı grant gerektirir. Codex aynı motora eklenti önbelleğine kopyalanan stdio MCP sunucusuyla ulaşır ve aracı yalnızca ortam "bir stdio bağlantısı tam olarak bir oturuma hizmet eder" diye açıkça beyan ettiğinde, oturum rolü ve kurallı çalışma alanı köküyle birlikte sunar. Varsayılan yükleyici bu kanıtı sağlamaz; bu nedenle Codex, ortam sağlayana kadar kapalı başarısız kalır.
+
 ## Beceriler ve MCP Sunucuları
 
 16 OmAgents becerisi şunlardır:
 
 `deep-research`, `privilege-escalation`, `agents-python-tools`, `markitdown-converter`, `officecli`, `playwright-web-scraping`, `init-deep`, `remove-ai-slops`, `remove-deadcode`, `github-triage`, `tech-debt-audit`, `ast-grep`, `work-with-pr`, `pre-publish-review`, `hyperplan` ve `refactor`.
 
-Tanılamada deterministik bağımsız doctor/health CLI'leri kullanılır: OpenCode için `omagents-doctor`, Codex için `omagents-codex-doctor`, DSH için `omagents-dsh-doctor` ve Pi için `omagents-pi-doctor`. Varsayılan olarak salt okunur ve çevrimdışıdırlar; `--json` yapılandırılmış sağlık çıktısı üretir, DSH ayrıca dışa aktarılmış yerel sağlık için `--runtime-health <path>` kabul eder. Model tarafından çağrılabilen bir tanılama becerisi gerekmez. Yerel arka plan yürütme, `/ps`, `parallel_status`, `cancel_task`, ortam sağladığında LSP ve MCP üzerinden codegraph, özel bir yönlendirme becerisi olmadan doğrudan kullanılabilir.
+Tanılamada deterministik bağımsız doctor/health CLI'leri kullanılır: OpenCode için `omagents-doctor`, Codex için `omagents-codex-doctor`, DSH için `omagents-dsh-doctor` ve Pi için `omagents-pi-doctor`. Varsayılan olarak salt okunur ve çevrimdışıdırlar; `--json` yapılandırılmış sağlık çıktısı üretir, DSH ayrıca dışa aktarılmış yerel sağlık için `--runtime-health <path>` kabul eder. Model tarafından çağrılabilen bir tanılama becerisi gerekmez. Yerel arka plan yürütme, `/ps`, `parallel_status`, `cancel_task`, paylaşılan `lsp` aracı ve MCP üzerinden codegraph, özel bir yönlendirme becerisi olmadan doğrudan kullanılabilir.
 
 Superpowers, 15 ek süreç becerisi sunar. Core; kontrol akışının farklılaştığı yerlerde ortama özel tam geçersiz kılmalar kullanarak paylaşılan becerileri `opencode-v1`, `opencode-v2`, `codex`, `dsh` ve `pi` için işler. Superpowers becerileri için her `docs/superpowers` dokümantasyon kökü, sonraki tüm dizinler korunarak `docs` olarak işlenir (örneğin `docs/specs/` ve `docs/plans/`). İşlenen her Superpowers becerisine bir dokümantasyon yolu notu da eklenir: düzleştirme öncesi eski dizin ağacı salt okunur geçmiş sayılır ve yeni belgeler her zaman düzleştirilmiş `docs/` yollarına yazılır. Mevcut belgeler asla otomatik olarak yeni yapıya geçirilmez, taşınmaz veya silinmez. OpenCode V2, DSH ve Pi, `background` argümanı olmadan yerel `subagent` semantiğini kullanır.
 
@@ -217,7 +240,7 @@ Pi paketi `subagent`, `wait_for_jobs`, `parallel_status`, `cancel_task` ve `/ps`
 
 `wait_for_jobs`, geçerli oturumun işlerini bekler; varsayılan zaman aşımı 120000 milisaniyedir ve `settled`, `timeout`, `aborted` veya `no-active` döndürür. Zaman aşımı alt görevin başarısız olduğu anlamına gelmez. Board değişiklikleri ve 15 saniyelik heartbeat, partial result ile araç satırını günceller; bu güncellemeler konuşmaya girmez ve sonuç gövdeleri yine Board note ile iletilir. Beklemeyi durdurmak alt süreçleri iptal etmez. Açık bir join için kullanabilir veya TUI turunu bitirip wake-on-idle mekanizmasının iş akışını sürdürmesini sağlayabilirsiniz. Yerel `agent_start`/`agent_settled`, yalnızca pending outcomes bulunan boştaki TUI ebeveyne tek bir yinelenmeyen hafif `omagents-board-wakeup` gönderir; iletide sonuç gövdeleri değil yalnızca takma adlar ve durumlar bulunur. Meşgul veya bekleyen ebeveynler normal Board note kullanır; TUI olmayan oturumlar ve başlangıç uzlaştırması otomatik olarak uyandırmaz. `sleep` ile yoklama her zaman yasaktır.
 
-Gerçek alt süreç sonucu tamamlanmayı belirler; yalnızca hareketsizlik bir görevi tamamlanmış olarak işaretlemez. Bir alt süreç açık `OMAGENTS_PI_TASK_TIMEOUT_MS` son tarihi (varsayılan bir saat; sıfır veya negatif devre dışı bırakır) içinde sonuç üretmezse `CHILD_TIMEOUT` ile başarısız olarak kaydedilir: son tarihte `SIGTERM` gönderilir, beş saniye sonra `SIGKILL` gelir. İptal `SIGTERM` gönderir, beş saniye sonra `SIGKILL` seviyesine yükselir ve alt süreç çıkana kadar `cancelling` durumunda kalır; yalnızca iptalin kabul edilmesi `cancelled` anlamına gelmez. Her profile için tek bir kalıcı yazıcı vardır: Job Board açılırken `omagents/job-board.lock` alınır ve ikinci canlı Pi süreci yalnızca kendi işleri için bellekte bir Board tutar, profile dosyasını uzlaştırmaz veya üzerine yazmaz; kilidin sahibi yoksa devralınır. Kilit atomik olarak yayınlanır; config dizini yazılamıyorsa aynı bellekteki Board'a geri dönülür. Üst sürecin yeniden başlatılması tamamlanmamış işleri `interrupted` olarak uzlaştırır; OmAgents eski bir sürece asla yeniden bağlanmaz veya başarı çıkarsamaz. Pi'de acknowledgement sınırı yoktur; terminal sonuçlar bir kez eklenir ve `injected` kalır. `parallel_status` yetkili ve eksiksiz okumadır.
+Gerçek alt süreç sonucu tamamlanmayı belirler; yalnızca hareketsizlik bir görevi tamamlanmış olarak işaretlemez. Bir alt süreç açık `OMAGENTS_PI_TASK_TIMEOUT_MS` son tarihi (varsayılan bir saat; sıfır veya negatif devre dışı bırakır) içinde sonuç üretmezse `CHILD_TIMEOUT` ile başarısız olarak kaydedilir: son tarihte `SIGTERM` gönderilir, beş saniye sonra `SIGKILL` gelir. İptal `SIGTERM` gönderir, beş saniye sonra `SIGKILL` seviyesine yükselir ve alt süreç çıkana kadar `cancelling` durumunda kalır; yalnızca iptalin kabul edilmesi `cancelled` anlamına gelmez. Her profile için tek bir kalıcı yazıcı vardır: Job Board açılırken önce eski `omagents/job-board.lock`, sonra Core'un `omagents/profile-tenure` dizini alınır ve ikisi ters sırada bırakılır. Eski kilit sahibi yoksa devralınabilir, ancak bu tek başına kalıcılığı geri getirmez: kalan veya okunamayan bir Core tenure varsa, tüm writer'ların durduğu sakin bir bakım penceresini operator doğrulayıp tenure'ı açıkça temizleyene kadar Board salt okunur `recovery_required` durumunda kalır; yalnızca `job-board.lock` silmek kurtarma değildir. İki kilidi birlikte tutmayan ikinci canlı Pi süreci yalnızca kendi işleri için bellekte bir Board tutar, profile dosyasını uzlaştırmaz veya üzerine yazmaz. Config dizini yazılamıyorsa aynı bellekteki Board'a geri dönülür. Üst sürecin yeniden başlatılması tamamlanmamış işleri `interrupted` olarak uzlaştırır; OmAgents eski bir sürece asla yeniden bağlanmaz veya başarı çıkarsamaz. Pi'de acknowledgement sınırı yoktur; terminal sonuçlar bir kez eklenir ve `injected` kalır. `parallel_status` yetkili ve eksiksiz okumadır.
 
 ## Mimari
 
@@ -245,14 +268,20 @@ Depo; `packages/core`, `packages/opencode`, `packages/codex`, `packages/dsh` ve 
 # Tüm kök ve çalışma alanı testleri
 npm test
 
+# Çevrimdışı yaşam döngüsü değerlendirmesi (core, LSP navigation/recovery veya all)
+npm run test:eval -- --suite all
+
 # DSH derleme ve test
 npm run build --workspace @omagents/omagents-dsh && npm test --workspace @omagents/omagents-dsh
 
-# Paketlenmiş yapıt ve tarayıcı doğrulaması
+# Çevrimdışı cache seal'i doğrula, ardından paketlenmiş yapıt ve tarayıcı akışını doğrula
+npm run cache:seal:offline
 npm run pack:all
 npm run test:packed
 npm run test:browser
 ```
+
+Ağı yalnızca açık hazırlık komutları `npm run cache:seed` ve `npm run browser:install` kullanabilir. `npm run test:packed` mevcut bir çevrimdışı seal gerektirir ve bir bağımlılık veya fingerprint eksikse hemen başarısız olur; `npm run test:browser` yalnızca `OMAGENTS_PLAYWRIGHT_EXECUTABLE` veya önceden hazırlanmış sabit Chromium'u kabul eder.
 
 Her sürüm tek bir hizalanmış sürüm numarası kullanmalı ve beş paketin tamamını şu deterministik sırayla **birlikte derlemeli, test etmeli, paketlemeli ve yayımlamalıdır**:
 

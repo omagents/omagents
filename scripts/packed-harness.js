@@ -3,14 +3,16 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 import {
   ARTIFACT_ROOT,
   PACK_MANIFEST,
   PACKAGE_WORKSPACES,
   ROOT,
+  computeEvalsFingerprint,
   computeLockfileFingerprint,
+  computeSchemaFingerprint,
   computeSourceFingerprint,
   packAll,
   readPackManifest,
@@ -19,7 +21,8 @@ import {
 
 export const CLEAN_ROOM_SUMMARY = path.join(ARTIFACT_ROOT, "clean-room.json")
 export const OFFLINE_CACHE = path.join(ARTIFACT_ROOT, "offline-npm-cache")
-const CACHE_SEAL = path.join(OFFLINE_CACHE, "omagents-seed.json")
+export const CACHE_SEAL = path.join(OFFLINE_CACHE, "omagents-seed.json")
+export const OFFLINE_SEAL_SCHEMA_VERSION = 2
 export const DSH_VERSION = "0.3.0-rc.3"
 const MCP_NAMES = ["agentmemory", "codegraph", "context7", "grep_app"]
 
@@ -172,21 +175,25 @@ function resolveLockDependency(packages, fromKey, dependency) {
   return undefined
 }
 
-function productionClosureEntries(lock) {
-  const packages = lock.packages
-  const dshSource = JSON.parse(
-    fs.readFileSync(path.join(ROOT, "packages", "dsh", "package.json"), "utf8")
-  )
-  const roots = new Set([
-    "node_modules/@deepseek-ai/dsh",
-    "node_modules/@deepseek-ai/cordis-plugin-loader",
-    "node_modules/@deepseek-ai/dsh-typert-loader",
-  ])
-  for (const dependency of Object.keys(dshSource.dependencies)) {
-    if (dependency === "@omagents/core") continue
-    roots.add(`node_modules/${dependency}`)
-  }
+/**
+ * Test-only fixture roots. They are part of the lockfile but not of the packed
+ * production closure: the real TypeScript 6.0.3 / 7.1.2 servers and
+ * typescript-language-server are exercised by the Core LSP tests and the
+ * offline lifecycle evaluation. Both classes are seeded and verified together.
+ */
+export const TEST_FIXTURE_LOCK_ROOTS = Object.freeze([
+  "node_modules/typescript-language-server",
+  "node_modules/typescript-v6",
+  "node_modules/typescript-v7",
+])
 
+function lockEntryName(key, entry) {
+  return entry.name ?? packageNameFromLockKey(key)
+}
+
+function closureEntries(lock, rootKeys) {
+  const packages = lock.packages
+  const roots = new Set(rootKeys)
   const visited = new Set()
   const queue = [...roots]
   while (queue.length > 0) {
@@ -214,20 +221,51 @@ function productionClosureEntries(lock) {
   return [...visited].map((key) => ({
     key,
     entry: packages[key],
-    name: packageNameFromLockKey(key),
+    name: lockEntryName(key, packages[key]),
   }))
 }
 
-function productionDependencyClosure(lock) {
-  return productionClosureEntries(lock)
+function dependencyDescriptors(entries) {
+  return entries
     .filter(({ entry, name }) => name && entry.version && /^https?:/.test(entry.resolved ?? ""))
     .map(({ entry, name }) => ({
       name,
       version: entry.version,
       resolved: entry.resolved,
+      integrity: entry.integrity,
       spec: `${name}@${entry.version}`,
     }))
     .sort((a, b) => a.spec.localeCompare(b.spec))
+}
+
+function productionClosureEntries(lock) {
+  const roots = new Set([
+    "node_modules/@deepseek-ai/dsh",
+    "node_modules/@deepseek-ai/cordis-plugin-loader",
+    "node_modules/@deepseek-ai/dsh-typert-loader",
+  ])
+  // Every packed workspace contributes its declared production dependencies,
+  // including Core's pinned vscode protocol libraries, so the offline clean
+  // room can resolve the same closure the published tarballs require.
+  for (const workspace of PACKAGE_WORKSPACES) {
+    const manifestPath = path.join(ROOT, "packages", workspace.id, "package.json")
+    if (!fs.existsSync(manifestPath)) continue
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"))
+    for (const dependency of Object.keys(manifest.dependencies ?? {})) {
+      if (dependency.startsWith("@omagents/")) continue
+      roots.add(`node_modules/${dependency}`)
+    }
+  }
+  return closureEntries(lock, roots)
+}
+
+function productionDependencyClosure(lock) {
+  return dependencyDescriptors(productionClosureEntries(lock))
+}
+
+/** The locked test-fixture closure, seeded and verified alongside production. */
+export function testFixtureDependencyClosure(lock) {
+  return dependencyDescriptors(closureEntries(lock, TEST_FIXTURE_LOCK_ROOTS))
 }
 
 function writeCleanLock(directory, manifest, packed) {
@@ -272,49 +310,339 @@ function writeCleanLock(directory, manifest, packed) {
   fs.writeFileSync(path.join(directory, "package-lock.json"), `${JSON.stringify(lock, null, 2)}\n`)
 }
 
-export async function seedOfflineCache({ echo = true } = {}) {
-  const lockPath = path.join(ROOT, "package-lock.json")
+function dependencyList(dependencies) {
+  return dependencies.map(({ spec, resolved, integrity }) => ({ spec, resolved, integrity }))
+}
+
+/**
+ * Recompute the complete offline seal from the current lockfile and the
+ * versioned evidence. This is pure: it never touches the network or the cache.
+ */
+export function buildOfflineCacheSeal({ root = ROOT, dependencies, testDependencies } = {}) {
+  const lockPath = path.join(root, "package-lock.json")
   const lockBytes = fs.readFileSync(lockPath)
   const lock = JSON.parse(lockBytes.toString("utf8"))
-  const dependencies = productionDependencyClosure(lock)
-  const seal = {
-    schemaVersion: 1,
+  const resolvedDependencies = dependencies ?? productionDependencyClosure(lock)
+  return {
+    schemaVersion: OFFLINE_SEAL_SCHEMA_VERSION,
     lockSha256: hash(lockBytes),
-    dependencies: dependencies.map(({ spec, resolved }) => ({ spec, resolved })),
+    sourceSha256: computeSourceFingerprint(root),
+    schemaSha256: computeSchemaFingerprint(root),
+    evalsSha256: computeEvalsFingerprint(root),
+    // Production closure required by the packed clean room.
+    dependencies: dependencyList(resolvedDependencies),
+    // Test-only fixture closure (the pinned real LSP servers). It is always
+    // verified and seeded together with the production packages when the
+    // repository lockfile drives the seal. An explicit production closure keeps
+    // an empty test closure unless the caller declares one, so fixture-only
+    // harness tests remain independent of the LSP fixtures.
+    testDependencies: dependencyList(
+      testDependencies ?? (dependencies === undefined ? testFixtureDependencyClosure(lock) : [])
+    ),
   }
-  if (fs.existsSync(CACHE_SEAL)) {
-    const current = JSON.parse(fs.readFileSync(CACHE_SEAL, "utf8"))
-    if (JSON.stringify(current) === JSON.stringify(seal)) {
-      if (echo) console.log(`Offline npm cache is current (${dependencies.length} locked packages)`)
-      return { ...seal, reused: true }
+}
+
+function cacheIndexEntries(cacheDir) {
+  const indexRoot = path.join(cacheDir, "_cacache", "index-v5")
+  const entries = []
+  const walk = (directory) => {
+    let children
+    try {
+      children = fs.readdirSync(directory, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const child of children) {
+      const target = path.join(directory, child.name)
+      if (child.isDirectory()) {
+        walk(target)
+        continue
+      }
+      if (!child.isFile()) continue
+      let text
+      try {
+        text = fs.readFileSync(target, "utf8")
+      } catch {
+        continue
+      }
+      for (const line of text.split("\n")) {
+        const tab = line.indexOf("\t")
+        if (tab < 0) continue
+        try {
+          const entry = JSON.parse(line.slice(tab + 1))
+          if (entry && typeof entry.key === "string") {
+            entries.push({ key: entry.key, integrity: entry.integrity })
+          }
+        } catch {
+          // A partially written cacache index entry is not evidence.
+        }
+      }
+    }
+  }
+  walk(indexRoot)
+  return entries
+}
+
+function sealError(code, message) {
+  const error = new Error(message)
+  error.code = code
+  return error
+}
+
+/**
+ * Validate one seal document against the expected fingerprints/dependencies and
+ * the actual offline cache index. It only reads local files.
+ */
+export function verifySealDocument(seal, { cacheDir = OFFLINE_CACHE, expected } = {}) {
+  if (!seal || seal.schemaVersion !== OFFLINE_SEAL_SCHEMA_VERSION) {
+    throw sealError(
+      "ERR_OFFLINE_CACHE_SEAL_STALE",
+      `Offline cache seal schemaVersion must be ${OFFLINE_SEAL_SCHEMA_VERSION}; run npm run cache:seed`
+    )
+  }
+  if (!Array.isArray(seal.dependencies) || !Array.isArray(seal.testDependencies)) {
+    throw sealError("ERR_OFFLINE_CACHE_SEAL_STALE", "Offline cache seal has no dependency list")
+  }
+  if (expected !== undefined) {
+    for (const field of ["lockSha256", "sourceSha256", "schemaSha256", "evalsSha256"]) {
+      if (seal[field] !== expected[field]) {
+        const label = field.replace(/Sha256$/, "")
+        throw sealError(
+          "ERR_OFFLINE_CACHE_SEAL_STALE",
+          `Offline cache seal is stale: ${label} fingerprint changed; run npm run cache:seed`
+        )
+      }
+    }
+    const sealDependencies = JSON.stringify(dependencyList(seal.dependencies))
+    const expectedDependencies = JSON.stringify(dependencyList(expected.dependencies ?? []))
+    const sealTestDependencies = JSON.stringify(dependencyList(seal.testDependencies))
+    const expectedTestDependencies = JSON.stringify(dependencyList(expected.testDependencies ?? []))
+    if (
+      sealDependencies !== expectedDependencies ||
+      sealTestDependencies !== expectedTestDependencies
+    ) {
+      throw sealError(
+        "ERR_OFFLINE_CACHE_SEAL_STALE",
+        "Offline cache seal is stale: locked dependency closure changed; run npm run cache:seed"
+      )
     }
   }
 
-  fs.mkdirSync(OFFLINE_CACHE, { recursive: true })
-  const registry = new URL(dependencies[0]?.resolved ?? "https://registry.npmjs.org/").origin
-  if (echo) console.log(`Seeding ${dependencies.length} locked packages into ${OFFLINE_CACHE}`)
+  const entries = cacheIndexEntries(cacheDir)
+  const keys = new Set(entries.map((entry) => entry.key))
+  const integrities = new Set(
+    entries.map((entry) => entry.integrity).filter((value) => typeof value === "string")
+  )
+  const checked = [...seal.dependencies, ...seal.testDependencies]
+  const missing = checked.filter((dependency) => {
+    if (typeof dependency?.integrity === "string" && dependency.integrity.length > 0) {
+      // Integrity identifies the exact tarball content, so the check stays valid
+      // when npm rewrites registry hosts or mirror paths.
+      return !integrities.has(dependency.integrity)
+    }
+    if (typeof dependency?.resolved !== "string") return true
+    return !keys.has(`make-fetch-happen:request-cache:${dependency.resolved}`)
+  })
+  if (missing.length > 0) {
+    throw sealError(
+      "ERR_OFFLINE_CACHE_INCOMPLETE",
+      `Offline cache is incomplete; missing ${missing
+        .slice(0, 5)
+        .map((dependency) => dependency.spec)
+        .join(", ")}; run npm run cache:seed`
+    )
+  }
+  return {
+    dependencies: seal.dependencies.length,
+    testDependencies: seal.testDependencies.length,
+    checkedDependencies: checked.length,
+    cacheEntries: entries.length,
+  }
+}
+
+/**
+ * Network-free seal verification. Verification-only release steps call this,
+ * and every one of them fails fast when the seal or a cache entry is missing.
+ */
+export function verifyOfflineCacheSeal({
+  root = ROOT,
+  cacheDir = OFFLINE_CACHE,
+  sealPath = CACHE_SEAL,
+  expected,
+  echo = false,
+} = {}) {
+  if (!fs.existsSync(sealPath)) {
+    throw sealError(
+      "ERR_OFFLINE_CACHE_SEAL_MISSING",
+      `Offline cache seal is missing at ${sealPath}; run npm run cache:seed`
+    )
+  }
+  let seal
+  try {
+    seal = JSON.parse(fs.readFileSync(sealPath, "utf8"))
+  } catch (error) {
+    throw sealError(
+      "ERR_OFFLINE_CACHE_SEAL_STALE",
+      `Offline cache seal is unreadable (${error.message}); run npm run cache:seed`
+    )
+  }
+  const report = verifySealDocument(seal, {
+    cacheDir,
+    expected: expected ?? buildOfflineCacheSeal({ root }),
+  })
+  if (echo) {
+    console.log(
+      `Offline npm cache verified (${report.dependencies} locked packages, ${report.cacheEntries} cache entries)`
+    )
+  }
+  return report
+}
+
+/**
+ * Recompute the evidence fingerprints in an existing seal without any network
+ * access. The lockfile and dependency closure must already match the cached
+ * resources; a changed closure still requires an explicit `cache:seed` because
+ * new packages must be fetched. Verification-only steps keep using
+ * `verifyOfflineCacheSeal`, which never rewrites the seal.
+ */
+export function refreshOfflineCacheSeal({
+  root = ROOT,
+  cacheDir = OFFLINE_CACHE,
+  sealPath = CACHE_SEAL,
+  expected,
+  echo = false,
+} = {}) {
+  if (!fs.existsSync(sealPath)) {
+    throw sealError(
+      "ERR_OFFLINE_CACHE_SEAL_MISSING",
+      `Offline cache seal is missing at ${sealPath}; run npm run cache:seed`
+    )
+  }
+  let seal
+  try {
+    seal = JSON.parse(fs.readFileSync(sealPath, "utf8"))
+  } catch (error) {
+    throw sealError(
+      "ERR_OFFLINE_CACHE_SEAL_STALE",
+      `Offline cache seal is unreadable (${error.message}); run npm run cache:seed`
+    )
+  }
+  if (seal.schemaVersion !== OFFLINE_SEAL_SCHEMA_VERSION || !Array.isArray(seal.dependencies)) {
+    throw sealError(
+      "ERR_OFFLINE_CACHE_SEAL_STALE",
+      "Offline cache seal is stale; run npm run cache:seed"
+    )
+  }
+  const next = expected ?? buildOfflineCacheSeal({ root })
+  if (seal.lockSha256 !== next.lockSha256) {
+    throw sealError(
+      "ERR_OFFLINE_CACHE_SEAL_STALE",
+      "Offline cache seal is stale: the lockfile changed; run npm run cache:seed"
+    )
+  }
+  if (
+    JSON.stringify(dependencyList(seal.dependencies)) !==
+    JSON.stringify(dependencyList(next.dependencies))
+  ) {
+    throw sealError(
+      "ERR_OFFLINE_CACHE_SEAL_STALE",
+      "Offline cache seal is stale: the locked dependency closure changed; run npm run cache:seed"
+    )
+  }
+  if (
+    JSON.stringify(dependencyList(seal.testDependencies)) !==
+    JSON.stringify(dependencyList(next.testDependencies ?? []))
+  ) {
+    throw sealError(
+      "ERR_OFFLINE_CACHE_SEAL_STALE",
+      "Offline cache seal is stale: the test fixture closure changed; run npm run cache:seed"
+    )
+  }
+  const refreshedSeal = {
+    ...next,
+    sourceSha256: next.sourceSha256,
+    schemaSha256: next.schemaSha256,
+    evalsSha256: next.evalsSha256,
+  }
+  const changed = ["sourceSha256", "schemaSha256", "evalsSha256"].some(
+    (field) => seal[field] !== refreshedSeal[field]
+  )
+  if (changed) {
+    fs.mkdirSync(path.dirname(sealPath), { recursive: true })
+    const temporary = `${sealPath}.${process.pid}.tmp`
+    fs.writeFileSync(temporary, `${JSON.stringify(refreshedSeal, null, 2)}\n`)
+    fs.renameSync(temporary, sealPath)
+  }
+  const report = verifySealDocument(refreshedSeal, { cacheDir, expected: refreshedSeal })
+  if (echo) {
+    console.log(
+      changed
+        ? `Offline cache seal refreshed (${report.dependencies} locked packages)`
+        : `Offline cache seal is current (${report.dependencies} locked packages)`
+    )
+  }
+  return { ...report, refreshed: changed }
+}
+
+/**
+ * Explicit network preparation. It is the only cache command allowed to fetch
+ * from a registry; every verification path uses verifyOfflineCacheSeal instead.
+ */
+export async function seedOfflineCache({
+  root = ROOT,
+  cacheDir = OFFLINE_CACHE,
+  sealPath = CACHE_SEAL,
+  dependencies,
+  testDependencies,
+  echo = true,
+  runNpm: runNpmCommand = runNpm,
+} = {}) {
+  const seal = buildOfflineCacheSeal({ root, dependencies, testDependencies })
+  if (dependencies === undefined && testDependencies === undefined && fs.existsSync(sealPath)) {
+    try {
+      // Evidence-only changes (schemas, evals, gate scripts) never require a
+      // network fetch; the seal is refreshed and the existing cache verified.
+      refreshOfflineCacheSeal({ root, cacheDir, sealPath, expected: seal, echo: false })
+      if (echo)
+        console.log(`Offline npm cache is current (${seal.dependencies.length} locked packages)`)
+      return { ...seal, reused: true }
+    } catch {
+      // A changed lockfile/closure or missing cache entry is reseeded by this
+      // explicit command.
+    }
+  }
+
+  const allDependencies = [...seal.dependencies, ...seal.testDependencies]
+  fs.mkdirSync(cacheDir, { recursive: true })
+  const registry = new URL(allDependencies[0]?.resolved ?? "https://registry.npmjs.org/").origin
+  if (echo) {
+    console.log(
+      `Seeding ${seal.dependencies.length} production and ${seal.testDependencies.length} test locked packages into ${cacheDir}`
+    )
+  }
   let cursor = 0
   const failures = []
-  const workers = Array.from({ length: Math.min(8, dependencies.length) }, async () => {
-    while (cursor < dependencies.length) {
+  const workers = Array.from({ length: Math.min(8, allDependencies.length) }, async () => {
+    while (cursor < allDependencies.length) {
       const index = cursor++
-      const dependency = dependencies[index]
+      const dependency = allDependencies[index]
       try {
-        await runNpm(
-          ["cache", "add", dependency.spec, "--cache", OFFLINE_CACHE, "--registry", registry],
+        await runNpmCommand(
+          ["cache", "add", dependency.spec, "--cache", cacheDir, "--registry", registry],
           { env: { ...process.env, npm_config_audit: "false", npm_config_fund: "false" } }
         )
       } catch (error) {
         failures.push(`${dependency.spec}: ${error.message}`)
       }
       if (echo && (index + 1) % 50 === 0) {
-        console.log(`  seeded ${index + 1}/${dependencies.length}`)
+        console.log(`  seeded ${index + 1}/${allDependencies.length}`)
       }
     }
   })
   await Promise.all(workers)
   assert.deepEqual(failures, [], `Unable to seed the offline npm cache\n${failures.join("\n")}`)
-  fs.writeFileSync(CACHE_SEAL, `${JSON.stringify(seal, null, 2)}\n`)
+  fs.mkdirSync(path.dirname(sealPath), { recursive: true })
+  fs.writeFileSync(sealPath, `${JSON.stringify(seal, null, 2)}\n`)
   return { ...seal, reused: false }
 }
 
@@ -458,7 +786,10 @@ export async function prepareCleanRoom({ pack = false, echo = true } = {}) {
   pruneStaleCleanRooms({ keep: previousRoot ? [previousRoot] : [] })
   if (pack || !fs.existsSync(PACK_MANIFEST)) await packAll({ echo })
   const packed = readPackManifest()
-  const cache = await seedOfflineCache({ echo })
+  // Verification only: packing and installing never seed the cache. A missing
+  // or stale seal fails before any install attempt instead of silently
+  // reaching for the network.
+  const cache = verifyOfflineCacheSeal({ echo })
   const cleanRoot = createCleanRoomRoot()
   const home = path.join(cleanRoot, "home")
   const hostProject = path.join(cleanRoot, "hosts")
@@ -527,7 +858,10 @@ export async function prepareCleanRoom({ pack = false, echo = true } = {}) {
     clientArtifact,
     nodeExecPath: process.execPath,
     prepareScriptsRun: hostInstall.prepareScriptsRun + dshInstall.prepareScriptsRun,
-    offlineCacheReused: cache.reused,
+    offlineCacheVerified: true,
+    offlineCacheDependencies: cache.dependencies,
+    offlineCacheTestDependencies: cache.testDependencies,
+    offlineCacheCheckedDependencies: cache.checkedDependencies,
     packed,
   }
   fs.mkdirSync(ARTIFACT_ROOT, { recursive: true })
@@ -548,7 +882,7 @@ export function readCleanRoom({ current = true } = {}) {
       summary.sourceSha256 !== packed.sourceSha256 ||
       summary.sourceSha256 !== computeSourceFingerprint()
     ) {
-      throw new Error("Package source or built artifacts changed since the clean-room install")
+      throw new Error("Package source or the pack manifest changed since the clean-room install")
     }
     if (summary.lockfileSha256 !== packed.lockfileSha256) {
       throw new Error("The pack manifest's dependency lock is stale")
@@ -577,4 +911,26 @@ export function assertInsideCleanRoom(summary, resolvedPath) {
   assert.ok(real.startsWith(`${clean}${path.sep}`), `${real} is outside ${clean}`)
   assert.ok(!real.startsWith(`${ROOT}${path.sep}`), `${real} resolves into repository source`)
   return real
+}
+
+const CLI_USAGE = "usage: node scripts/packed-harness.js [--seed|--seal-offline]"
+
+const isPackedHarnessCli =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+
+if (isPackedHarnessCli) {
+  const mode = process.argv[2]
+  try {
+    if (mode === "--seed") {
+      await seedOfflineCache({ echo: true })
+    } else if (mode === "--seal-offline") {
+      refreshOfflineCacheSeal({ echo: true })
+    } else {
+      console.error(CLI_USAGE)
+      process.exitCode = 1
+    }
+  } catch (error) {
+    console.error(error.stack || error.message)
+    process.exitCode = 1
+  }
 }

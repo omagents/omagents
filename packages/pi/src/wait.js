@@ -75,15 +75,17 @@ export async function waitForJobs({
   core,
   board,
   parentSessionId,
+  invocation,
   jobIds,
   timeoutMs,
   signal,
   onUpdate,
   timers = globalThis,
 }) {
-  if (!core?.buildParallelStatus) throw new TypeError("waitForJobs requires Core presenters")
+  if (!core?.buildScopedJobStatus) throw new TypeError("waitForJobs requires Core presenters")
   if (!board?.board) throw new TypeError("waitForJobs requires a Pi Board adapter")
   if (!parentSessionId) throw new TypeError("waitForJobs requires a parent session")
+  if (!invocation) throw new Error("Cannot wait for jobs without a scoped host invocation")
 
   const clock = timerApi(timers)
   const timeout = clampTimeout(timeoutMs)
@@ -95,7 +97,8 @@ export async function waitForJobs({
   let coalesce
   let abortHandler
 
-  const readStatus = () => core.buildParallelStatus(board.board, { parentSessionId })
+  const readStatus = () =>
+    core.buildScopedJobStatus(board.board, invocation, { now: board.board.now() })
 
   const readDetails = (reason) => {
     const status = readStatus()
@@ -139,26 +142,19 @@ export async function waitForJobs({
     const initial = readStatus()
     if (Array.isArray(jobIds)) {
       const missing = []
-      const foreign = []
       const seen = new Set()
       for (const idOrAlias of jobIds) {
         const job = board.board.get(idOrAlias)
-        if (!job) {
+        // Unknown and invisible identities share exactly one not-found outcome.
+        if (!job || !core.isJobAuthorized(job, invocation)) {
           missing.push(idOrAlias)
-        } else if (job.parentSessionId !== parentSessionId) {
-          foreign.push(idOrAlias)
         } else if (!seen.has(job.id)) {
           seen.add(job.id)
           selectedIds.push(job.id)
         }
       }
-      if (missing.length > 0 || foreign.length > 0) {
-        const problems = []
-        if (missing.length > 0) problems.push(`unknown job IDs: ${missing.join(", ")}`)
-        if (foreign.length > 0) {
-          problems.push(`jobs belong to another parent session: ${foreign.join(", ")}`)
-        }
-        throw new Error(`Cannot wait for ${problems.join("; ")}`)
+      if (missing.length > 0) {
+        throw new Error(`Cannot wait for unknown job IDs: ${missing.join(", ")}`)
       }
     } else {
       for (const job of initial.tasks) {

@@ -31,7 +31,7 @@ const PARENT_SESSION_ID = "agent-loop-parent"
 
 function createBoard() {
   let nextId = 0
-  return new JobBoard({
+  return new JobBoard({ profileId: "default",
     clock: () => 1_000,
     idGenerator: () => `boundary-job-${++nextId}`,
   })
@@ -129,7 +129,10 @@ test("a recovered outcome survives the real AgentLoop two-pass assembly and ackn
   await seedStore.save({ version: 1, revision: seed.revision, jobs: seed.list() })
   await seedStore.close()
 
-  const board = await JobBoard.open({ store: new JsonJobStore({ filePath }) })
+  const board = await JobBoard.open({
+    store: new JsonJobStore({ filePath }),
+    profileId: "default",
+  })
   const recovered = board.get(seeded.id)
   const isolated = board.get(otherParent.id)
   assert.equal(recovered.executionState, "completed")

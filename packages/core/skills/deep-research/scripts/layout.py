@@ -6,7 +6,7 @@ import json
 import os
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -35,6 +35,7 @@ class ResearchLayout:
     run_dir: Path
     storage_dir: Path
     legacy: bool
+    registration_path: Path | None = None
 
     @classmethod
     def resolve(
@@ -413,3 +414,92 @@ def _slug(value: str) -> str:
     )
     slug = re.sub(r"[^a-z0-9]+", "-", ascii_value.lower()).strip("-")
     return slug or "research"
+
+
+_REGISTERED_RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def resolve_registered_layout(
+    registration: dict, *, registration_path: Path | None = None
+) -> "ResearchLayout":
+    """Resolve the exact identity from a profile-owned run registration.
+
+    A registered run never re-derives its run id from a workspace slug. The
+    caller is trusted host code that already authorized the registration; this
+    function only canonicalizes paths and keeps the registered identity intact.
+    """
+    if not isinstance(registration, dict):
+        raise LayoutError("A registered layout requires a registration object")
+    run_id = registration.get("runId", registration.get("run_id"))
+    if not isinstance(run_id, str) or _REGISTERED_RUN_ID.fullmatch(run_id) is None:
+        raise LayoutError("A registered layout requires a path-safe run id")
+    workspace_value = registration.get("workspace")
+    project_value = registration.get("projectRoot", registration.get("project_root"))
+    if not isinstance(workspace_value, str) or not workspace_value.strip():
+        raise LayoutError("A registered layout requires a workspace")
+    if not isinstance(project_value, str) or not project_value.strip():
+        raise LayoutError("A registered layout requires a project root")
+    legacy = registration.get("legacy") is True
+
+    project_root = _resolve_workspace_physical(Path(project_value))
+    workspace_path = Path(workspace_value)
+    if not workspace_path.is_absolute():
+        workspace_path = project_root / workspace_path
+    workspace_anchor = Path(os.path.abspath(workspace_path))
+    workspace_path = _resolve_workspace_physical(workspace_path)
+
+    _reject_internal_workspace_anchor(workspace_anchor, workspace_path)
+    _reject_existing_storage_overlap(workspace_anchor, workspace_path, project_root)
+
+    run_dir = project_root / ".omagents" / "deep-research" / run_id
+    loop_dir = project_root / ".omagents" / "loops"
+    if not legacy and any(
+        _identities_overlap(storage, (workspace_path,))
+        for storage in (run_dir, loop_dir)
+    ):
+        _raise_workspace_overlap(workspace_path)
+
+    return ResearchLayout(
+        project_root=project_root,
+        workspace=workspace_path,
+        run_id=run_id,
+        run_dir=run_dir,
+        storage_dir=workspace_path if legacy else run_dir,
+        legacy=legacy,
+        registration_path=registration_path,
+    )
+
+
+def read_registration_continuation(
+    registration_path: str | Path,
+) -> tuple[dict, Path]:
+    """Read one trusted host continuation through a pinned, no-follow descriptor."""
+    from artifact_result import secure_read_file
+
+    absolute = Path(os.path.abspath(Path(registration_path)))
+    pinned_root = (
+        absolute.parent.parent.parent
+        if absolute.parent.parent.name == "runs"
+        else absolute.parent
+    )
+    contents = secure_read_file(
+        absolute,
+        allowed_root=pinned_root,
+        max_bytes=64 * 1024,
+        label="Research registration",
+        require_pinned_parents=True,
+    )
+    try:
+        registration = json.loads(contents.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise LayoutError(f"Research registration is unreadable: {exc}") from exc
+    if not isinstance(registration, dict):
+        raise LayoutError("Research registration must be a JSON object")
+    declared = registration.get("runId")
+    if (
+        absolute.parent.parent.name == "runs"
+        and isinstance(declared, str)
+        and declared != absolute.parent.name
+    ):
+        raise LayoutError("Research registration does not match its run directory")
+    return registration, absolute

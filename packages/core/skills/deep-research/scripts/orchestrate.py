@@ -19,6 +19,7 @@ Phases:
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -918,6 +919,13 @@ def pre_research_finalize(workspace: Path, layout: ResearchLayout) -> None:
 # Dispatch helpers
 # ---------------------------------------------------------------------------
 
+def _registration_arguments(layout: ResearchLayout) -> list[str]:
+    path = getattr(layout, "registration_path", None)
+    if path is None:
+        return []
+    return ["--registration", command_arg(path)]
+
+
 def _deep_research_invocation(layout: ResearchLayout, *args: str) -> str:
     """Return an absolute, shell-quoted invocation for the current shell."""
     invocation = " ".join(
@@ -926,6 +934,7 @@ def _deep_research_invocation(layout: ResearchLayout, *args: str) -> str:
             sys.executable,
             SCRIPTS_DIR / "deep_research.py",
             *args,
+            *_registration_arguments(layout),
         )
     )
     return f"& {invocation}" if os.name == "nt" else invocation
@@ -1163,9 +1172,10 @@ def _reconcile_pending_gap_identities(
 def _subagent_dispatch(
     tasks: list[dict[str, Any]], layout: ResearchLayout, date_str: str, year_str: str,
     plan: dict[str, Any], lease: dict[str, Any],
+    *, provider: str | None = None, lease_attempts: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Describe one child and its exact, independently completed assignments."""
-    provider = _search_provider()
+    provider = provider or _search_provider()
     budgets = plan.get("config", {}).get("budgets")
     query = str(plan.get("query", ""))
     items = plan.get("items", []) if isinstance(plan.get("items", []), list) else []
@@ -1176,7 +1186,10 @@ def _subagent_dispatch(
     }
     dispatch_id = lease["dispatch_id"]
     task_ids = [task["task_id"] for task in tasks]
-    attempts = {record["task_id"]: record["attempt"] for record in lease["leases"]}
+    attempts = (
+        dict(lease_attempts) if lease_attempts is not None
+        else {record["task_id"]: record["attempt"] for record in lease["leases"]}
+    )
 
     def build_prompt(host: str) -> str:
         lines = [
@@ -1313,7 +1326,10 @@ def _awaiting_dispatches(
 
 
 def output_dispatch_instructions(
-    tasks: list[dict[str, Any]], workspace: Path, layout: ResearchLayout
+    tasks: list[dict[str, Any]],
+    workspace: Path,
+    layout: ResearchLayout,
+    plan_bytes: bytes | None = None,
 ) -> None:
     """Lease and output bounded, duplicate-safe host-neutral child dispatch."""
     plan = _research_plan(layout)
@@ -1350,6 +1366,18 @@ def output_dispatch_instructions(
     selected = tasks_with_paths[: batch_size * items_per_agent]
     groups = [selected[index:index + items_per_agent] for index in range(0, len(selected), items_per_agent)]
     leases = create_attempts(layout, groups)
+    if getattr(layout, "registration_path", None) is not None:
+        # A registered run records the immutable semantic action for every leased
+        # group through the same exact layout, so export/ingestion never needs to
+        # re-derive an identity or re-read the plan from a different path.
+        sealed_bytes = plan_bytes if plan_bytes is not None else read_sealed_plan(layout.plan_path)
+        for lease in leases:
+            build_dispatch_action(
+                layout,
+                lease["dispatch_id"],
+                sealed_bytes,
+                lease_generation=int(lease.get("lease_generation", 1)),
+            )
     dispatches = [
         _subagent_dispatch(group, layout, date_str, year_str, plan, lease)
         for group, lease in zip(groups, leases)
@@ -1486,6 +1514,7 @@ def run_all(
     discover: bool = False,
     search_tools: str | None = None,
     items_per_agent: int | None = None,
+    layout: ResearchLayout | None = None,
 ) -> int:
     """Return a nonzero status for checked helper and layout failures."""
     try:
@@ -1493,6 +1522,7 @@ def run_all(
             query, workspace, template, resume, skip_pre_research,
             mode=mode, polish=polish, discover=discover,
             search_tools=search_tools, items_per_agent=items_per_agent,
+            layout=layout,
         )
     except LayoutError as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -1510,9 +1540,10 @@ def _run_all(
     discover: bool = False,
     search_tools: str | None = None,
     items_per_agent: int | None = None,
+    layout: ResearchLayout | None = None,
 ) -> int:
     """Run the full research pipeline with pause/resume support."""
-    layout = ResearchLayout.resolve(workspace)
+    layout = layout if layout is not None else ResearchLayout.resolve(workspace)
     if resume and not layout.orchestration_state_path.exists():
         print(
             f"Error: no orchestration checkpoint found for --resume in {layout.workspace}",
@@ -1694,6 +1725,7 @@ def _run_all(
                     plan_template,
                     resume=True,
                     skip_pre_research=True,
+                    layout=layout,
                 )
             _retire_scheduled_gap_round(plan, scheduled, layout)
 
@@ -1724,7 +1756,10 @@ def _run_all(
             state["loop"] = round_number
             save_state(layout, state)
             plan_template = state.get("template", template)
-            return run_all(query, workspace, plan_template, resume=True, skip_pre_research=True)
+            return run_all(
+                query, workspace, plan_template, resume=True,
+                skip_pre_research=True, layout=layout,
+            )
 
         state["phase"] = "merging"
         save_state(layout, state)
@@ -1842,9 +1877,208 @@ def _run_all(
     return 0
 
 
+DISPATCH_ACTION_SCHEMA_VERSION = 1
+DISPATCH_RENDERER_VERSION = "deep-research-dispatch-v1"
+
+
+def _sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _canonical_text(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _research_plan_from_bytes(plan_bytes: bytes) -> dict[str, Any]:
+    try:
+        plan = json.loads(plan_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise LayoutError(f"Sealed plan bytes are not one JSON object: {exc}") from exc
+    if not isinstance(plan, dict) or plan.get("version") != 2:
+        raise LayoutError("Sealed plan bytes must be a v2 plan object")
+    return plan
+
+
+def read_sealed_plan(path: str | Path, *, require_pinned_parents: bool = False) -> bytes:
+    from artifact_result import secure_read_file
+
+    target = Path(os.path.abspath(path))
+    pinned_root = (
+        target.parent.parent.parent
+        if target.parent.parent.name == "runs"
+        else target.parent
+    )
+    return secure_read_file(
+        target,
+        allowed_root=pinned_root,
+        label="Sealed research plan",
+        require_pinned_parents=require_pinned_parents,
+    )
+
+
+def _queue_tasks_for(layout: ResearchLayout, task_ids: list[str]) -> list[dict[str, Any]]:
+    from deep_research import _findings_path
+
+    state = _read_research_queue(layout.loop_state_path())
+    by_id = {row.get("task_id"): row for row in state.get("tasks", [])}
+    tasks: list[dict[str, Any]] = []
+    for task_id in task_ids:
+        row = by_id.get(task_id)
+        if row is None:
+            raise LayoutError(f"Task {task_id!r} is missing from the research queue")
+        output_path = _findings_path(layout, task_id)
+        tasks.append({
+            **row,
+            "output_path": str(output_path),
+            "output_path_quoted": command_arg(output_path),
+        })
+    return tasks
+
+
+def build_dispatch_action(
+    layout: ResearchLayout,
+    dispatch_id: str,
+    plan_bytes: bytes,
+    *,
+    lease_generation: int = 1,
+) -> dict[str, Any]:
+    """Build or return the immutable semantic action for one dispatch generation."""
+    from leases import _group_for, _read_store, read_action, record_action
+
+    store = _read_store(layout)
+    generation = int(lease_generation)
+    group = [
+        lease for lease in _group_for(store, dispatch_id)
+        if int(lease.get("lease_generation", 1)) == generation
+    ]
+    if not group:
+        raise LayoutError(
+            f"Dispatch {dispatch_id!r} has no leases for generation {generation}"
+        )
+    if any(lease.get("outcome") != "pending" for lease in group):
+        raise LayoutError(f"Dispatch {dispatch_id!r} generation {generation} is not pending")
+    existing = read_action(layout, dispatch_id, lease_generation)
+    if existing is not None:
+        provided_sha256 = hashlib.sha256(plan_bytes).hexdigest()
+        if existing.get("plan_sha256") != provided_sha256:
+            raise LayoutError(
+                f"Dispatch {dispatch_id!r} was prepared for different sealed plan bytes"
+            )
+        return {
+            **existing,
+            "launch_key": f"{dispatch_id}:{lease_generation}",
+            "leaseAttempts": existing["lease_attempts"],
+            "taskIds": sorted(existing["lease_attempts"]),
+            "launchKey": f"{dispatch_id}:{lease_generation}",
+            "planSha256": existing["plan_sha256"],
+        }
+    plan = _research_plan_from_bytes(plan_bytes)
+    plan_sha256 = hashlib.sha256(plan_bytes).hexdigest()
+    task_ids = sorted(lease["task_id"] for lease in group)
+    lease_attempts = {lease["task_id"]: int(lease.get("attempt", 1)) for lease in group}
+    tasks = _queue_tasks_for(layout, task_ids)
+    provider = _search_provider()
+    date_str = _current_date_string()
+    year_str = _current_year()
+    lease = {
+        "dispatch_id": dispatch_id,
+        "dispatched_at": group[0].get("dispatched_at"),
+        "task_ids": task_ids,
+        "leases": group,
+    }
+    dispatch = _subagent_dispatch(
+        tasks, layout, date_str, year_str, plan, lease,
+        provider=provider, lease_attempts=lease_attempts,
+    )
+    template = {
+        "schemaVersion": DISPATCH_ACTION_SCHEMA_VERSION,
+        "rendererVersion": DISPATCH_RENDERER_VERSION,
+        "searchProvider": provider,
+        "date": date_str,
+        "agent": "research",
+        "cwd": str(layout.project_root),
+        "taskIds": task_ids,
+        "prompts": dispatch["prompts"],
+        "webRoutes": dispatch["web_routes"],
+        "instructions": (
+            "Dispatch each listed assignment exactly once with the current host's native "
+            "asynchronous subagent mechanism. Bind the returned native job identity to the "
+            "dispatch attempt before completing or requeueing any assignment."
+        ),
+    }
+    action_digest = _sha256_text(_canonical_text(template))
+    lease_digest = _sha256_text(_canonical_text({
+        "dispatchId": dispatch_id,
+        "leaseGeneration": lease_generation,
+        "leaseAttempts": lease_attempts,
+        "taskIds": task_ids,
+    }))
+    action = record_action(
+        layout,
+        dispatch_id,
+        lease_generation,
+        template=template,
+        action_digest=action_digest,
+        plan_sha256=plan_sha256,
+        lease_digest=lease_digest,
+        lease_attempts=lease_attempts,
+        search_provider=provider,
+        date=date_str,
+    )
+    return {
+        **action,
+        "launch_key": f"{dispatch_id}:{lease_generation}",
+        "leaseAttempts": lease_attempts,
+        "lease_attempts": lease_attempts,
+        "taskIds": task_ids,
+        "task_ids": task_ids,
+        "launchKey": f"{dispatch_id}:{lease_generation}",
+        "planSha256": plan_sha256,
+    }
+
+
+def dispatch_ready(layout: ResearchLayout, plan_bytes: bytes) -> int:
+    """Initialize the exact run queue and lease the next batch from sealed bytes."""
+    if not layout.plan_path.exists():
+        raise LayoutError(f"Research plan is missing: {layout.plan_path}")
+    if not layout.loop_state_path().exists():
+        plan = _research_plan_from_bytes(plan_bytes)
+        init_loop_engine(plan.get("tasks", []), layout)
+        # The checkpoint keeps the registration-aware continuation available to
+        # later status/resume calls without re-deriving the run identity.
+        state = {
+            "phase": "dispatch",
+            "loop": 0,
+            "query": str(plan.get("query", "")),
+            "template": str(plan.get("config", {}).get("template", "survey")),
+            "workspace": str(layout.workspace),
+            "run_id": layout.run_id,
+            "mode": plan.get("config", {}).get("mode", "standard"),
+            "polish": False,
+            "started_at": now(),
+        }
+        save_state(layout, state)
+    pending = get_pending_tasks(layout)
+    if not pending:
+        print(json.dumps({
+            "action": "no_pending_tasks",
+            "run_id": layout.run_id,
+            "workspace": str(layout.workspace),
+        }, indent=2, ensure_ascii=True))
+        return 0
+    output_dispatch_instructions(
+        pending, layout.workspace, layout, plan_bytes=plan_bytes
+    )
+    return 0
+
+
 def get_status(workspace: Path) -> dict[str, Any]:
     """Check workspace state and return current status."""
-    layout = ResearchLayout.resolve(workspace)
+    return get_status_for_layout(ResearchLayout.resolve(workspace))
+
+
+def get_status_for_layout(layout: ResearchLayout) -> dict[str, Any]:
+    """Status for an already authorized layout (registered or derived)."""
     state = load_state(layout)
     if state is None:
         return {
@@ -1919,12 +2153,23 @@ def main() -> int:
     run_parser.add_argument("--search-tools", help="Comma-separated source selections (new run only)")
     run_parser.add_argument("--items-per-agent", type=int, help="Assignments per child (new run only)")
     run_parser.add_argument("--polish", action="store_true", help="Pause for optional narrative polishing (new run only)")
+    run_parser.add_argument("--registration", help="Trusted research registration continuation")
 
     # status
     status_parser = subparsers.add_parser("status", help="Check orchestration status")
     status_parser.add_argument("--workspace", "-w", required=True, help="Workspace directory")
+    status_parser.add_argument("--registration", help="Trusted research registration continuation")
 
     args = parser.parse_args()
+
+    registered_layout = None
+    if getattr(args, "registration", None):
+        from layout import read_registration_continuation, resolve_registered_layout
+
+        registration, registration_path = read_registration_continuation(args.registration)
+        registered_layout = resolve_registered_layout(
+            registration, registration_path=registration_path
+        )
 
     if args.command == "run-all":
         workspace = Path(args.workspace)
@@ -1962,11 +2207,15 @@ def main() -> int:
             resume=args.resume, skip_pre_research=args.skip_pre_research,
             mode=args.mode or "auto", polish=args.polish, discover=args.discover,
             search_tools=args.search_tools, items_per_agent=args.items_per_agent,
+            layout=registered_layout,
         )
 
     if args.command == "status":
         workspace = Path(args.workspace)
-        status = get_status(workspace)
+        if registered_layout is not None:
+            status = get_status_for_layout(registered_layout)
+        else:
+            status = get_status(workspace)
         print(json.dumps(status, indent=2, ensure_ascii=False))
         return 0
 

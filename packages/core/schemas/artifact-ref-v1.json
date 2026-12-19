@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://omagents.dev/schemas/artifact-ref-v1.json",
+  "title": "OmAgents ArtifactRef v1",
+  "description": "Public, opaque reference to one managed artifact. It never contains a physical path, URI, or owner.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "mediaType",
+    "sha256",
+    "sourceBytes",
+    "storedBytes",
+    "complete"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Deterministic SHA-256 of {schemaVersion, owner, importKey}."
+    },
+    "mediaType": { "type": "string", "minLength": 1 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "sourceBytes": {
+      "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 0 }]
+    },
+    "storedBytes": { "type": "integer", "minimum": 0 },
+    "complete": { "type": "boolean" }
+  }
+}

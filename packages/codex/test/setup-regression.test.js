@@ -128,6 +128,7 @@ function assertPrivateModes(codexHome) {
     path.join(root, "hooks"),
     path.join(root, "mcp-servers"),
     path.join(root, "mcp-servers", "search-proxy"),
+    path.join(root, "mcp-servers", "lsp"),
   ]
   for (const directory of privateDirectories) {
     assert.equal(fs.statSync(directory).mode & 0o777, 0o700, directory)

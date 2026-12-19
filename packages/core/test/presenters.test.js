@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import {
+  createInvocationContext,
   JobBoard,
   buildCapturedJobBoardContext,
   buildJobBoardContext,
@@ -15,6 +16,7 @@ function createHarness({ store } = {}) {
   const board = new JobBoard({
     clock: () => now,
     idGenerator: () => `job-${++nextId}`,
+    profileId: "profile-a",
     store,
   })
 
@@ -24,6 +26,18 @@ function createHarness({ store } = {}) {
       now = value
     },
   }
+}
+
+function invocation(parentSessionId = "parent-1") {
+  return createInvocationContext({
+    principal: {
+      host: "host-a",
+      profileId: "profile-a",
+      sessionId: "local",
+      kind: "local",
+    },
+    scope: { host: "host-a", profileId: "profile-a", parentSessionId },
+  })
 }
 
 function launch(overrides = {}) {
@@ -106,13 +120,13 @@ async function deliverEvent(board, event, number, { acknowledge = false } = {}) 
 test("empty presenters report no tasks without manufacturing context", () => {
   const { board } = createHarness()
 
-  const status = buildParallelStatus(board)
+  const status = buildParallelStatus(board, invocation())
   assert.equal(status.total, 0)
   assert.equal(status.message, "No background tasks found.")
   assert.deepEqual(status.tasks, [])
-  assert.equal(buildPsText(board), "No background tasks.")
-  assert.equal(buildPsText(board, { parentSessionId: "parent-1" }), "No background tasks.")
-  assert.equal(buildJobBoardContext(board, "parent-1"), "")
+  assert.equal(buildPsText(board, invocation()), "No background tasks.")
+  assert.equal(buildPsText(board, invocation("parent-1")), "No background tasks.")
+  assert.equal(buildJobBoardContext(board, invocation("parent-1")), "")
 })
 
 test("parallel status serializes Core states, scope, revisions, and elapsed time", () => {
@@ -129,9 +143,9 @@ test("parallel status serializes Core states, scope, revisions, and elapsed time
   board.markTerminal(completed.id, { state: "completed", resultSummary: "done" })
   setNow(6_000)
 
-  const status = buildParallelStatus(board, { parentSessionId: "parent-1" })
+  const status = buildParallelStatus(board, invocation("parent-1"))
 
-  assert.equal(status.revision, board.revision)
+  assert.match(status.scopeProjectionHash, /^[0-9a-f]{64}$/)
   assert.equal(status.total, 2)
   assert.equal(status.running, 1)
   assert.equal(status.cancelling, 0)
@@ -145,19 +159,20 @@ test("parallel status serializes Core states, scope, revisions, and elapsed time
   const runningStatus = status.tasks.find((task) => task.id === running.id)
   const completedStatus = status.tasks.find((task) => task.id === completed.id)
   assert.equal(runningStatus.host, "host-a")
-  assert.equal(runningStatus.hostTaskId, "host-task-1")
+  assert.equal(runningStatus.hostTaskId, undefined)
   assert.equal(runningStatus.parentSessionId, "parent-1")
   assert.equal(runningStatus.executionState, "running")
   assert.equal(runningStatus.elapsedSeconds, 5)
   assert.equal(runningStatus.state, undefined)
   assert.equal(runningStatus.task_id, undefined)
+  assert.equal(runningStatus.result, undefined)
   assert.equal(completedStatus.executionState, "completed")
   assert.equal(completedStatus.notificationState, "pending")
-  assert.equal(completedStatus.resultSummary, "done")
+  assert.equal(completedStatus.resultPreview, "done")
   assert.equal(completedStatus.elapsedSeconds, 2)
 
-  assert.equal(buildParallelStatus(board, "parent-2").total, 1)
-  assert.equal(buildParallelStatus(board, { parentSessionId: "missing" }).total, 0)
+  assert.equal(buildParallelStatus(board, invocation("parent-2")).total, 1)
+  assert.equal(buildParallelStatus(board, invocation("missing")).total, 0)
 })
 
 test("job context contains active work and pending outcomes only for their parent", () => {
@@ -172,7 +187,7 @@ test("job context contains active work and pending outcomes only for their paren
   board.markTerminal(finished.id, { state: "completed", resultSummary: "Useful result" })
   board.markTerminal(otherParent.id, { state: "failed", error: "other failure" })
 
-  const context = buildJobBoardContext(board, "parent-1")
+  const context = buildJobBoardContext(board, invocation("parent-1"))
 
   assert.match(context, /### Background Job Board/)
   assert.match(context, /SENTINEL: omagents-job-board-v1/)
@@ -188,19 +203,19 @@ test("job context contains active work and pending outcomes only for their paren
   assert.deepEqual(board.listPendingOutcomes("parent-1"), [finished])
 
   board.markInjected([finished.id])
-  const injectedContext = buildJobBoardContext(board, "parent-1")
+  const injectedContext = buildJobBoardContext(board, invocation("parent-1"))
   assert.doesNotMatch(injectedContext, /Useful result/)
   assert.match(injectedContext, /Still running/)
 
   board.acknowledgeInjected("parent-1")
   board.requestCancellation(running.id)
-  const cancellingContext = buildJobBoardContext(board, "parent-1")
+  const cancellingContext = buildJobBoardContext(board, invocation("parent-1"))
   assert.match(cancellingContext, /cancelling/)
 
   board.markTerminal(running.id, { state: "cancelled" })
   board.markInjected([running.id])
   board.acknowledgeInjected("parent-1")
-  assert.equal(buildJobBoardContext(board, "parent-1"), "")
+  assert.equal(buildJobBoardContext(board, invocation("parent-1")), "")
 })
 
 test("captured job context renders active plus pending and injected outcomes only", () => {
@@ -231,13 +246,16 @@ test("captured job context renders active plus pending and injected outcomes onl
   })
   const revision = board.revision
 
-  const legacyContext = buildJobBoardContext(board, "parent-1")
+  const legacyContext = buildJobBoardContext(board, invocation("parent-1"))
   assert.match(legacyContext, /Captured running/)
   assert.match(legacyContext, /Captured pending/)
   assert.doesNotMatch(legacyContext, /Captured injected|injected failure|retired result/)
   assert.doesNotMatch(legacyContext, /other parent result/)
 
-  const context = buildCapturedJobBoardContext(board.captureCurrentDelivery("parent-1"))
+  const context = buildCapturedJobBoardContext(
+    board.captureCurrentDelivery("parent-1"),
+    invocation()
+  )
 
   assert.match(context, /### Background Job Board/)
   assert.match(context, /SENTINEL: omagents-job-board-v1/)
@@ -252,7 +270,7 @@ test("captured job context renders active plus pending and injected outcomes onl
   assert.equal(context.includes(longResult.slice(0, 501)), false)
   assert.doesNotMatch(context, /retired result|other parent result/)
   assert.equal(board.revision, revision)
-  assert.equal(buildCapturedJobBoardContext({ active: [], outcomes: [] }), "")
+  assert.equal(buildCapturedJobBoardContext({ active: [], outcomes: [] }, invocation()), "")
 })
 
 test("legacy job context retains its exact byte format", () => {
@@ -261,7 +279,7 @@ test("legacy job context retains its exact byte format", () => {
   board.markTerminal(job.id, { state: "completed", resultSummary: "Exact result" })
 
   assert.equal(
-    buildJobBoardContext(board, "parent-1"),
+    buildJobBoardContext(board, invocation("parent-1")),
     [
       "### Background Job Board",
       "SENTINEL: omagents-job-board-v1",
@@ -286,10 +304,11 @@ test("job context renders structured errors without changing notification state"
   })
   const revision = board.revision
 
-  const context = buildJobBoardContext(board, "parent-1")
+  const context = buildJobBoardContext(board, invocation("parent-1"))
 
   assert.match(context, /interrupted/)
-  assert.match(context, /Error: \{"code":"HOST_MISSING","message":"Host session not found"\}/)
+  assert.match(context, /Error: Host session not found/)
+  assert.doesNotMatch(context, /HOST_MISSING/)
   assert.equal(job.notificationState, "pending")
   assert.equal(board.revision, revision)
 })
@@ -306,7 +325,7 @@ test("/ps renders a direct scoped table with stable elapsed time", () => {
   board.markTerminal(finished.id, { state: "completed", resultSummary: "done" })
   setNow(6_500)
 
-  const text = buildPsText(board, { parentSessionId: "parent-1" })
+  const text = buildPsText(board, invocation("parent-1"))
 
   assert.match(text, /Alias \| Agent \| Status \| Elapsed \| Description/)
   assert.match(text, new RegExp(`${active.alias}.*explore.*running.*6s`))
@@ -315,7 +334,7 @@ test("/ps renders a direct scoped table with stable elapsed time", () => {
   assert.doesNotMatch(text, /job-3/)
 
   setNow(20_000)
-  assert.match(buildPsText(board, { parentSessionId: "parent-1" }), /completed.*2s/)
+  assert.match(buildPsText(board, invocation("parent-1")), /completed.*2s/)
 })
 
 test("all presenters are read-only with respect to pending model notifications", () => {
@@ -324,9 +343,9 @@ test("all presenters are read-only with respect to pending model notifications",
   board.markTerminal(job.id, { state: "failed", error: "boom" })
   const revision = board.revision
 
-  buildParallelStatus(board)
-  buildPsText(board)
-  buildJobBoardContext(board, "parent-1")
+  buildParallelStatus(board, invocation())
+  buildPsText(board, invocation())
+  buildJobBoardContext(board, invocation("parent-1"))
 
   assert.equal(job.notificationState, "pending")
   assert.equal(board.revision, revision)
@@ -352,22 +371,20 @@ test("candidate status preserves latest-outcome pendingOutcomes semantics across
 
   const beforeRead = board.snapshot()
   const saveCount = store.saveCalls.length
-  let status = buildParallelStatus(board, "parent-1")
+  let status = buildParallelStatus(board, invocation("parent-1"))
   assert.equal(status.pendingOutcomes, 1)
-  assert.equal(status.tasks[0].semanticRevision, terminal.semanticRevision)
-  assert.equal(status.tasks[0].outcomeRevision, terminal.semanticRevision)
   assert.equal(status.tasks[0].notificationState, "pending")
   assert.deepEqual(board.snapshot(), beforeRead)
   assert.equal(store.saveCalls.length, saveCount)
 
   await deliverEvent(board, launchEvent, 1, { acknowledge: true })
   await deliverEvent(board, cancellation, 2, { acknowledge: true })
-  status = buildParallelStatus(board, "parent-1")
+  status = buildParallelStatus(board, invocation("parent-1"))
   assert.equal(status.pendingOutcomes, 1)
   assert.equal(status.tasks[0].notificationState, "pending")
 
   await deliverEvent(board, terminal, 3)
-  status = buildParallelStatus(board, "parent-1")
+  status = buildParallelStatus(board, invocation("parent-1"))
   assert.equal(status.pendingOutcomes, 0)
   assert.equal(status.tasks[0].notificationState, "injected")
 
@@ -386,7 +403,7 @@ test("candidate status preserves latest-outcome pendingOutcomes semantics across
       .attempts[0].payloadHash,
     proof: { hashAlgorithm: "sha256", requestHash: "f".repeat(64) },
   })
-  status = buildParallelStatus(board, "parent-1")
+  status = buildParallelStatus(board, invocation("parent-1"))
   assert.equal(status.pendingOutcomes, 0)
   assert.equal(status.tasks[0].notificationState, "acknowledged")
   await board.close()
@@ -402,13 +419,11 @@ test("status retains a complete large result while context previews and reads st
   const beforeRead = board.snapshot()
   const saveCount = store.saveCalls.length
 
-  const status = buildParallelStatus(board, "parent-1")
-  const context = buildJobBoardContext(board, "parent-1")
-  const psText = buildPsText(board, "parent-1")
+  const status = buildParallelStatus(board, invocation("parent-1"))
+  const context = buildJobBoardContext(board, invocation("parent-1"))
+  const psText = buildPsText(board, invocation("parent-1"))
 
-  assert.equal(status.tasks[0].resultSummary, resultSummary)
-  assert.equal(status.tasks[0].semanticRevision, 1)
-  assert.equal(status.tasks[0].outcomeRevision, 1)
+  assert.equal(status.tasks[0].resultPreview, resultSummary)
   assert.equal(status.tasks[0].notificationState, "pending")
   assert.equal(status.pendingOutcomes, 1)
   assert.ok(context.includes(`  Result: ${resultSummary.slice(0, 500)}`))

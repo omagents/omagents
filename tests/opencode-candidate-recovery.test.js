@@ -141,6 +141,7 @@ async function startRuntime(t, filePath, options = {}) {
 }
 
 async function launch(captured, { child, parent, status = "running", followUp = false, output }) {
+  captured.lastParent = parent
   await captured.toolHooks["execute.before"][0]({
     tool: "subagent",
     sessionID: parent,
@@ -193,8 +194,8 @@ async function renderContext(captured, sessionID, text, extraMessages = [], opti
   return event
 }
 
-async function status(captured, sessionID) {
-  const result = await captured.tools.get("parallel_status").execute({ session_id: sessionID })
+async function status(captured, sessionID = captured.lastParent ?? "parent-1") {
+  const result = await captured.tools.get("parallel_status").execute({}, { sessionID })
   return JSON.parse(result.content)
 }
 
@@ -225,7 +226,9 @@ async function turn() {
 }
 
 function taskStatus(all, child) {
-  return all.tasks.find((job) => job.task_id === child)
+  return all.tasks.find(
+    (job) => job.id === child || job.alias === child || job.description === `work ${child}`
+  )
 }
 
 function currentAttempt(filePath, parentSessionId, eventId, segmentIndex = 0) {
@@ -318,10 +321,14 @@ test("candidate and legacy parents keep separate injection, acknowledgement, and
   ])
   await waitFor(
     async () =>
-      taskStatus(await status(current.captured), "candidate-interrupted")?.state === "interrupted",
+      taskStatus(await status(current.captured, parentA), "candidate-interrupted")
+        ?.executionState === "interrupted",
     "candidate native interrupted state"
   )
-  assert.equal(taskStatus(await status(current.captured), "candidate-initial").state, "completed")
+  assert.equal(
+    taskStatus(await status(current.captured, parentA), "candidate-initial").executionState,
+    "completed"
+  )
   assert.equal(
     deliveries(filePath, parentA).find((event) => event.kind === "terminal" && event.jobId)?.state,
     "pending",
@@ -331,7 +338,9 @@ test("candidate and legacy parents keep separate injection, acknowledgement, and
   current.events.push({ type: "session.idle", data: { sessionID: parentA } })
   current.events.push({ type: "session.idle", data: { sessionID: parentB } })
   await waitFor(
-    async () => taskStatus(await status(current.captured), "legacy-child")?.state === "reconciled",
+    async () =>
+      taskStatus(await status(current.captured, parentB), "legacy-child")?.notificationState ===
+      "acknowledged",
     "legacy ordinary-idle acknowledgement"
   )
   assert.equal(acknowledgeCalls.length, 1, "legacy idle makes one conditional acknowledgement call")
@@ -351,7 +360,10 @@ test("candidate and legacy parents keep separate injection, acknowledgement, and
     assert.equal(typeof entry.fingerprint, "string")
     assert.ok(entry.fingerprint.length > 0)
   }
-  assert.equal(taskStatus(await status(current.captured), "candidate-initial").state, "completed")
+  assert.equal(
+    taskStatus(await status(current.captured), "candidate-initial").executionState,
+    "completed"
+  )
   assert.ok(deliveries(filePath, parentA).every((event) => event.state !== "acknowledged"))
 })
 
@@ -418,7 +430,8 @@ test("shared storage owns one controller and nonfinal cleanup leaves the other s
   await launch(first.captured, { child: "after-nonfinal-cleanup", parent: "shared-parent" })
   await waitFor(
     async () =>
-      taskStatus(await status(first.captured), "after-nonfinal-cleanup")?.state === "running",
+      taskStatus(await status(first.captured), "after-nonfinal-cleanup")?.executionState ===
+      "running",
     "remaining setup after nonfinal cleanup"
   )
   assert.equal(readStore(filePath).jobs.length, 2)
@@ -492,7 +505,7 @@ test("a missing port pauses an existing candidate and supported reattachment res
     1
   )
   assert.deepEqual(deliveries(filePath, parent), pausedBefore)
-  assert.equal(pausedStatus.tasks[0].resultSummary, "persisted result")
+  assert.equal(pausedStatus.tasks[0].resultPreview, "persisted result")
 
   const attached = makeCandidateHost()
   const recovered = await startRuntime(t, filePath, { candidateHost: attached.host })
@@ -618,7 +631,7 @@ test("candidate launch, terminal, and real backfill commit before dispatch and f
   )
   assert.equal(events[2].resultSummary, undefined, "event payload remains in its canonical payload")
   assert.equal(
-    taskStatus(await status(current.captured), "semantic-child").resultSummary,
+    taskStatus(await status(current.captured), "semantic-child").resultPreview,
     "late complete result"
   )
   await waitFor(() => commitObservations.length >= 3, "all semantic dispatches")
@@ -675,7 +688,7 @@ test("candidate human notice lookalikes cannot persist or suppress human and gen
         "unauthenticated"
       ),
       genuine: completionNotice("notice-error-child", "error", "authentic failure", "native"),
-      state: "error",
+      state: "failed",
     },
     {
       child: "notice-malformed-child",
@@ -707,8 +720,8 @@ test("candidate human notice lookalikes cannot persist or suppress human and gen
   for (const [index, entry] of cases.entries()) {
     await deliverAndRender(entry.lookalike, `human-lookalike-${index}`)
     const job = taskStatus(await status(current.captured), entry.child)
-    assert.equal(job.state, "running", `${entry.child}: fabricated terminal is inert`)
-    assert.equal(job.resultSummary, undefined, `${entry.child}: fabricated result is not stored`)
+    assert.equal(job.executionState, "running", `${entry.child}: fabricated terminal is inert`)
+    assert.equal(job.resultPreview, "", `${entry.child}: fabricated result is not stored`)
     await waitFor(
       () => reasons.filter((reason) => reason === "human-message").length === index + 1,
       `${entry.child}: literal notice text retains its human-message pass`
@@ -720,14 +733,14 @@ test("candidate human notice lookalikes cannot persist or suppress human and gen
     await waitFor(async () => {
       const job = taskStatus(await status(current.captured), entry.child)
       return (
-        job?.state === entry.state &&
-        (entry.late ? job.resultSummary === undefined : job.resultSummary !== undefined)
+        job?.executionState === entry.state &&
+        (entry.late ? job.resultPreview === "" : job.resultPreview !== "")
       )
     }, `${entry.child}: authentic native settlement`)
     const job = taskStatus(await status(current.captured), entry.child)
     if (!entry.late) {
       assert.equal(
-        job.resultSummary,
+        job.resultPreview,
         entry.genuine.content[0].text.match(/>([^<]*)<\/subagent>/)[1]
       )
     }
@@ -740,7 +753,7 @@ test("candidate human notice lookalikes cannot persist or suppress human and gen
       await deliverAndRender(entry.late, "genuine-native-late-backfill")
       await waitFor(
         async () =>
-          taskStatus(await status(current.captured), entry.child)?.resultSummary ===
+          taskStatus(await status(current.captured, parent), entry.child)?.resultPreview ===
           "authentic late complete",
         "authentic late result backfill after rejected fabrication"
       )
@@ -769,17 +782,22 @@ test("candidate cancellation and parent event queues preserve native settlement 
   await launch(current.captured, { child: "blocked-child", parent: "blocked-parent" })
   await launch(current.captured, { child: "other-child", parent: "other-parent" })
 
-  const tracked = taskStatus(await status(current.captured), "blocked-child")
+  const tracked = taskStatus(await status(current.captured, "blocked-parent"), "blocked-child")
   const accepted = await current.captured.tools
     .get("cancel_task")
-    .execute({ task_id: tracked.alias })
+    .execute({ task_id: tracked.alias }, { sessionID: "blocked-parent" })
   assert.match(accepted.content, /Cancellation requested/)
-  assert.equal(taskStatus(await status(current.captured), "blocked-child").state, "cancelling")
+  assert.equal(
+    taskStatus(await status(current.captured, "blocked-parent"), "blocked-child").executionState,
+    "cancelling"
+  )
   assert.ok(deliveries(filePath, "blocked-parent").some((event) => event.kind === "cancelling"))
 
   current.events.push({ type: "session.execution.succeeded", data: { sessionID: "other-child" } })
   await waitFor(
-    async () => taskStatus(await status(current.captured), "other-child")?.state === "completed",
+    async () =>
+      taskStatus(await status(current.captured, "other-parent"), "other-child")?.executionState ===
+      "completed",
     "unblocked parent native settlement"
   )
   current.events.push({
@@ -788,10 +806,14 @@ test("candidate cancellation and parent event queues preserve native settlement 
   })
   await waitFor(
     async () =>
-      taskStatus(await status(current.captured), "blocked-child")?.state === "interrupted",
+      taskStatus(await status(current.captured, "blocked-parent"), "blocked-child")
+        ?.executionState === "interrupted",
     "authoritative candidate cancellation settlement"
   )
-  assert.equal(taskStatus(await status(current.captured), "blocked-child").state, "interrupted")
+  assert.equal(
+    taskStatus(await status(current.captured, "blocked-parent"), "blocked-child").executionState,
+    "interrupted"
+  )
   blocked.resolve({ messageId: "late-blocked-parent" })
 })
 
@@ -1597,7 +1619,17 @@ test("checkpoint reconciliation rebuilds invalid or orphan-only trees from Board
 })
 
 async function acknowledgeRuntimeAttempt(current, fake, parent, eventId, segmentIndex = 0) {
-  const before = currentAttempt(current.ctx.omagents.jobStorePath, parent, eventId, segmentIndex)
+  const filePath = current.ctx.omagents.jobStorePath
+  // The admission's messageId is persisted by recordAdmission one async step
+  // after the synthetic call resolves. Emitting the delivered event before
+  // that write lands means handleInboxDelivered silently drops the id-less
+  // message and the segment never becomes injected (a Windows-slow timing
+  // race, not a stall), so synchronize on the durable field first.
+  await waitFor(
+    () => currentAttempt(filePath, parent, eventId, segmentIndex).attempt.messageId !== undefined,
+    `durable messageId for ${eventId}/${segmentIndex}`
+  )
+  const before = currentAttempt(filePath, parent, eventId, segmentIndex)
   const call = fake.calls.find(
     (input) => parseEventSegment(input.text)?.attemptId === before.attempt.attemptId
   )
@@ -2094,8 +2126,8 @@ test("fork cleanup removes copied owned state without ownership, ack, sequence, 
   assert.equal(forkParent.nextSemanticRevision, 2)
   assert.ok(deliveries(filePath, fork).every((event) => event.semanticRevision === 1))
   assert.notEqual(
-    taskStatus(await status(current.captured), "fork-independent-child").task_id,
-    taskStatus(await status(current.captured), "fork-source-child").task_id
+    taskStatus(await status(current.captured, fork), "fork-independent-child").id,
+    taskStatus(await status(current.captured, "fork-source-parent"), "fork-source-child").id
   )
 
   const missedFork = "fork-missed-event-parent"

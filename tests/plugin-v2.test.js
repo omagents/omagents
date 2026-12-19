@@ -1,5 +1,6 @@
 import { after, test } from "node:test"
 import assert from "node:assert"
+import { createHash } from "node:crypto"
 import fs from "fs"
 import os from "os"
 import path from "path"
@@ -70,9 +71,12 @@ function setSearchEnv(t, values) {
  * Captures every registration so tests can assert what setup() did.
  * OmAgents owns the compact bootstrap; upstream Superpowers setup is not run.
  */
-function makeFakeV2Context(t) {
-  const storageDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-v2-test-"))
-  t.after(() => fs.rmSync(storageDirectory, { recursive: true, force: true }))
+function makeFakeV2Context(t, options = {}) {
+  const storageDirectory =
+    options.storageDirectory ?? fs.mkdtempSync(path.join(os.tmpdir(), "omagents-v2-test-"))
+  if (!options.storageDirectory) {
+    t.after(() => fs.rmSync(storageDirectory, { recursive: true, force: true }))
+  }
   const captured = {
     skills: [],
     mcps: {},
@@ -96,19 +100,24 @@ function makeFakeV2Context(t) {
     skill: {
       transform: async (cb) =>
         cb({
-          add: (s) => captured.skills.push(s),
+          add: (s) => {
+            if (options.rejectSkill === s.id) throw new Error(`host rejected ${s.id}`)
+            captured.skills.push(s)
+          },
           get: () => undefined,
           list: () => [],
         }),
     },
     mcp: {
-      transform: async (cb) =>
-        cb({
+      transform: async (cb) => {
+        if (options.mcpTransformFails) throw new Error("MCP transform unavailable")
+        return cb({
           get: (name) => captured.mcps[name],
           set: (name, cfg) => {
             captured.mcps[name] = cfg
           },
-        }),
+        })
+      },
     },
     tool: {
       transform: async (cb) =>
@@ -124,7 +133,7 @@ function makeFakeV2Context(t) {
       hook: async (name, cb) => {
         ;(captured.sessionHooks[name] ||= []).push(cb)
       },
-      get: async ({ sessionID }) => ({ id: sessionID }),
+      get: options.getSession ?? (async ({ sessionID }) => ({ id: sessionID })),
       prompt: async () => {},
       interrupt: async () => {},
     },
@@ -389,14 +398,83 @@ test("V2 setup registers parallel_status/cancel_task tools and /ps command", asy
   try {
     assert.ok(captured.tools.has("parallel_status"), "parallel_status registered")
     assert.ok(captured.tools.has("cancel_task"), "cancel_task registered")
+    assert.ok(captured.tools.has("research_dispatch"), "research_dispatch registered")
+    const research = await captured.tools
+      .get("research_dispatch")
+      .execute({ run_id: "run-1", dispatch_id: "dispatch-1" }, {})
+    const unsupported = JSON.parse(research.content)
+    assert.equal(unsupported.status, "unsupported")
+    assert.equal(unsupported.host, "opencode")
+    assert.equal(unsupported.code, "ERR_RESEARCH_NATIVE_ENTRY_UNSUPPORTED")
     const ps = captured.tools.get("parallel_status")
-    const result = await ps.execute({})
+    const result = await ps.execute({}, { sessionID: "ses_parent_tools" })
     assert.ok(typeof result.content === "string", "tool returns { content }")
     assert.ok(JSON.parse(result.content).total >= 0)
     assert.ok(
       captured.commands.some((c) => c.name === "ps"),
       "/ps command registered"
     )
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
+  }
+})
+
+test("V2 parallel_status exposes no cross-session selector and never widens the Board scope", async (t) => {
+  const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
+  const { ctx, captured } = makeFakeV2Context(t)
+  const cleanup = await mod.default.setup(ctx)
+  try {
+    const status = captured.tools.get("parallel_status")
+    assert.ok(status, "parallel_status registered")
+    // The scope comes only from the real tool context. A model-facing session
+    // selector would imply a widening capability the adapter never grants, and
+    // its description must not promise jobs outside the calling session.
+    assert.equal("session_id" in (status.input?.properties ?? {}), false)
+    assert.equal("sessionID" in (status.input?.properties ?? {}), false)
+    assert.doesNotMatch(status.description, /all jobs|all tracked/i)
+
+    const before = captured.toolHooks["execute.before"]?.[0]
+    const after = captured.toolHooks["execute.after"]?.[0]
+    async function start(parent, child, description) {
+      await before({
+        tool: "subagent",
+        sessionID: parent,
+        id: `call-${child}`,
+        input: { agent: "explore", description, prompt: description },
+      })
+      await after({
+        tool: "subagent",
+        sessionID: parent,
+        id: `call-${child}`,
+        status: "completed",
+        result: {
+          output: { sessionID: child, status: "running" },
+          metadata: { sessionID: child, status: "running" },
+        },
+      })
+    }
+    await start("ses_parent_scope_a", "ses_child_scope_a", "scope a job")
+    await start("ses_parent_scope_b", "ses_child_scope_b", "scope b job")
+
+    const scoped = JSON.parse(
+      (
+        await status.execute(
+          { session_id: "ses_parent_scope_b" },
+          { sessionID: "ses_parent_scope_a" }
+        )
+      ).content
+    )
+    assert.deepStrictEqual(
+      scoped.tasks.map((job) => job.description),
+      ["scope a job"],
+      "an extra model argument cannot read another parent's jobs"
+    )
+    for (const job of scoped.tasks) {
+      assert.equal("hostTaskId" in job, false)
+      assert.equal("launch" in job, false)
+      assert.equal("reaping" in job, false)
+      assert.equal("revision" in job, false)
+    }
   } finally {
     if (typeof cleanup === "function") await cleanup()
   }
@@ -431,10 +509,12 @@ test("V2 parallel engine tracks a background subagent end to end", async (t) => 
     })
 
     const statusTool = captured.tools.get("parallel_status")
-    const tracked = JSON.parse((await statusTool.execute({})).content)
-    const job = tracked.tasks.find((t) => t.task_id === "ses_child_t1")
+    const tracked = JSON.parse(
+      (await statusTool.execute({}, { sessionID: "ses_parent_t1" })).content
+    )
+    const job = tracked.tasks.find((t) => t.description === "bg job")
     assert.ok(job, "background subagent is tracked on the job board")
-    assert.strictEqual(job.state, "running")
+    assert.strictEqual(job.executionState, "running")
     assert.strictEqual(job.agent, "explore")
 
     // Completion arrives as a synthetic <subagent ...> user message; every
@@ -458,10 +538,10 @@ test("V2 parallel engine tracks a background subagent end to end", async (t) => 
     }
     await runSessionHook(captured, "context", event)
 
-    const done = JSON.parse((await statusTool.execute({})).content)
-    const doneJob = done.tasks.find((t) => t.task_id === "ses_child_t1")
-    assert.strictEqual(doneJob.state, "completed")
-    assert.strictEqual(doneJob.result, "All done.")
+    const done = JSON.parse((await statusTool.execute({}, { sessionID: "ses_parent_t1" })).content)
+    const doneJob = done.tasks.find((t) => t.description === "bg job")
+    assert.strictEqual(doneJob.executionState, "completed")
+    assert.strictEqual(doneJob.resultPreview, "All done.")
 
     // System prompt injected
     assert.ok(
@@ -617,7 +697,11 @@ test("V2 compaction hooks keep the bootstrap, add the state note once, and never
   const { ctx, captured } = makeFakeV2Context(t)
   const cleanup = await mod.default.setup(ctx)
   try {
-    assert.equal(captured.sessionHooks["compaction"]?.length, 2)
+    assert.equal(
+      captured.sessionHooks["compaction"]?.length,
+      3,
+      "guided bootstrap, state note, and the request-manifest observer"
+    )
     // The guided bootstrap and state note compose in registration order. The
     // compaction payload carries both `system` and `messages` like a context request.
     const event = {
@@ -677,7 +761,11 @@ test("V2 generate hook keeps bootstrap parity without a Board", async (t) => {
   const { ctx, captured } = makeFakeV2Context(t)
   const cleanup = await mod.default.setup(ctx)
   try {
-    assert.equal(captured.sessionHooks["generate"]?.length, 1, "one guided generate hook")
+    assert.equal(
+      captured.sessionHooks["generate"]?.length,
+      2,
+      "one guided generate hook and the request-manifest observer"
+    )
     const event = {
       sessionID: "ses_generate",
       system: [],
@@ -1200,6 +1288,481 @@ test("production V2 lifecycle port events stay inert without an explicit candida
     )
     assert.deepStrictEqual(snapshot.deliveries || [], [])
     assert.deepStrictEqual(snapshot.checkpoints || [], [])
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
+  }
+})
+
+function assembledContractHash(event) {
+  const texts = []
+  for (const message of event.messages || []) {
+    for (const part of message?.content ?? []) {
+      if (typeof part?.text === "string" && part.text.startsWith("<OmAgents_Skill_Routing>")) {
+        texts.push(part.text)
+      }
+    }
+  }
+  for (const part of event.system || []) {
+    if (part?.type !== "text" || typeof part.text !== "string") continue
+    if (texts.includes(part.text)) continue
+    if (
+      part.text.startsWith("<Parallel_Execution>") ||
+      part.text.startsWith("## OmAgents State Preservation")
+    ) {
+      texts.push(part.text)
+    }
+  }
+  return texts.length === 0
+    ? "unknown"
+    : createHash("sha256").update(texts.join("\n\n")).digest("hex")
+}
+
+test("V2 request manifests record the actual contract and the real Board position", async (t) => {
+  const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
+  const { ctx, captured } = makeFakeV2Context(t)
+  const manifests = []
+  ctx.omagents.hostVersion = "2.5.1"
+  ctx.omagents.onRequestManifest = (manifest) => manifests.push(manifest)
+  ctx.location = { directory: path.resolve("/tmp/omagents-v2-request-manifest") }
+  const cleanup = await mod.default.setup(ctx)
+  try {
+    const launch = captured.toolHooks["execute.before"]?.[0]
+    const settle = captured.toolHooks["execute.after"]?.[0]
+    const seed = async (callId, childId, status) => {
+      await launch({
+        tool: "subagent",
+        sessionID: "ses_manifest_parent",
+        id: callId,
+        input: { agent: "explore", description: `job ${childId}`, prompt: "do work" },
+      })
+      await settle({
+        tool: "subagent",
+        sessionID: "ses_manifest_parent",
+        id: callId,
+        status: "completed",
+        result: {
+          output: { sessionID: childId, status, output: "working..." },
+          content: `The subagent is working in the background (sessionID: ${childId}).`,
+          metadata: { sessionID: childId, status },
+        },
+      })
+    }
+    await seed("call_manifest_1", "ses_manifest_child_1", "running")
+
+    const persisted = [
+      { role: "user", content: [{ type: "text", text: "original request" }] },
+      { role: "assistant", content: [{ type: "text", text: "working" }] },
+      { role: "user", content: [{ type: "text", text: "carry on" }] },
+    ]
+    const firstEvent = {
+      sessionID: "ses_manifest_parent",
+      system: [],
+      messages: structuredClone(persisted),
+    }
+    await runSessionHook(captured, "context", firstEvent)
+    const firstManifest = manifests.at(-1)
+
+    assert.strictEqual(firstManifest.schemaVersion, 1)
+    assert.strictEqual(firstManifest.parts.host, "opencode-v2")
+    assert.strictEqual(firstManifest.parts.hostVersion, "2.5.1")
+    // The owned Board part sits on the final user turn and that turn is last.
+    assert.deepStrictEqual(firstManifest.parts.board, {
+      placement: "final-user-turn",
+      injected: true,
+      hash: createHash("sha256").update(firstEvent.messages[2].content[0].text).digest("hex"),
+      messageIndex: 2,
+      atTail: true,
+    })
+    assert.strictEqual(firstManifest.parts.lifecycle.cancel, "supported")
+    assert.strictEqual(firstManifest.parts.lifecycle.input, "unsupported")
+    assert.strictEqual(
+      firstManifest.parts.lifecycle.continuation,
+      "unknown",
+      "continuation is never advertised before a real host-backed continuation"
+    )
+    assert.match(firstManifest.parts.workspace.identity, /^[0-9a-f]{64}$/)
+    assert.strictEqual(firstManifest.parts.request.messageCount, 3)
+    // The contract is exactly the text actually assembled into this request.
+    assert.strictEqual(firstManifest.parts.contract.marker, "<OmAgents_Skill_Routing>")
+    assert.strictEqual(firstManifest.parts.contract.hash, assembledContractHash(firstEvent))
+    assert.strictEqual(firstManifest.parts.skills.count, captured.skills.length)
+    assert.ok(firstManifest.parts.mcp.servers.includes("websearch"))
+    assert.ok(!JSON.stringify(firstManifest).includes("working"), "outcome text is only hashed")
+
+    // A Board update on a normal request moves only the request tail.
+    await seed("call_manifest_2", "ses_manifest_child_2", "completed")
+    const secondEvent = {
+      sessionID: "ses_manifest_parent",
+      system: [],
+      messages: structuredClone(persisted),
+    }
+    await runSessionHook(captured, "context", secondEvent)
+    const secondManifest = manifests.at(-1)
+
+    assert.deepStrictEqual(secondEvent.messages.slice(0, 2), firstEvent.messages.slice(0, 2))
+    assert.notDeepStrictEqual(
+      secondEvent.messages[2].content[0],
+      firstEvent.messages[2].content[0],
+      "the owned Board part on the final user turn changed with the Board"
+    )
+    assert.strictEqual(
+      secondManifest.parts.request.prefixHash,
+      firstManifest.parts.request.prefixHash,
+      "a tail-positioned Board update keeps the prefix"
+    )
+    assert.notStrictEqual(
+      secondManifest.parts.request.tailHash,
+      firstManifest.parts.request.tailHash
+    )
+    assert.strictEqual(secondManifest.parts.board.atTail, true)
+
+    // With a trailing tool result the same Board part is mid-history. The
+    // manifest records that real position, and a Board A/B update truthfully
+    // moves the recorded prefix instead of claiming tail stability.
+    const toolEventA = {
+      sessionID: "ses_manifest_parent",
+      system: [],
+      messages: [
+        ...structuredClone(persisted),
+        { role: "tool", content: [{ type: "text", text: "tool output" }] },
+      ],
+    }
+    await runSessionHook(captured, "context", toolEventA)
+    const toolManifestA = manifests.at(-1)
+    assert.strictEqual(toolManifestA.parts.board.placement, "final-user-turn")
+    assert.strictEqual(toolManifestA.parts.board.messageIndex, 2)
+    assert.strictEqual(toolManifestA.parts.board.atTail, false)
+    assert.strictEqual(toolManifestA.parts.request.messageCount, 4)
+    assert.deepStrictEqual(toolEventA.messages[3].content, [{ type: "text", text: "tool output" }])
+
+    await seed("call_manifest_3", "ses_manifest_child_3", "completed")
+    const toolEventB = {
+      sessionID: "ses_manifest_parent",
+      system: [],
+      messages: [
+        ...structuredClone(persisted),
+        { role: "tool", content: [{ type: "text", text: "tool output" }] },
+      ],
+    }
+    await runSessionHook(captured, "context", toolEventB)
+    const toolManifestB = manifests.at(-1)
+    assert.deepStrictEqual(toolEventB.messages.slice(0, 2), toolEventA.messages.slice(0, 2))
+    assert.deepStrictEqual(toolEventB.messages[3], toolEventA.messages[3])
+    assert.strictEqual(toolManifestB.parts.board.atTail, false)
+    assert.notStrictEqual(
+      toolManifestB.parts.request.prefixHash,
+      toolManifestA.parts.request.prefixHash,
+      "a mid-history Board update truthfully moves the recorded prefix"
+    )
+    assert.notStrictEqual(toolManifestB.parts.board.hash, toolManifestA.parts.board.hash)
+
+    // Compaction carries the guided bootstrap plus the state note and no Board.
+    const compactionEvent = {
+      sessionID: "ses_manifest_parent",
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "compact" }] }],
+    }
+    await runSessionHook(captured, "compaction", compactionEvent)
+    const compactionManifest = manifests.at(-1)
+    assert.strictEqual(
+      compactionManifest.parts.contract.hash,
+      assembledContractHash(compactionEvent)
+    )
+    assert.ok(!JSON.stringify(compactionEvent).includes("SENTINEL: omagents-job-board-v1"))
+    assert.strictEqual(compactionManifest.parts.board, "unknown")
+
+    // Generate carries only the guided bootstrap.
+    const generateEvent = {
+      sessionID: "ses_manifest_parent",
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "generate" }] }],
+    }
+    await runSessionHook(captured, "generate", generateEvent)
+    const generateManifest = manifests.at(-1)
+    assert.strictEqual(generateManifest.parts.contract.hash, assembledContractHash(generateEvent))
+    assert.ok(!generateEvent.system.some((part) => part.text?.startsWith("<Parallel_Execution>")))
+    assert.strictEqual(generateManifest.parts.board, "unknown")
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
+  }
+})
+
+test("V2 child-session requests hash only the contract they actually receive", async (t) => {
+  const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
+  const { ctx, captured } = makeFakeV2Context(t, {
+    getSession: async ({ sessionID }) => ({
+      id: sessionID,
+      ...(sessionID === "ses_manifest_child" ? { parentID: "ses_manifest_parent" } : {}),
+    }),
+  })
+  const manifests = []
+  ctx.omagents.hostVersion = "2.5.1"
+  ctx.omagents.onRequestManifest = (manifest) => manifests.push(manifest)
+  const cleanup = await mod.default.setup(ctx)
+  try {
+    const childEvent = {
+      sessionID: "ses_manifest_child",
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "child turn" }] }],
+    }
+    await runSessionHook(captured, "context", childEvent)
+    const childManifest = manifests.at(-1)
+
+    assert.ok(
+      !JSON.stringify(childEvent.messages).includes("<OmAgents_Skill_Routing>"),
+      "a child session never receives the guided bootstrap"
+    )
+    assert.ok(
+      childEvent.system.some((part) => part.text?.startsWith("<Parallel_Execution>")),
+      "the child request still receives the parallel prompt"
+    )
+    assert.strictEqual(childManifest.parts.contract.marker, "omagents:opencode-parallel-prompt")
+    assert.strictEqual(childManifest.parts.contract.hash, assembledContractHash(childEvent))
+
+    // A child generate request carries no OmAgents contract at all.
+    const childGenerate = {
+      sessionID: "ses_manifest_child",
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "child generate" }] }],
+    }
+    await runSessionHook(captured, "generate", childGenerate)
+    assert.strictEqual(manifests.at(-1).parts.contract, "unknown")
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
+  }
+})
+
+test("V2 skill and MCP evidence counts only what the host exposed", async (t) => {
+  const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
+
+  // Partial skill rejection: the rejected skill is not part of the catalog.
+  const partial = makeFakeV2Context(t, { rejectSkill: "brainstorming" })
+  const partialManifests = []
+  partial.ctx.omagents.hostVersion = "2.5.1"
+  partial.ctx.omagents.onRequestManifest = (manifest) => partialManifests.push(manifest)
+  const cleanupPartial = await mod.default.setup(partial.ctx)
+  try {
+    await runSessionHook(partial.captured, "context", {
+      sessionID: "ses_partial",
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    })
+    const manifest = partialManifests.at(-1)
+    assert.strictEqual(partial.captured.skills.length, 30)
+    assert.ok(!partial.captured.skills.some((skill) => skill.id === "brainstorming"))
+    assert.strictEqual(manifest.parts.skills.count, 30)
+  } finally {
+    if (typeof cleanupPartial === "function") await cleanupPartial()
+  }
+
+  // Aggregate MCP failure: the server set is unproven, not an empty catalog.
+  const failed = makeFakeV2Context(t, { mcpTransformFails: true })
+  const failedManifests = []
+  failed.ctx.omagents.hostVersion = "2.5.1"
+  failed.ctx.omagents.onRequestManifest = (manifest) => failedManifests.push(manifest)
+  const cleanupFailed = await mod.default.setup(failed.ctx)
+  try {
+    await runSessionHook(failed.captured, "context", {
+      sessionID: "ses_failed",
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    })
+    assert.deepStrictEqual(failed.captured.mcps, {})
+    assert.strictEqual(failedManifests.at(-1).parts.mcp, "unknown")
+  } finally {
+    if (typeof cleanupFailed === "function") await cleanupFailed()
+  }
+})
+
+test("V2 restart and real catalog registration preserve request identity", async (t) => {
+  const storageDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-v2-restart-"))
+  t.after(() => fs.rmSync(storageDirectory, { recursive: true, force: true }))
+  const location = path.resolve("/tmp/omagents-v2-restart-work")
+  const history = () => [
+    { role: "user", content: [{ type: "text", text: "original request" }] },
+    { role: "assistant", content: [{ type: "text", text: "ok" }] },
+    { role: "user", content: [{ type: "text", text: "carry on" }] },
+  ]
+
+  const startInstance = async (directory) => {
+    const mod = await importFreshModule(path.join(PLUGINS_DIR, "index.js"))
+    const fake = makeFakeV2Context(t, { storageDirectory })
+    fake.ctx.omagents.hostVersion = "2.5.1"
+    fake.ctx.location = { directory }
+    const manifests = []
+    fake.ctx.omagents.onRequestManifest = (manifest) => manifests.push(manifest)
+    const cleanup = await mod.default.setup(fake.ctx)
+    return { ...fake, manifests, cleanup }
+  }
+
+  // First host instance: real skill registration and MCP registration, then a
+  // composed request.
+  const first = await startInstance(location)
+  let firstManifest
+  let firstEvent
+  try {
+    assert.strictEqual(first.captured.skills.length, 31)
+    assert.ok(first.captured.mcps.websearch)
+    firstEvent = { sessionID: "ses_restart", system: [], messages: history() }
+    await runSessionHook(first.captured, "context", firstEvent)
+    firstManifest = first.manifests.at(-1)
+  } finally {
+    if (typeof first.cleanup === "function") await first.cleanup()
+  }
+
+  // Independent restart: a fresh module instance, a fresh plugin context, and a
+  // reopened durable job store over the same inputs.
+  const second = await startInstance(location)
+  let secondManifest
+  let secondEvent
+  try {
+    assert.strictEqual(second.captured.skills.length, 31)
+    assert.ok(second.captured.mcps.websearch)
+    secondEvent = { sessionID: "ses_restart", system: [], messages: history() }
+    await runSessionHook(second.captured, "context", secondEvent)
+    secondManifest = second.manifests.at(-1)
+  } finally {
+    if (typeof second.cleanup === "function") await second.cleanup()
+  }
+
+  assert.deepStrictEqual(secondManifest.parts, firstManifest.parts)
+  assert.strictEqual(secondManifest.hash, firstManifest.hash)
+  assert.deepStrictEqual(secondEvent.messages, firstEvent.messages)
+  assert.strictEqual(secondManifest.parts.skills.count, 31)
+  assert.strictEqual(secondManifest.parts.mcp.servers.includes("websearch"), true)
+
+  // A different real cwd produces a different workspace identity.
+  const other = await startInstance(path.resolve("/tmp/omagents-v2-restart-other"))
+  let otherManifest
+  try {
+    await runSessionHook(other.captured, "context", {
+      sessionID: "ses_restart",
+      system: [],
+      messages: history(),
+    })
+    otherManifest = other.manifests.at(-1)
+  } finally {
+    if (typeof other.cleanup === "function") await other.cleanup()
+  }
+  assert.notStrictEqual(
+    otherManifest.parts.workspace.identity,
+    firstManifest.parts.workspace.identity
+  )
+  assert.strictEqual(otherManifest.parts.contract.hash, firstManifest.parts.contract.hash)
+})
+
+test("V2 continuation evidence requires a completed host-backed native continuation", async (t) => {
+  const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
+  const { ctx, captured } = makeFakeV2Context(t)
+  const manifests = []
+  ctx.omagents.hostVersion = "2.5.1"
+  ctx.omagents.onRequestManifest = (manifest) => manifests.push(manifest)
+  const cleanup = await mod.default.setup(ctx)
+  try {
+    const launch = captured.toolHooks["execute.before"]?.[0]
+    const settle = captured.toolHooks["execute.after"]?.[0]
+    const composition = async () => {
+      const event = {
+        sessionID: "ses_continuation_parent",
+        system: [],
+        messages: [{ role: "user", content: [{ type: "text", text: "go" }] }],
+      }
+      await runSessionHook(captured, "context", event)
+      return manifests.at(-1)
+    }
+    const statusTool = captured.tools.get("parallel_status")
+    const taskCount = async () =>
+      JSON.parse((await statusTool.execute({}, { sessionID: "ses_continuation_parent" })).content)
+        .total
+    const continued = (id, sessionID, status = "completed") => ({
+      tool: "subagent",
+      sessionID: "ses_continuation_parent",
+      id,
+      status,
+      result: {
+        output: { sessionID, status, output: "round" },
+        content: "continued",
+        metadata: { sessionID, status },
+      },
+    })
+
+    assert.strictEqual((await composition()).parts.lifecycle.continuation, "unknown")
+
+    // A fabricated ID that is not an OmAgents child never opens the gate, even
+    // when the native result echoes it back.
+    await launch({
+      tool: "subagent",
+      sessionID: "ses_continuation_parent",
+      id: "call_fabricated",
+      input: {
+        agent: "explore",
+        description: "fabricated",
+        prompt: "continue sessionID: ses_not_real",
+        sessionID: "ses_not_real",
+      },
+    })
+    await settle(continued("call_fabricated", "ses_not_real"))
+    assert.strictEqual((await composition()).parts.lifecycle.continuation, "unknown")
+
+    // Seed a real native child so a continuation has a known target.
+    await launch({
+      tool: "subagent",
+      sessionID: "ses_continuation_parent",
+      id: "call_seed",
+      input: { agent: "explore", description: "seed", prompt: "seed work" },
+    })
+    await settle(continued("call_seed", "ses_continuation_child", "completed"))
+    const before = await taskCount()
+
+    // A failed native continuation never opens the gate.
+    await launch({
+      tool: "subagent",
+      sessionID: "ses_continuation_parent",
+      id: "call_failed",
+      input: {
+        agent: "explore",
+        description: "failed continuation",
+        prompt: "another round",
+        sessionID: "ses_continuation_child",
+      },
+    })
+    await settle(continued("call_failed", "ses_continuation_child", "error"))
+    assert.strictEqual((await composition()).parts.lifecycle.continuation, "unknown")
+
+    // An unreadable host session never opens the gate.
+    ctx.session.get = async () => {
+      throw new Error("session lookup failed")
+    }
+    await launch({
+      tool: "subagent",
+      sessionID: "ses_continuation_parent",
+      id: "call_unreadable",
+      input: {
+        agent: "explore",
+        description: "unreadable continuation",
+        prompt: "another round",
+        sessionID: "ses_continuation_child",
+      },
+    })
+    await settle(continued("call_unreadable", "ses_continuation_child"))
+    assert.strictEqual((await composition()).parts.lifecycle.continuation, "unknown")
+
+    // Authoritative host evidence for a known child opens it exactly once.
+    ctx.session.get = async ({ sessionID }) => ({ id: sessionID })
+    await launch({
+      tool: "subagent",
+      sessionID: "ses_continuation_parent",
+      id: "call_host_backed",
+      input: {
+        agent: "explore",
+        description: "host-backed continuation",
+        prompt: "another round",
+        sessionID: "ses_continuation_child",
+      },
+    })
+    await settle(continued("call_host_backed", "ses_continuation_child"))
+    assert.strictEqual((await composition()).parts.lifecycle.continuation, "supported")
+    assert.strictEqual(await taskCount(), before, "a continuation never registers a new job")
   } finally {
     if (typeof cleanup === "function") await cleanup()
   }

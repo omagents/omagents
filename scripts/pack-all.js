@@ -150,10 +150,15 @@ function digestFile(filePath) {
   return createHash("sha256").update(fs.readFileSync(filePath)).digest("hex")
 }
 
+// `dist` is deliberately absent: it is derived build output (dsh `prepack`
+// builds it), and tsc emits byte-unstable output across checkouts (jsx-runtime
+// import and union-type member ordering follow filesystem enumeration order),
+// so hashing it makes the source fingerprint depend on who built last. The
+// tarball sha256 in the pack manifest covers the built artifacts instead.
 const PACKAGE_CONTENT_ENTRIES = [
   "package.json",
   "src",
-  "dist",
+  "schemas",
   "skills",
   "hooks",
   "mcp-servers",
@@ -164,29 +169,70 @@ const PACKAGE_CONTENT_ENTRIES = [
   "tsdown.client.config.ts",
 ]
 
+/**
+ * Gate-owned evidence that changes the meaning of a packed release: the
+ * versioned schemas, the evaluation corpus, and the release/preparation
+ * scripts themselves. Source, schema, and eval fingerprints are recorded
+ * separately in the offline seal so a stale resource fails fast.
+ */
+export const EVIDENCE_FINGERPRINT_ENTRIES = Object.freeze([
+  "evals",
+  "package.json",
+  "packages/core/schemas",
+  "scripts/check-release.js",
+  "scripts/opencode-v2-board/run.js",
+  "scripts/pack-all.js",
+  "scripts/packed-harness.js",
+  "scripts/prepare-browser-clean-room.js",
+  "scripts/publish-all.js",
+  "scripts/release-utils.js",
+  "scripts/set-release-version.js",
+  "scripts/test-browser.js",
+  "scripts/test-packed-installs.js",
+])
+
 function updateFingerprint(hash, root, relativePath) {
   const absolute = path.join(root, relativePath)
   if (!fs.existsSync(absolute)) return
   const stat = fs.statSync(absolute)
   if (stat.isDirectory()) {
+    // Derived Python bytecode caches are build output, not source: running the
+    // deep-research test suite creates them in-tree after the seal is written.
+    if (path.basename(relativePath) === "__pycache__") return
     for (const entry of fs.readdirSync(absolute).sort()) {
       updateFingerprint(hash, root, path.join(relativePath, entry))
     }
   } else if (stat.isFile()) {
+    if (relativePath.endsWith(".pyc") || path.basename(relativePath) === ".DS_Store") return
     hash.update(relativePath)
     hash.update(fs.readFileSync(absolute))
   }
 }
 
-export function computeSourceFingerprint() {
+export function computeSourceFingerprint(root = ROOT) {
   const hash = createHash("sha256")
   for (const workspace of PACKAGE_WORKSPACES) {
-    const root = path.join(ROOT, "packages", workspace.id)
+    const packageRoot = path.join(root, "packages", workspace.id)
     for (const relativePath of PACKAGE_CONTENT_ENTRIES) {
-      updateFingerprint(hash, root, relativePath)
+      updateFingerprint(hash, packageRoot, relativePath)
     }
   }
-  hash.update(fs.readFileSync(path.join(ROOT, "package-lock.json")))
+  for (const relativePath of EVIDENCE_FINGERPRINT_ENTRIES) {
+    updateFingerprint(hash, root, relativePath)
+  }
+  hash.update(fs.readFileSync(path.join(root, "package-lock.json")))
+  return hash.digest("hex")
+}
+
+export function computeSchemaFingerprint(root = ROOT) {
+  const hash = createHash("sha256")
+  updateFingerprint(hash, root, "packages/core/schemas")
+  return hash.digest("hex")
+}
+
+export function computeEvalsFingerprint(root = ROOT) {
+  const hash = createHash("sha256")
+  updateFingerprint(hash, root, "evals")
   return hash.digest("hex")
 }
 

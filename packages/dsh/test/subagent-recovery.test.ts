@@ -19,7 +19,7 @@ after(() => sessionDataRoot.fiber.dispose())
 
 function createBoard() {
   let nextId = 0
-  return new JobBoard({
+  return new JobBoard({ profileId: "default",
     clock: () => 5_000,
     idGenerator: () => `recovery-job-${++nextId}`,
   })

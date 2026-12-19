@@ -36,7 +36,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 npx @omagents/omagents-pi
 ```
 
-インストール後にホストを再起動してください。`@omagents/core`は依存関係として自動的にインストールされるため、**pluginとして別途インストールしないでください**。現在のリリース候補では、5つのパッケージすべてが**0.21.3**に揃っています。
+インストール後にホストを再起動してください。`@omagents/core`は依存関係として自動的にインストールされるため、**pluginとして別途インストールしないでください**。現在のリリース候補では、5つのパッケージすべてが**0.22.0**に揃っています。
 
 Pythonを使用するskillsには、PATH上のPython 3.11+が必要です。DSHにはNode.js `^24.22.3 || >=26.13.1`とDSH `>=0.3.0-rc.3 <0.3.1-0`が必要です。PiにはPi `>=1.10.0 <2`が必要です。
 
@@ -105,12 +105,13 @@ OpenCode、DSH、Piは、コンパクトなガイド付きルーティングと�
 | **Superpowers**             | Brainstorming、TDD、体系的debugging、plan、code review、worktree、検証                                                           |
 | **Deep Research**           | 厳密な予算の`auto`/`quick`/`standard`/`deep`モード、leaseによる安全な再開、ソース裏付けのある証拠、決定論的audit、Jinja2レポート |
 | **Parallel Execution**      | OpenCode、DSH、Piで共有Core実行モデルを使うホストネイティブbackground agents                                                     |
+| **Durable Job Board**       | profileごとに単一writer、スコープ付き`read_artifact`アクセス、typed result同一性、明示的なrecovery/unsupported状態                     |
 | **DSH Web Job Board**       | ネイティブReactのフィルター、詳細、通知状態、確認付きキャンセル、再接続、health表示                                              |
 | **Pi Background Subagents** | 実際の`pi`子プロセス、即時のJob Board ID、キャンセル昇格、再起動照合                                                             |
 | **組み込みMCPs**            | agentmemory、codegraph、context7、websearch/keenable/youdotcom、github/grep_app                                                  |
 | **Python Tooling**          | 永続agent baseとオンデマンドproject overlay。既存project `.venv`は変更しません                                                   |
 | **文書・Webツール**         | MarkItDown変換、OfficeCLI文書、Playwright scraping                                                                               |
-| **Code Intelligence**       | ホストが提供する場合はネイティブLSP、MCP経由のcodegraph、およびgrepフォールバック付きAST検索・書き換え                           |
+| **Code Intelligence**       | 共有のネイティブ`lsp`ツール（Codexは`mcp__lsp__lsp`）、プレビュー優先編集、MCP経由のcodegraph、grepフォールバック付きAST検索・書き換え |
 | **HyperplanとRefactor**     | 0-3人の有用な独立reviewerを選ぶリスク適応型plan reviewと、証拠に基づく挙動保持refactoring                                        |
 
 ## Python環境
@@ -144,13 +145,35 @@ Dispatch leaseはtask、attempt、dispatch、ネイティブjobの同一性を�
 
 Taskを完了できるのは、ソースに裏付けられた使用可能な証拠がある場合、またはattempted queries、理由、予算内で検証されたsearch/fetch/elapsed `usage`を含む明示的な`no_evidence`結果がある場合だけです。決定論的auditが合成前に証拠を検査し、最終検証が合成後にcitations、必須sections、chart blocks、checkpoint/runの同一性を確認します。意味上の競合、ソースの独立性、追加のgapは、文字列比較ではなく親モデルが判断します。
 
+### 信頼済みResearchのdispatch
+
+Piは信頼済みresearch経路をネイティブツールとしても公開します。`research_create_run`は現在のproject root内で正確なrun同一性を登録し、`research_seal_run`は正規planバイトをsealし、`research_dispatch`はキー付きbackground childで1つの不変actionを開始し、`research_status`は作業を開始せずに登録とattempt状態を読み取ります。completion exportは信頼済み取り込みの前にfindingsと証拠を再検証し、決定論的なartifact同一性でtyped resultを記録します。同じdispatchの再実行は元のattemptを再利用し、権威ある終端結果だけが新しいgenerationを開きます。OpenCodeとDSHは`research_dispatch`を明示的な`unsupported`能力としてのみ公開します。モデルが呼び出すsubagentサーフェスではdurableな起動前バリアを証明できないためで、上記の通常のdeep-researchフローは変わりません。
+
+信頼済み登録読み取りは、証拠とseal済みplanバイトをdescriptor相対の祖先読み取りで固定する必要があるためLinux限定です。JavaScriptリーダーはLinuxの`/proc/self/fd`を必要とし、Pythonの登録読み取りは祖先固定ができない場合（Windowsを含む）にフェイルクローズします。したがってmacOSとWindowsでは信頼済み登録パスが`unsupported`を返します。登録/statusは既存状態を報告できますが、固定読み取りを必要とするcompletion取り込みは利用できません。従来の非登録deep-researchは単一FDフォールバックを維持し、変更されません。
+
+### Boardの所有権とスコープ付き結果
+
+永続profile Boardのownerは常に1つで、Core tenureディレクトリとして取得します。tenureを取得したruntimeが永続ライターです。DSHはプロセス内のprofileパスごとに参照カウント付きsingletonを1つ使うため、2番目のloaderは競合せず同じBoardに参加します。tenureを取得できなかったruntime——通常は別プロセス、またはsingletonに参加しない同一プロセス内ホスト——は、自身のunkeyed child用にインスタンスローカルのメモリBoardだけを保持し、有界のinline結果を返します。共有Boardへの書き込み、共有artifactの書き込みやGC、keyed/research作業の開始は行いません。クラッシュ、ownerファイルが読めない場合、所有権が不明な場合は、永続状態は読み取り専用の`recovery_required`になります。このrolloutには自動のstale lock/tenure回復はありません。回復には、すべての可能性のあるwriterが停止したことをoperatorが確認したメンテナンスウィンドウでtenureを明示的にクリアする必要があります。Piはまず従来の`job-board.lock`を取得し、次に同じ`profile-tenure`ディレクトリを取得し、逆順に解放します。両方のlockを保持する場合だけが永続ライターで、従来lockだけを削除してもtenure失敗後の永続性は回復しません。混在バージョンの同時writerはどのホストでもサポートされません。
+
+結果は不透明IDでartifactを参照でき、OpenCode・DSH・Piでは`read_artifact`で読み取ります。offsetはバイト単位で、1回の呼び出しは最大64 KiB、呼び出しごとにjob scopeを再確認し、存在しないIDとscope外のIDは同じnot-foundを返します。typed resultはcontent hashで識別されるため、同じsummaryで異なるpayloadは再配信され、従来のsummaryが上書きすることはありません。終端状態はプロセスツリーの回収を証明しません。Piは直接leaderの証拠を記録し、descendantの状態は`unknown`のままです。
+
+### コードインテリジェンス（LSP）
+
+すべてのホストが同じCore LSPエンジンを共有します。OpenCode・DSH・Piではネイティブの`lsp`ツール、Codexでは`mcp__lsp__lsp`です。`diagnostics`、`definition`、`type_definition`、`implementation`、`references`、`hover`、`symbols`、`status`、`capabilities`、`reload`に加え、プレビュー優先の編集アクション`format`、`rename`、`rename_file`、`code_actions`と、永続トランザクションの`recovery`検査を提供します。リクエストがprincipal・root・grantを運ぶことはなく、権限は常にホストのセッションに由来します。
+
+サーバーは`~/.omagents/lsp.json`（ユーザー）または`<project>/.omagents/lsp.json`（信頼済みプロジェクトのみ、承認済みコマンドが必要）で設定します。検証済みのTypeScript 6.0.x／7.1.xレイアウトは自動検出されます。言語サーバー自体は常にユーザーが導入するもので自動ダウンロードは行わず、サーバーが解決できないワークスペースにはツールもプロセスも存在しません。読み取りはワークスペース内に限定され、結果確定時に再ハッシュされるため、古い結果は捏造されず報告されます。
+
+書き込みアクションは必ずapply token付きのプレビューを返します。実際の適用には、そのプレビューに厳密に束縛されたホスト発行のgrantと、ホストが証明できる安全な変更能力の両方が必要です。どちらかが欠ける場合、apply・rollback・recoveryはワークスペースに触れず`unsupported`を返し、パスベースのフォールバックは存在しません。
+
+登録、`status`、`capabilities`はサーバーが解決できる場所で利用できます。ワークスペース文書を読み取りまたは再ハッシュする必要があるアクション——ナビゲーション、hover、symbols、診断検証、reload同期、すべての編集プレビューまたは適用——はdescriptor相対のsecure readを必要とし、JavaScriptエンジンはLinux（`/proc/self/fd`）でのみ提供します。macOSとWindowsではこれらのアクションはパスチェックにフォールバックせず`unsupported`を返します。編集の適用にはさらにLinux限定のsecure mutationプリミティブと帯域外grantが必要です。Codexはプラグインキャッシュへコピーされたstdio MCPサーバー経由で同じエンジンに接続し、「1つのstdio接続がちょうど1つのセッションに対応する」こととセッションロール・正規化されたワークスペースルートをホストが明示的に証明した場合にのみツールを公開します。既定のインストーラーはその証拠を提供しないため、ホストが提供するまでCodexはフェイルクローズドのままです。
+
 ## SkillsとMCP Servers
 
 16個のOmAgents skillsは次のとおりです。
 
 `deep-research`、`privilege-escalation`、`agents-python-tools`、`markitdown-converter`、`officecli`、`playwright-web-scraping`、`init-deep`、`remove-ai-slops`、`remove-deadcode`、`github-triage`、`tech-debt-audit`、`ast-grep`、`work-with-pr`、`pre-publish-review`、`hyperplan`、`refactor`。
 
-診断には決定論的なスタンドアロンdoctor/health CLIを使用します。OpenCodeでは`omagents-doctor`、Codexでは`omagents-codex-doctor`、DSHでは`omagents-dsh-doctor`、Piでは`omagents-pi-doctor`です。デフォルトは読み取り専用かつオフラインで、`--json`は構造化されたhealth情報を出力し、DSHでは`--runtime-health <path>`でエクスポート済みネイティブhealthも読み込めます。モデル呼び出し可能な診断skillは不要です。ネイティブのbackground実行、`/ps`、`parallel_status`、`cancel_task`、ホストが提供する場合のLSP、MCP経由のcodegraphは、専用のルーティングskillがなくても直接利用できます。
+診断には決定論的なスタンドアロンdoctor/health CLIを使用します。OpenCodeでは`omagents-doctor`、Codexでは`omagents-codex-doctor`、DSHでは`omagents-dsh-doctor`、Piでは`omagents-pi-doctor`です。デフォルトは読み取り専用かつオフラインで、`--json`は構造化されたhealth情報を出力し、DSHでは`--runtime-health <path>`でエクスポート済みネイティブhealthも読み込めます。モデル呼び出し可能な診断skillは不要です。ネイティブのbackground実行、`/ps`、`parallel_status`、`cancel_task`、共有の`lsp`ツール、MCP経由のcodegraphは、専用のルーティングskillがなくても直接利用できます。
 
 Superpowersはさらに15個のプロセスskillsを提供します。Coreは`opencode-v1`、`opencode-v2`、`codex`、`dsh`、`pi`向けに共有skillsをレンダリングし、制御フローが異なる場合は完全なホスト別overrideを使用します。Superpowers skillsでは、`docs/superpowers`をルートとするドキュメントパスをすべて`docs`をルートとするパスにレンダリングし、後続のディレクトリ（例：`docs/specs/`や`docs/plans/`）を保持します。レンダリングされたすべてのSuperpowers skillにはドキュメントパスに関する注意書きも付きます。フラット化以前の移行対象外ディレクトリツリーは読み取り専用の履歴として扱われ、新しいドキュメントは必ずフラット化後の`docs/`パスに保存されます。既存のドキュメントが自動的に移行・移動・削除されることはありません。OpenCode V2、DSH、Piは、いずれも`background`引数を付けないネイティブ`subagent`セマンティクスを使用します。
 
@@ -217,7 +240,7 @@ Piパッケージは`subagent`、`wait_for_jobs`、`parallel_status`、`cancel_t
 
 `wait_for_jobs`は現在のセッションのjobsを待機し、既定のタイムアウトは120000ミリ秒で、`settled`、`timeout`、`aborted`、`no-active`を返します。タイムアウトは子タスクの失敗ではありません。Boardの変化と15秒のheartbeatがpartial resultでツール行を更新しますが、それらは会話に入らず、結果本文は引き続きBoard noteで配信されます。待機を中止しても子プロセスはキャンセルされません。明示的なjoinに使うことも、TUIでターンを終了してwake-on-idleにワークフローの再開を任せることもできます。ネイティブの`agent_start`/`agent_settled`は、pending outcomesがあるアイドル状態のTUI親にだけ、重複しない軽量な`omagents-board-wakeup`を1件送ります。内容はエイリアスと状態だけで結果本文は含みません。busyまたは待機中の親は通常のBoard noteを使い、非TUIと起動時の照合では自動wakeしません。`sleep`ポーリングは常に禁止です。
 
-実際の子プロセスの結果が完了を決定し、無活動だけでタスクが完了になることはありません。子プロセスが明示的な`OMAGENTS_PI_TASK_TIMEOUT_MS`の期限（既定は1時間、0以下で無効）以内に結果を出さない場合は`CHILD_TIMEOUT`の失敗として記録されます。期限で`SIGTERM`を送り、5秒後に`SIGKILL`を送ります。キャンセルは`SIGTERM`を送り、5秒後に`SIGKILL`へ昇格し、子プロセスが終了するまで`cancelling`のままです。受理だけでは`cancelled`になりません。profileごとに永続ライターは1つだけです。Job Boardを開くと`omagents/job-board.lock`を取得し、2つ目の稼働中Piプロセスは自分のjobだけをメモリ上のBoardで扱い、profileファイルを照合も上書きもしません。ロックの所有者が消えている場合は引き継がれます。ロックはアトミックに公開され、configディレクトリに書き込めない場合も同じメモリ上のBoardにフォールバックします。親の再起動は未完了jobを`interrupted`に照合します。OmAgentsは古いプロセスへ再接続したり、成功を推測したりしません。Piにはacknowledgement境界がないため、終端結果は一度だけ注入され`injected`のままです。`parallel_status`が権威ある完全な読み取り手段です。
+実際の子プロセスの結果が完了を決定し、無活動だけでタスクが完了になることはありません。子プロセスが明示的な`OMAGENTS_PI_TASK_TIMEOUT_MS`の期限（既定は1時間、0以下で無効）以内に結果を出さない場合は`CHILD_TIMEOUT`の失敗として記録されます。期限で`SIGTERM`を送り、5秒後に`SIGKILL`を送ります。キャンセルは`SIGTERM`を送り、5秒後に`SIGKILL`へ昇格し、子プロセスが終了するまで`cancelling`のままです。受理だけでは`cancelled`になりません。profileごとに永続ライターは1つだけです。Job Boardを開くとまず従来の`omagents/job-board.lock`を取得し、次にCoreの`omagents/profile-tenure`ディレクトリを取得し、両方を逆順に解放します。従来lockは所有者が消えた場合に引き継がれることがありますが、それだけでは永続性は回復しません。残存または読み取れないCore tenureがある場合、すべてのwriterが停止した静止メンテナンスウィンドウをoperatorが確認してtenureを明示的にクリアするまで、Boardは読み取り専用の`recovery_required`のままです。`job-board.lock`だけを削除しても回復ではありません。両方のlockを保持しない2つ目の稼働中Piプロセスは、自分のjobだけをメモリ上のBoardで扱い、profileファイルを照合も上書きもしません。configディレクトリに書き込めない場合は同じメモリ上のBoardにフォールバックします。親の再起動は未完了jobを`interrupted`に照合します。OmAgentsは古いプロセスへ再接続したり、成功を推測したりしません。Piにはacknowledgement境界がないため、終端結果は一度だけ注入され`injected`のままです。`parallel_status`が権威ある完全な読み取り手段です。
 
 ## アーキテクチャ
 
@@ -245,14 +268,20 @@ OmAgentsはインフラとガイド付きルーティングを提供し、開発
 # すべてのルート・workspaceテスト
 npm test
 
+# オフラインのライフサイクル評価（core、LSP navigation/recovery、またはall）
+npm run test:eval -- --suite all
+
 # DSHをビルドしてテスト
 npm run build --workspace @omagents/omagents-dsh && npm test --workspace @omagents/omagents-dsh
 
-# パック済みartifactとブラウザー検証
+# オフラインcache sealを検証してから、パック済みartifactとブラウザーフローを検証
+npm run cache:seal:offline
 npm run pack:all
 npm run test:packed
 npm run test:browser
 ```
+
+ネットワークを使用できるのは明示的な準備コマンド`npm run cache:seed`と`npm run browser:install`だけです。`npm run test:packed`は既存のオフラインsealを必要とし、依存関係やfingerprintが欠けている場合は即座に失敗します。`npm run test:browser`は`OMAGENTS_PLAYWRIGHT_EXECUTABLE`または事前準備済みの固定Chromiumのみを受け付けます。
 
 すべてのリリースで1つの揃ったバージョンを使用し、**5つのパッケージすべてをまとめてビルド、テスト、パック、公開**する必要があります。順序は次で固定です。
 

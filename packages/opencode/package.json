@@ -1,6 +1,6 @@
 {
   "name": "@omagents/omagents",
-  "version": "0.21.3",
+  "version": "0.22.0",
   "description": "Background OpenCode subagents with a durable Job Board — plus 31 skills, MCP servers, and the automatic Search Proxy.",
   "homepage": "https://github.com/omagents/omagents/tree/main/packages/opencode#readme",
   "type": "module",
@@ -35,7 +35,7 @@
     "directory": "packages/opencode"
   },
   "dependencies": {
-    "@omagents/core": "0.21.3"
+    "@omagents/core": "0.22.0"
   },
   "scripts": {
     "test": "node --test test/*.test.js"

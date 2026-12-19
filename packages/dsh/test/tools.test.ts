@@ -1,10 +1,20 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+
 import { Context } from "@deepseek-ai/cordis"
 import CommandRuntime from "@deepseek-ai/dsh-commands"
 import { validateJsonSchemaValue } from "@deepseek-ai/dsh-tools"
-import { JobBoard, buildParallelStatus } from "@omagents/core"
+import {
+  acquireProfileOwnership,
+  createArtifactStore,
+  createTrustedResultWriter,
+  fingerprintCurrentOutcome,
+  JobBoard,
+} from "@omagents/core"
 
 import { createHealthRecords } from "../dist/host/health.js"
 import { registerDshCommands } from "../dist/host/register-commands.js"
@@ -13,7 +23,7 @@ import { registerDshTools } from "../dist/host/register-tools.js"
 function createBoard() {
   let now = 1_000
   let nextId = 0
-  const board = new JobBoard({
+  const board = new JobBoard({ profileId: "default",
     clock: () => now,
     idGenerator: () => `dsh-job-${++nextId}`,
   })
@@ -106,20 +116,46 @@ test("parallel_status returns canonical read-only Core JSON alongside cancellati
   const health = healthyRecords()
   const dispose = registerDshTools({ tools: registry }, board, undefined, health)
 
-  assert.deepEqual([...registry.definitions.keys()], ["parallel_status", "cancel_task"])
+  assert.deepEqual([...registry.definitions.keys()], [
+    "parallel_status",
+    "read_artifact",
+    "cancel_task",
+    "research_dispatch",
+  ])
+  const research = await registry.definitions
+    .get("research_dispatch")
+    .execute({ run_id: "run-1", dispatch_id: "dispatch-1" }, {})
+  assert.equal(research.status, "unsupported")
+  assert.equal(research.host, "dsh")
+  assert.equal(research.code, "ERR_RESEARCH_NATIVE_ENTRY_UNSUPPORTED")
+  assert.match(research.reason, /durable pre-start research lease barrier/)
   assert.equal(registry.definitions.has("cancel_task"), true)
+  const cancel = registry.definitions.get("cancel_task")
+  assert.ok(cancel)
+  // Local interruption and external one-shot termination stay distinct; neither
+  // is described as resumable.
+  assert.match(
+    cancel.description,
+    /Local interruption stops the current turn while descendants continue/
+  )
+  assert.match(cancel.description, /external one-shot runs terminate without resume/)
+  assert.doesNotMatch(cancel.description, /resume the (?:child|subagent|run)/i)
   const definition = registry.definitions.get("parallel_status")
   assert.equal(definition.isConcurrencySafe({}), true)
   assert.doesNotMatch(definition.description, /\btask\s*\(|background\s*:/)
 
   const revision = board.revision
   const scoped = await definition.execute({ session_id: "parent-1" }, {})
-  assert.deepEqual(scoped, buildParallelStatus(board, "parent-1"))
+  assert.equal(scoped.schemaVersion, 1)
+  assert.match(scoped.scopeProjectionHash, /^[0-9a-f]{64}$/)
+  assert.equal(scoped.tasks[0].hostTaskId, undefined)
+  assert.equal(scoped.tasks[0].revision, undefined)
   assert.equal(scoped.total, 2)
   assert.equal(scoped.running, 1)
   assert.equal(scoped.completed, 1)
   assert.equal(scoped.pendingOutcomes, 1)
   assert.equal(scoped.tasks.find((job) => job.id === running.id).elapsedSeconds, 5)
+  assert.equal(scoped.tasks.find((job) => job.id === finished.id).resultPreview, "done")
   assert.deepEqual(validateJsonSchemaValue(definition.output.schema, scoped), [])
 
   const unscoped = await definition.execute({}, {})
@@ -203,7 +239,7 @@ test("tool and command registrars activate late services and compose repeat-safe
     Promise.all([firstToolActivation.promise, firstCommandActivation.promise]),
     "initial tool and command activation"
   )
-  assert.equal(firstTools.definitions.size, 2)
+  assert.equal(firstTools.definitions.size, 4)
   assert.equal(firstCommands.definitions.size, 1)
 
   await removeTools()
@@ -239,4 +275,172 @@ test("tool and command registrars activate late services and compose repeat-safe
   assert.equal(lateTools.definitions.size, 0)
   assert.equal(lateCommands.definitions.size, 0)
   assert.equal(health.host.status, "ready")
+})
+
+
+test("native read_artifact authorizes each read, bounds bytes, and accepts nullable sourceBytes", async (t) => {
+  const { board } = createBoard()
+  const parentJob = board.registerLaunch(launch({ parentSessionId: "parent-1" }))
+  const foreignJob = board.registerLaunch(
+    launch({ hostTaskId: "child-2", parentSessionId: "parent-2" })
+  )
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-dsh-artifacts-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const ownership = await acquireProfileOwnership({ lockDirectory: path.join(root, "ownership") })
+  t.after(() => ownership.close().catch(() => {}))
+  const store = createArtifactStore({
+    root: path.join(root, "artifacts"),
+    ownership,
+    authorize: { job: (owner) => board.get(owner.jobId) },
+  })
+  const first = await store.writeArtifact(
+    {
+      kind: "job",
+      host: "dsh",
+      profileId: "default",
+      parentSessionId: "parent-1",
+      jobId: parentJob.id,
+    },
+    { jobId: parentJob.id, artifactKind: "stdout" },
+    { mediaType: "text/plain", bytes: "0123456789" }
+  )
+  const writer = store.createArtifactWriter(
+    {
+      kind: "job",
+      host: "dsh",
+      profileId: "default",
+      parentSessionId: "parent-2",
+      jobId: foreignJob.id,
+    },
+    { jobId: foreignJob.id, artifactKind: "stdout" },
+    { mediaType: "text/plain", sourceBytes: null }
+  )
+  await writer.start()
+  await writer.write("partial")
+  const foreign = await writer.finalize({ complete: false, sourceBytes: null })
+  await store.markReferenced([first.id, foreign.id])
+  const resultWriter = createTrustedResultWriter({ host: "dsh", profileId: "default" })
+  await board.recordResult(foreignJob.id, { summary: "partial", artifacts: [foreign] }, {
+    writer: resultWriter,
+  })
+
+  const registry = createToolRegistry()
+  const dispose = registerDshTools({ tools: registry }, board, undefined, healthyRecords(), store)
+  t.after(() => dispose())
+  const read = registry.definitions.get("read_artifact")
+  const exec = { agent: { id: "parent-1", session: { header: {} } } }
+
+  const value = await read.execute(
+    { artifactId: first.id, offsetBytes: 2, maxBytes: 3 },
+    exec
+  )
+  assert.equal(value.text, "234")
+  assert.equal(value.offsetBytes, 2)
+  assert.equal(value.nextOffsetBytes, 5)
+  assert.equal(value.eof, false)
+
+  // Invisible and unknown artifacts share one bounded failure.
+  const invisible = await read.execute({ artifactId: foreign.id, maxBytes: 3 }, exec).then(
+    () => undefined,
+    (error) => error
+  )
+  const unknown = await read.execute({ artifactId: "f".repeat(64), maxBytes: 3 }, exec).then(
+    () => undefined,
+    (error) => error
+  )
+  assert.ok(invisible && unknown)
+  assert.equal(invisible.message, unknown.message)
+
+  // A valid incomplete stream with sourceBytes:null passes the native schema.
+  const status = await registry.definitions
+    .get("parallel_status")
+    .execute({}, { agent: { id: "parent-2", session: { header: {} } } })
+  const task = status.tasks.find((entry: any) => entry.id === foreignJob.id)
+  assert.equal(task.artifacts[0].sourceBytes, null)
+  assert.deepEqual(validateJsonSchemaValue(registry.definitions.get("parallel_status").output.schema, status), [])
+})
+
+test("a model-driven parallel_status call cannot widen its scope with session_id", async () => {
+  const { board } = createBoard()
+  const own = board.registerLaunch(launch())
+  const foreign = board.registerLaunch(
+    launch({ hostTaskId: "child-2", parentSessionId: "parent-2", description: "other work" })
+  )
+  const registry = createToolRegistry()
+  registerDshTools({ tools: registry }, board, undefined, healthyRecords())
+  const definition = registry.definitions.get("parallel_status")
+  const modelExec = { agent: { id: "parent-1", session: { header: {} } } }
+  // The model-facing contract states the real boundary instead of promising a
+  // cross-session read that the adapter never grants.
+  assert.match(definition.description, /only the calling session's jobs/i)
+  assert.match(definition.description, /host-local dispatch/i)
+
+  // A model-driven call is scoped by its own Agent invocation: the omitted
+  // selector reads only that parent, and an explicit foreign selector cannot
+  // widen the read.
+  const scoped = await definition.execute({}, modelExec)
+  assert.deepEqual(
+    scoped.tasks.map((job: any) => job.id),
+    [own.id]
+  )
+  const widened = await definition.execute({ session_id: "parent-2" }, modelExec)
+  assert.deepEqual(
+    widened.tasks.map((job: any) => job.id),
+    [own.id]
+  )
+  assert.equal(widened.total, 1)
+
+  // A subagent principal is bound to the child session it actually drives.
+  const subagentExec = {
+    agent: { id: "child-9", session: { header: { origin: "subagent", parentSession: "parent-1" } } },
+  }
+  const subagent = await definition.execute({}, subagentExec)
+  assert.equal(subagent.total, 0)
+
+  // Only a host-local dispatch without an Agent may select an explicit session.
+  const hostLocal = await definition.execute({ session_id: "parent-2" }, {})
+  assert.deepEqual(
+    hostLocal.tasks.map((job: any) => job.id),
+    [foreign.id]
+  )
+})
+
+
+test("native cancellation never falls back to a pre-side-effect DTO after the await", async () => {
+  const { board } = createBoard()
+  const job = board.registerLaunch(launch())
+  const tracker = {
+    async query() {
+      return { kind: "active" as const }
+    },
+    async cancel(target: { id: string; parentSessionId: string }) {
+      // The native side effect settles and the outcome is collected and pruned
+      // before the awaited call returns.
+      board.markTerminal(target.id, { state: "cancelled" })
+      board.observePresentedOutcomes(target.parentSessionId, [
+        { jobId: target.id, fingerprint: fingerprintCurrentOutcome(board.get(target.id)) },
+      ])
+      board.acknowledgeInjected(target.parentSessionId)
+      board.prune({ maxAcknowledged: 0 })
+    },
+  }
+  const registry = createToolRegistry()
+  const dispose = registerDshTools(
+    { tools: registry },
+    board,
+    tracker as unknown as any,
+    healthyRecords()
+  )
+  try {
+    const cancel = registry.definitions.get("cancel_task")
+    assert.ok(cancel)
+    const exec = { agent: { id: "parent-1", session: { header: {} } } }
+    const result = await cancel.execute({ task_id: job.alias }, exec)
+    assert.equal(result.found, false, "a vanished job is reported as not found")
+    assert.equal(result.job, undefined, "the pre-side-effect DTO is never returned")
+    assert.match(result.message, /No background task found/)
+    assert.equal(board.get(job.id), undefined)
+  } finally {
+    dispose()
+  }
 })

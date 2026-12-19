@@ -2,6 +2,7 @@ import type { Context } from "@deepseek-ai/cordis"
 import type { RemoteAccessService } from "@deepseek-ai/dsh-api-remote-access"
 import { SessionId } from "@deepseek-ai/dsh-session"
 import { principalOf, RemoteError, type RemoteErrorCode } from "@deepseek-ai/dsh-typert-protocol"
+import { sanitizePublicText } from "@omagents/core"
 
 import type { JobScope } from "./remote-types.js"
 
@@ -12,6 +13,7 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
     }
     "omagents/cancel-failed": {
       readonly jobId: string
+      readonly reason: string
     }
   }
 }
@@ -55,11 +57,13 @@ export function cancellationFailed(
   jobId: string,
   cause: unknown
 ): RemoteError<"omagents/cancel-failed"> {
+  // A raw host exception is internal evidence: only a bounded, sanitized reason
+  // may cross the Remote boundary.
+  const raw = cause instanceof Error ? cause.message : String(cause ?? "")
   return new RemoteError(
     "omagents/cancel-failed",
     "The native subagent cancellation could not be admitted",
-    { jobId },
-    { cause }
+    { jobId, reason: sanitizePublicText(raw) }
   )
 }
 

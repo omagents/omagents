@@ -18,6 +18,8 @@ import {
   resolveMcpServers,
 } from "@omagents/core"
 
+import { codexLspMcpEntry, installCodexLspRuntime } from "./lsp.js"
+
 const HOOKS_CONFIG = {
   hooks: {
     SessionStart: [
@@ -303,7 +305,18 @@ export async function installCodex(options = {}) {
     JSON.stringify(generatePluginJson(pkg.version, pkg.description), null, 2) + "\n"
   )
 
-  // 2. .mcp.json (Exa/Context7 values may be credentials)
+  // 2. Self-contained LSP runtime: the Core entry, its import graph, the
+  // shared schemas, and the production dependency closure. Codex resolves the
+  // server from the plugin cache only; the language server itself stays a
+  // user-installed executable. A failure degrades only this capability.
+  try {
+    const lspRuntime = installCodexLspRuntime({ corePaths, cacheRoot: cacheDir })
+    mcpJson.mcpServers.lsp = codexLspMcpEntry(lspRuntime.entry)
+  } catch (error) {
+    console.warn(`[omagents] warning: the LSP MCP server was not installed (${error.message})`)
+  }
+
+  // 3. .mcp.json (Exa/Context7 values may be credentials)
   const mcpPath = path.join(cacheDir, ".mcp.json")
   fs.writeFileSync(mcpPath, JSON.stringify(mcpJson, null, 2) + "\n", {
     encoding: "utf8",
@@ -311,10 +324,10 @@ export async function installCodex(options = {}) {
   })
   fs.chmodSync(mcpPath, 0o600)
 
-  // 3. Self-contained Search MCP Proxy runtime
+  // 4. Self-contained Search MCP Proxy runtime
   copyDir(corePaths.searchProxyDir, searchProxyDest)
 
-  // 4. hooks
+  // 5. hooks
   const hooksDir = path.join(cacheDir, "hooks")
   mkdirp(hooksDir)
   fs.writeFileSync(path.join(hooksDir, "hooks.json"), JSON.stringify(HOOKS_CONFIG, null, 2) + "\n")
@@ -325,7 +338,7 @@ export async function installCodex(options = {}) {
     }
   }
 
-  // 5. Render every discovered skill through Core for Codex.
+  // 6. Render every discovered skill through Core for Codex.
   const skillsSrc = corePaths.skillsDir
   const skillsDest = path.join(cacheDir, "skills")
   mkdirp(skillsDest)
@@ -351,7 +364,7 @@ export async function installCodex(options = {}) {
     fs.writeFileSync(path.join(skillDestDir, "SKILL.md"), rendered.content)
   }
 
-  // 6. Copy _shared scripts
+  // 7. Copy _shared scripts
   const sharedSrc = path.join(skillsSrc, "_shared")
   if (fs.existsSync(sharedSrc)) {
     copyDir(sharedSrc, path.join(skillsDest, "_shared"))
@@ -361,7 +374,7 @@ export async function installCodex(options = {}) {
     console.warn("[omagents] warning: superpowers skills not found, skipping")
   }
 
-  // 7. Update config.toml (marketplace registration + plugin enable)
+  // 8. Update config.toml (marketplace registration + plugin enable)
   const configPath = path.join(codexHome, "config.toml")
   const pluginSection = [
     `[marketplaces.omagents]`,
@@ -379,7 +392,7 @@ export async function installCodex(options = {}) {
     )
   }
 
-  // 8. Done
+  // 9. Done
   console.log("")
   console.log("[omagents] Installation complete!")
   console.log(`[omagents] Plugin: ${cacheDir}`)
