@@ -675,7 +675,8 @@ test("the supervisor runtime is Node, never the packaged Pi executable", () => {
       env: { PATH: path.join("/usr/bin") },
       exists: () => true,
     }),
-    path.resolve(nodeBinary)
+    // A Node execPath is returned as-is; only the override is resolved.
+    nodeBinary
   )
   assert.equal(
     resolveSupervisorRuntime({
