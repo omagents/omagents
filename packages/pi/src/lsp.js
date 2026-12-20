@@ -159,6 +159,7 @@ export function setupPiLsp(pi, options = {}) {
   const home = options.home ?? os.homedir()
   const isSubagent = options.isSubagent ?? env.OMAGENTS_PI_ROLE === "subagent"
   const profileId = options.profileId ?? "pi"
+  const report = options.report ?? (() => {})
 
   const evidenceFor = (trust) => ({
     // Host evidence is forwarded, never synthesized: trust is the only value
@@ -329,7 +330,7 @@ export function setupPiLsp(pi, options = {}) {
       })
       registered = true
     } catch (error) {
-      console.error(`[omagents] Pi lsp tool registration failed: ${error.message}`)
+      report("ERR_PI_LSP_TOOL", `Pi lsp tool registration failed: ${error.message}`)
     }
     return registered
   }

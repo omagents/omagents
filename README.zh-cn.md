@@ -120,6 +120,8 @@ OpenCode、DSH 和 Pi 在保留紧凑引导路由以及当前 Board/状态指引
 
 环境选择、跨平台路径和 CLI 用法请参阅 `agents-python-tools` skill。本仓库的项目命令由 `packages/core/hooks/project-venv.js` 实现。base 和项目环境都不会被自动删除。
 
+base 环境由具体解释器创建，而不是版本管理器的软链，因此 nix/Homebrew 升级不会悄悄把已有环境指向另一个 Python。若已经发生，下一次使用 Python 的请求会依据 `pyvenv.cfg` 就地修复解释器软链；无法修复时给出精确的重建命令，而不是只报一句 `No module named pip`。`omagents-pi-doctor` 会报告同样的漂移。Pi 同时保持启动静默：降级状态（内存 Job Board、skill 或 MCP 失败、Python 配置失败）只出现在 `omagents` 页脚状态和 `/ps` 中，不再打印到 TUI 上方。
+
 ## Loop Engineering 与 Deep Research
 
 小型、边界清晰的任务保持直接执行。Deep Research 使用 run 级队列；代码维护变更模式只有在经过验证的计划为真正的大型 campaign 设置 `plan.campaign.required` 时，才创建持久批次。队列状态保存在 `.omagents/loops/<skill>/tasks.json`，上下文清除后仍可恢复；失败任务最多重试三次，随后标记为 blocked。共享代码维护工具验证带类型的 findings，以精确 argv 执行项目声明的检查，保留日志和哈希，并在失败时关闭通过路径；只有 lint 证据不能证明行为保持不变。

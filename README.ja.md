@@ -120,6 +120,8 @@ OpenCode、DSH、Piは、コンパクトなガイド付きルーティングと�
 
 環境の選択、クロスプラットフォームパス、CLI手順は`agents-python-tools` skillを参照してください。このリポジトリのprojectコマンドは`packages/core/hooks/project-venv.js`に実装されています。baseとproject環境のどちらも自動削除されません。
 
+base環境はバージョン管理ツールのラッパーではなく具体的なinterpreterから作成されるため、nix/Homebrewの更新で既存環境が別のPythonを指すことはありません。すでにずれている場合は、次にPythonを使うリクエストが`pyvenv.cfg`に基づいてinterpreterのリンクをその場で修復します。修復できない場合は`No module named pip`だけで終わらせず、正確な再作成コマンドを返します。`omagents-pi-doctor`も同じずれを報告します。Piは起動時にも何も出力しません。縮退状態（メモリ上のJob Board、skillやMCPの失敗、Pythonのprovisioning失敗）は`omagents`フッターのチップと`/ps`にだけ現れ、TUIの上に行が表示されることはありません。
+
 ## Loop EngineeringとDeep Research
 
 小さく境界の明確なタスクは直接実行します。Deep Researchはrun別queueを使用し、コード保守の変更モードでは、検証済みplanが本当に大規模なcampaignに対して`plan.campaign.required`を設定した場合だけ永続batchを作成します。queue状態は`.omagents/loops/<skill>/tasks.json`に保存され、context clear後も残るため再開できます。失敗したタスクは最大3回retryした後にblockedになります。共有コード保守ツールは型付きfindingsを検証し、正確なargvで宣言済みのチェックを実行してログとハッシュを保持し、失敗をfail-closedで扱います。lintだけの証拠は、挙動が保持されたことの証明にはなりません。

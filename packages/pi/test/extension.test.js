@@ -129,13 +129,20 @@ const EXTENSION_PATH = path.join(import.meta.dirname, "..", "src", "extension.js
 
 function makeCtx(sessionId, extra = {}) {
   const notices = []
+  const statuses = {}
   return {
     notices,
+    statuses,
     cwd: "/work",
     model: { provider: "p", id: "m" },
     thinkingLevel: "low",
     sessionManager: { getSessionId: () => sessionId },
-    ui: { notify: (text, level) => notices.push([text, level]) },
+    ui: {
+      notify: (text, level) => notices.push([text, level]),
+      setStatus: (key, text) => {
+        statuses[key] = text
+      },
+    },
     ...extra,
   }
 }
@@ -292,11 +299,7 @@ test("co-installed upstream and OmAgents contracts compose safely in either orde
 })
 
 test("an invalid search provider degrades MCP only, never the session", async (t) => {
-  const logged = []
-  const original = console.error
-  console.error = (message) => logged.push(String(message))
-  t.after(() => (console.error = original))
-
+  const errors = t.mock.method(console, "error", () => {})
   let setup
   assert.doesNotThrow(() => {
     setup = setupExtension(t, {
@@ -305,7 +308,15 @@ test("an invalid search provider degrades MCP only, never the session", async (t
   })
   const pi = setup.pi
   assert.deepEqual(pi.registered, {})
-  assert.ok(logged.some((line) => line.includes("MCP registration failed")))
+
+  // Nothing is printed: the degradation reaches the footer and `/ps` instead.
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+  assert.equal(errors.mock.callCount(), 0)
+  assert.equal(ctx.statuses.omagents, "mcp: degraded")
+
+  await pi.commands.ps.handler("", ctx)
+  assert.match(ctx.notices[0][0], /MCP registration failed/)
 })
 
 test("the lsp tool follows the session's real trust and workspace context", async (t) => {
@@ -597,7 +608,12 @@ test("a failed wake keeps outcomes pending for passive delivery", async (t) => {
 
   const injected = await pi.handlers.get("context")({ messages: [] }, ctx)
   assert.match(JSON.stringify(injected.messages), /Result: done/)
-  assert.ok(errors.mock.calls.some((call) => /wake/i.test(call.arguments.join(" "))))
+  assert.equal(errors.mock.callCount(), 0, "a failed wake never prints")
+  await pi.commands.ps.handler("", ctx)
+  assert.ok(
+    ctx.notices.some(([text]) => /wake unavailable/i.test(text)),
+    "the wake failure stays visible on demand"
+  )
 })
 
 test("context injects one complete outcome block and then marks it injected", async (t) => {
@@ -750,7 +766,7 @@ test("/ps prints the calling session's board without a model prompt", async (t) 
   assert.equal(other.notices[0][0], "No background tasks.")
 })
 
-test("an isolated board warns once and /ps explains that jobs are not persisted", async (t) => {
+test("an isolated board stays silent and explains itself on demand", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-extension-"))
   fs.mkdirSync(path.join(configDir, "omagents"), { recursive: true })
   fs.writeFileSync(
@@ -759,33 +775,41 @@ test("an isolated board warns once and /ps explains that jobs are not persisted"
   )
 
   const errorSpy = t.mock.method(console, "error", () => {})
-  const { pi } = setupExtension(t, { configDir, processAlive: () => true })
+  const { pi } = setupExtension(t, {
+    configDir,
+    processAlive: () => true,
+    // The retry window belongs to the real startup path; this suite asserts the
+    // post-retry contract without waiting for it.
+    claimRetryDelays: [],
+  })
   const ctx = makeCtx("p1")
 
   await start(pi, ctx)
   await start(pi, ctx)
-  assert.equal(errorSpy.mock.callCount(), 1)
-  assert.match(errorSpy.mock.calls[0].arguments.join(" "), /keeps its jobs in memory/)
+  assert.equal(errorSpy.mock.callCount(), 0, "startup writes nothing to stderr")
+  assert.equal(ctx.statuses.omagents, "board: in-memory")
 
   await pi.commands.ps.handler("", ctx)
   assert.match(ctx.notices[0][0], /In-memory Job Board/)
   assert.match(ctx.notices[0][0], /not persisted/)
+  assert.match(ctx.notices[0][0], /ERR_PI_BOARD_IN_MEMORY/)
+  assert.match(ctx.notices[0][0], /pid 424242/)
 })
 
-test("an unusable config directory warns once and /ps reports it", async (t) => {
+test("an unusable config directory stays silent and reports on demand", async (t) => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-extension-"))
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }))
   const configDir = path.join(parent, "not-a-directory")
   fs.writeFileSync(configDir, "blocked")
 
   const errorSpy = t.mock.method(console, "error", () => {})
-  const { pi } = setupExtension(t, { configDir })
+  const { pi } = setupExtension(t, { configDir, claimRetryDelays: [] })
   const ctx = makeCtx("p1")
 
   await start(pi, ctx)
   await start(pi, ctx)
-  assert.equal(errorSpy.mock.callCount(), 1)
-  assert.match(errorSpy.mock.calls[0].arguments.join(" "), /is unavailable/)
+  assert.equal(errorSpy.mock.callCount(), 0, "startup writes nothing to stderr")
+  assert.equal(ctx.statuses.omagents, "board: in-memory")
 
   const launched = await pi.tools.subagent.execute(
     "t1",
@@ -799,6 +823,7 @@ test("an unusable config directory warns once and /ps reports it", async (t) => 
   await pi.commands.ps.handler("", ctx)
   assert.match(ctx.notices[0][0], /In-memory Job Board/)
   assert.match(ctx.notices[0][0], /unavailable/)
+  assert.match(ctx.notices[0][0], /ERR_PI_BOARD_UNWRITABLE/)
 })
 
 test("a child role keeps skills and MCP but registers no board tools or command", async (t) => {
@@ -1059,6 +1084,10 @@ test("a real extension restart preserves request identity and catalog evidence",
       configDir,
       version: "9.9.9",
       env,
+      // Keep discovery hermetic: a real `~/.agents/skills` entry would reserve a
+      // name and change the exposed catalog.
+      home: path.join(configDir, "home"),
+      cwd: path.join(configDir, "workspace"),
       runner: runner(),
       hostVersion: "1.12.4",
       platform: "linux",
@@ -1323,4 +1352,40 @@ test("a host Board failure never leaks URLs, credentials, or physical paths", as
   assert.equal(text.includes("api.example.com"), false, text)
   assert.equal(text.includes("/home/secret"), false, text)
   assert.match(text, /Job Board unavailable|could not be opened/i)
+})
+
+test("a healthy session leaves stderr and the footer clean", async (t) => {
+  const errors = t.mock.method(console, "error", () => {})
+  const { pi } = setupExtension(t)
+  const ctx = makeCtx("p1")
+
+  await start(pi, ctx)
+  await pi.handlers.get("resources_discover")({ cwd: ctx.cwd }, ctx)
+  await pi.handlers.get("context")({ messages: [{ role: "user", content: "hi" }] }, ctx)
+
+  assert.equal(errors.mock.callCount(), 0, "nothing is ever printed at startup")
+  assert.equal(ctx.statuses.omagents, undefined, "a healthy footer carries no chip")
+})
+
+test("parallel_status carries the Board's persistence mode", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-extension-"))
+  fs.mkdirSync(path.join(configDir, "omagents"), { recursive: true })
+  fs.writeFileSync(
+    path.join(configDir, "omagents", "job-board.lock"),
+    `${JSON.stringify({ pid: 424242, hostname: os.hostname(), acquiredAt: "now" })}\n`
+  )
+  const { pi } = setupExtension(t, {
+    configDir,
+    processAlive: () => true,
+    claimRetryDelays: [],
+  })
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+
+  const status = statusOf(
+    await pi.tools.parallel_status.execute("t1", {}, undefined, undefined, ctx)
+  )
+  assert.equal(status.persistence.mode, "isolated")
+  assert.equal(status.persistence.owner.pid, 424242)
+  assert.match(status.persistence.reason, /another Pi process/)
 })

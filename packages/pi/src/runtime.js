@@ -298,17 +298,17 @@ let baseProvisioning = null
 
 /**
  * Provision the persistent Python base at most once per process. A failure is
- * reported and cleared so a later session can retry; it never rejects and never
- * blocks the current session.
+ * recorded through the adapter's diagnostics channel and cleared so a later
+ * session can retry; it never rejects, never prints, and never blocks the
+ * current session.
  */
-export function provisionBasePython({ ensure = ensureBaseEnvironment, logger } = {}) {
+export function provisionBasePython({ ensure = ensureBaseEnvironment, report = () => {} } = {}) {
   if (!baseProvisioning) {
-    const report = logger ?? ((message) => console.error(message))
     baseProvisioning = Promise.resolve()
       .then(() => ensure())
       .then(() => "ready")
       .catch((error) => {
-        report(`[omagents] Python base provisioning failed: ${error.message}`)
+        report("ERR_PI_PYTHON_BASE", `Python base provisioning failed: ${error.message}`)
         baseProvisioning = null
         return "failed"
       })

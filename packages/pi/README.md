@@ -88,7 +88,14 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
 - **PATH and Python:** the persistent base `bin` directory and packaged skill script
   directories are prepended to `PATH`. The base interpreter is provisioned in the
   background on the first session; it never blocks startup, and only `jinja2` is
-  automatic.
+  automatic. The base is created from the concrete interpreter, so a nix/Homebrew
+  upgrade cannot silently repoint it at another Python; an environment that already
+  drifted is repaired in place from `pyvenv.cfg`, and an unrepairable one returns the
+  exact recreate command.
+- **Quiet startup:** nothing is printed above the TUI. A degraded state — an
+  in-memory Board, a failed skill, LSP, or MCP registration, or Python provisioning —
+  is recorded once and shown as an `omagents` footer chip only while degraded, with
+  detail in `/ps`, `parallel_status`, and `omagents-pi-doctor`.
 - **Routing contract:** a compact Superpowers + OmAgents contract on each provider
   request offers guided routing without imposing a mandatory workflow; direct native
   tool use remains the default. The full `using-superpowers` body stays loadable through
@@ -181,10 +188,13 @@ startup reconciliation never auto-wake. Wake acceptance is not acknowledgement.
   writer stopped and explicitly clears the tenure. Deleting only `job-board.lock` is not
   recovery. Every save re-reads the legacy compatibility lock and refuses to write when it
   names another process, so a lost lock degrades that Board instead of overwriting the owner's
-  file. Core tenure loss is a separate recovery condition and is not re-verified on each save. A second live Pi
-  process that does not hold both locks keeps an in-memory Board for its own jobs instead of
-  reconciling or overwriting the profile file. An unwritable config directory falls back to the
-  same in-memory Board.
+  file. Core tenure loss is a separate recovery condition and is not re-verified on each save. The
+  claim is retried over a bounded window (about one second), so a second Pi started while the
+  first is still flushing or shutting down becomes the durable owner instead of degrading. A
+  second live Pi process that does not hold both locks keeps an in-memory Board for its own jobs
+  instead of reconciling or overwriting the profile file. An unwritable config directory falls
+  back to the same in-memory Board. Neither case prints anything: the footer chip and `/ps` are
+  where it shows up.
 - A parent restart reconciles unfinished jobs to `interrupted`; OmAgents never
   reattaches to an old process or infers success.
 - Terminal outcomes are injected once and marked `injected`. Pi has no

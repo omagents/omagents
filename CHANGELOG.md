@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **A quiet Pi startup:** a supported-but-degraded state no longer writes to stderr. Pi draws extension stderr above the TUI before the first frame, so the previous `[omagents] … owned by another Pi process` line was a red flash nobody could read. Every degradation is now recorded once by `createDiagnostics()` and surfaced where it can be acted on: an `omagents` footer chip that appears only while degraded, `/ps`, `parallel_status` (`persistence: { mode, owner, reason }`), and `omagents-pi-doctor`. A healthy session leaves both stderr and the footer empty, and a test pins zero `console.error` calls during startup. The `subagent` result also names an in-memory session instead of only describing bounded previews.
+
+- **A second Pi usually no longer degrades at all:** the profile claim is retried over a bounded window (`CLAIM_RETRY_DELAYS`, about one second), so starting Pi while the previous instance is still flushing or shutting down now becomes the durable owner instead of an in-memory session. `recovery_required` is never retried.
+
+- **Python environments repair themselves:** the base venv is created from the concrete interpreter rather than a version-manager wrapper, so a nix/Homebrew profile upgrade can no longer silently point an existing venv at a different Python while its `site-packages` stay behind (which made `pip` and every installed package disappear). When an existing venv still drifts, `<venv>/bin/python3` is repointed at the interpreter recorded in `pyvenv.cfg` in place, a missing `pip` is bootstrapped with `ensurepip` before any install, and an unrepairable environment fails with the exact recreate command instead of a bare "No module named pip". `omagents-pi-doctor` reports the same drift with the same remediation.
+
+### Fixed
+
+- Test hermeticity: the Pi restart suite no longer reads the developer's real `~/.agents/skills` (a reserved name there changed the exposed catalog count), and the Core Python doctor probe accepts an injected process runner.
+
 ## [0.23.0] - 2026-12-20
 
 ### Changed

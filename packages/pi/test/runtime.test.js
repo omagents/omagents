@@ -53,19 +53,21 @@ test("PATH injection never drops the base bin directory or duplicates it", () =>
   )
 })
 
-test("a Python provisioning failure resolves instead of rejecting, and a later call retries", async () => {
+test("a Python provisioning failure resolves instead of rejecting, and a later call retries", async (t) => {
   resetBaseProvisioningForTests()
-  const logged = []
+  const errors = t.mock.method(console, "error", () => {})
+  const recorded = []
   assert.equal(
     await provisionBasePython({
       ensure: async () => {
         throw new Error("boom")
       },
-      logger: (message) => logged.push(message),
+      report: (code, message) => recorded.push([code, message]),
     }),
     "failed"
   )
-  assert.deepEqual(logged, ["[omagents] Python base provisioning failed: boom"])
+  assert.deepEqual(recorded, [["ERR_PI_PYTHON_BASE", "Python base provisioning failed: boom"]])
+  assert.equal(errors.mock.callCount(), 0, "provisioning never writes to stderr")
 
   assert.equal(await provisionBasePython({ ensure: async () => ({}) }), "ready")
 })

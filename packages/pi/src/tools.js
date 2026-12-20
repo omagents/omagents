@@ -147,7 +147,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
 
       const inlineOnly =
         board.durable === false
-          ? " This session is inline-only: results are bounded previews and no shared artifacts are written."
+          ? " This session is in-memory only: results are bounded previews, no shared artifacts are written, and jobs are not persisted across hosts."
           : ""
       return textResult(
         `Started background subagent ${job.alias} (${job.id}). It runs in its own Pi process. Continue independent work. For a join, call \`wait_for_jobs\`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call \`wait_for_jobs\` before ending the turn. Never use \`sleep\` to poll. Check \`parallel_status\` before relying on its result.${inlineOnly}`,
@@ -188,10 +188,25 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
         now: board.board.now(),
       })
       // Runtime capability evidence travels with the authoritative read so a
-      // caller can see what this host can actually prove right now.
+      // caller can see what this host can actually prove right now, and the
+      // Board's own persistence mode travels with it so "are these jobs saved?"
+      // never needs a second lookup.
+      const persistence = {
+        mode: board.persistence,
+        owner: board.owner ?? null,
+        ...(board.persistence === "isolated"
+          ? {
+              reason: board.lockError?.message ?? "another Pi process owns the profile Job Board",
+            }
+          : {}),
+      }
       return textResult(
-        JSON.stringify({ ...status, capabilities: board.capabilities ?? null }, null, 2),
-        status
+        JSON.stringify(
+          { ...status, capabilities: board.capabilities ?? null, persistence },
+          null,
+          2
+        ),
+        { ...status, persistence }
       )
     },
   })

@@ -7,6 +7,33 @@ export const HOST_RESTARTED = "HOST_RESTARTED"
 export const JOB_BOARD_LOCK = "job-board.lock"
 
 /**
+ * Bounded ownership retry, in milliseconds. A second Pi is usually started
+ * while the first one is still writing its final snapshot or shutting down, so
+ * waiting briefly converts a whole-session degradation into a short delay.
+ * Nothing is printed either way; a session that stays without ownership keeps
+ * its jobs in memory and reports that on demand, never on stderr.
+ */
+export const CLAIM_RETRY_DELAYS = Object.freeze([150, 300, 600])
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * Retry ownership only while another live writer holds it. `recovery_required`
+ * needs an operator decision, so retrying it would only add latency.
+ */
+export async function claimWithRetry({ claim, delays = CLAIM_RETRY_DELAYS, sleep = defaultSleep }) {
+  let ownership = await claim()
+  for (const delay of delays) {
+    if (ownership?.status !== "not_owner") return ownership
+    await sleep(delay)
+    ownership = await claim()
+  }
+  return ownership
+}
+
+/**
  * Additional adapter-owned diagnostics that withdraw durable launch admission
  * and artifact writes. Core's own store/Board codes are recognized through
  * `isJobBoardPersistenceDegraded`, which also covers the fenced-store rejection
@@ -292,6 +319,9 @@ export async function createPiBoard({
   pid = process.pid,
   hostname = os.hostname(),
   processAlive = defaultProcessAlive,
+  claimRetryDelays = CLAIM_RETRY_DELAYS,
+  sleep = defaultSleep,
+  report = () => {},
   now,
 } = {}) {
   if (!configDir) throw new TypeError("createPiBoard requires configDir")
@@ -307,12 +337,17 @@ export async function createPiBoard({
     // Pi acquires its legacy lock file first, then the shared tenure directory.
     // A failed tenure releases the legacy lock immediately; only both locks make
     // this process the durable writer.
-    ownership = await core.acquireProfileOwnership({
-      lockDirectory: path.join(configDir, "omagents", "profile-tenure"),
-      legacyLock: {
-        claim: () => claimJobBoardLock({ lockPath, pid, hostname, processAlive, now }),
-        release: () => releaseJobBoardLock(lockPath, { pid, hostname }),
-      },
+    ownership = await claimWithRetry({
+      delays: claimRetryDelays,
+      sleep,
+      claim: () =>
+        core.acquireProfileOwnership({
+          lockDirectory: path.join(configDir, "omagents", "profile-tenure"),
+          legacyLock: {
+            claim: () => claimJobBoardLock({ lockPath, pid, hostname, processAlive, now }),
+            release: () => releaseJobBoardLock(lockPath, { pid, hostname }),
+          },
+        }),
     })
     durable = ownership.status === "owned"
   } catch (error) {
@@ -375,7 +410,10 @@ export async function createPiBoard({
       try {
         await board.reconcileLaunchHandoffs?.({})
       } catch (error) {
-        console.error(`[omagents] Job Board launch handoff reconciliation failed: ${error.message}`)
+        report(
+          "ERR_PI_RECONCILE_HANDOFF",
+          `Job Board launch handoff reconciliation failed: ${error.message}`
+        )
       }
       for (const job of board.list()) {
         if (job.executionState !== "running" && job.executionState !== "cancelling") continue
@@ -489,7 +527,7 @@ export async function createPiBoard({
       Promise.resolve()
         .then(() => board.updateReaping(jobId, reaping))
         .catch((error) => {
-          console.error(`[omagents] Job Board reaping evidence failed: ${error.message}`)
+          report("ERR_PI_REAPING_EVIDENCE", `Job Board reaping evidence failed: ${error.message}`)
         })
     )
   }
@@ -549,7 +587,10 @@ export async function createPiBoard({
               ...hash,
             })
             .catch((error) => {
-              console.error(`[omagents] Job Board failed-safe admission failed: ${error.message}`)
+              report(
+                "ERR_PI_ADMISSION_FAILED_SAFE",
+                `Job Board failed-safe admission failed: ${error.message}`
+              )
             })
         )
       } else if (
@@ -568,7 +609,10 @@ export async function createPiBoard({
               ...hash,
             })
             .catch((error) => {
-              console.error(`[omagents] Job Board unknown admission failed: ${error.message}`)
+              report(
+                "ERR_PI_ADMISSION_UNKNOWN",
+                `Job Board unknown admission failed: ${error.message}`
+              )
             })
         )
       }
@@ -602,7 +646,7 @@ export async function createPiBoard({
               }
             })
             .catch((error) => {
-              console.error(`[omagents] Job Board typed result failed: ${error.message}`)
+              report("ERR_PI_TYPED_RESULT", `Job Board typed result failed: ${error.message}`)
             })
         )
       }
@@ -610,7 +654,10 @@ export async function createPiBoard({
     try {
       onTerminal?.(board.get(jobId))
     } catch (error) {
-      console.error(`[omagents] Job Board terminal notification failed: ${error.message}`)
+      report(
+        "ERR_PI_TERMINAL_NOTIFICATION",
+        `Job Board terminal notification failed: ${error.message}`
+      )
     }
   }
 
@@ -993,8 +1040,9 @@ export async function createPiBoard({
                   })
                 )
                 if (reaping.error) {
-                  console.error(
-                    `[omagents] Job Board disposal reaping evidence failed: ${reaping.error.message}`
+                  report(
+                    "ERR_PI_DISPOSAL_REAPING",
+                    `Job Board disposal reaping evidence failed: ${reaping.error.message}`
                   )
                 }
               }
@@ -1017,8 +1065,9 @@ export async function createPiBoard({
                   .then(() => board.readbackLaunch({ jobId, attemptId, requestHash }))
               )
               if (settlement.error) {
-                console.error(
-                  `[omagents] Job Board disposal settlement failed: ${settlement.error.message}`
+                report(
+                  "ERR_PI_DISPOSAL_SETTLEMENT",
+                  `Job Board disposal settlement failed: ${settlement.error.message}`
                 )
               }
             }
@@ -1244,7 +1293,10 @@ export async function createPiBoard({
                 ...(keyed ? { requestHash: job.launch.requestHash } : {}),
               })
               .catch((error) => {
-                console.error(`[omagents] Job Board disposal intent failed: ${error.message}`)
+                report(
+                  "ERR_PI_DISPOSAL_INTENT",
+                  `Job Board disposal intent failed: ${error.message}`
+                )
               })
           )
           if (gate.state !== "prepared" && handle && !interruptedAttempts.has(gate.attemptId)) {

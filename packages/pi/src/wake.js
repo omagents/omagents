@@ -11,7 +11,7 @@ function fingerprint(pending) {
  * extra message: their next request carries the Board, or `agent_settled`
  * performs the same idle check when their work ends.
  */
-export function createPiWake({ pi, ensureBoard, currentSessionId }) {
+export function createPiWake({ pi, ensureBoard, currentSessionId, report = () => {} }) {
   const parents = new Map()
   let closed = false
   let lifecycle = 0
@@ -109,7 +109,7 @@ export function createPiWake({ pi, ensureBoard, currentSessionId }) {
         state.wakeFingerprint = undefined
         state.wakeJobIds = []
       }
-      console.error(`[omagents] Job Board wake unavailable: ${error.message}`)
+      report("ERR_PI_BOARD_WAKE", `Job Board wake unavailable: ${error.message}`)
     } finally {
       if (
         lifecycle === generation &&

@@ -7,6 +7,7 @@ import { test } from "node:test"
 import * as core from "@omagents/core"
 
 import {
+  claimWithRetry,
   createPiBoard,
   claimJobBoardLock,
   JOB_BOARD_LOCK,
@@ -14,6 +15,10 @@ import {
 } from "../src/board.js"
 import { createChildRunner } from "../src/runner.js"
 import { createFakeSupervisor } from "./fixtures/fake-supervisor.js"
+
+// Ownership retry only exists for the real startup path: these suites assert
+// the immediate degradation contract, so they open the Board without waiting.
+const openBoard = (options) => createPiBoard({ claimRetryDelays: [], ...options })
 
 async function waitFor(predicate, timeoutMs = 5000) {
   const started = Date.now()
@@ -94,7 +99,7 @@ function createFakeRunner() {
 test("a launched job is running and settles completed with its summary", async (t) => {
   const fake = createFakeRunner()
   const terminal = []
-  const piBoard = await createPiBoard({
+  const piBoard = await openBoard({
     core,
     configDir: makeConfigDir(t),
     runner: fake,
@@ -120,7 +125,7 @@ test("a launched job is running and settles completed with its summary", async (
 
 test("cancellation stays cancelling until the child exits", async (t) => {
   const fake = createFakeRunner()
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "do it" })
 
   piBoard.cancel(job.id)
@@ -135,7 +140,7 @@ test("cancellation stays cancelling until the child exits", async (t) => {
 
 test("a zero exit without a final response is failed, never completed", async (t) => {
   const fake = createFakeRunner()
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "do it" })
 
   fake.last.emitExit({
@@ -151,7 +156,7 @@ test("a zero exit without a final response is failed, never completed", async (t
 test("restart marks running jobs interrupted and never completed", async (t) => {
   const configDir = makeConfigDir(t)
   const fake = createFakeRunner()
-  const first = await createPiBoard({ core, configDir, runner: fake })
+  const first = await openBoard({ core, configDir, runner: fake })
   const job = first.launch({ parentSessionId: "p1", description: "scan", prompt: "do it" })
   await first.dispose()
 
@@ -159,7 +164,7 @@ test("restart marks running jobs interrupted and never completed", async (t) => 
   assert.equal(recovered.executionState, "interrupted")
   assert.match(recovered.error.message, /HOST_RESTARTED/)
 
-  const second = await createPiBoard({ core, configDir, runner: fake })
+  const second = await openBoard({ core, configDir, runner: fake })
   assert.equal(second.board.get(job.id).executionState, "interrupted")
   assert.equal(second.board.get(job.id).notificationState, "pending")
   await second.dispose()
@@ -182,7 +187,7 @@ test("a persisted running job is interrupted when the next runtime opens", async
   await board.close()
 
   const terminal = []
-  const refreshed = await createPiBoard({
+  const refreshed = await openBoard({
     core,
     configDir,
     runner: createFakeRunner(),
@@ -196,7 +201,7 @@ test("a persisted running job is interrupted when the next runtime opens", async
 
 test("never marks an outcome acknowledged", async (t) => {
   const fake = createFakeRunner()
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "do it" })
   fake.last.emitExit({ state: "completed", resultSummary: "done" })
 
@@ -210,7 +215,7 @@ test("never marks an outcome acknowledged", async (t) => {
 test("persists the board beneath the Pi config directory", async (t) => {
   const configDir = makeConfigDir(t)
   const fake = createFakeRunner()
-  const piBoard = await createPiBoard({ core, configDir, runner: fake })
+  const piBoard = await openBoard({ core, configDir, runner: fake })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "do it" })
   fake.last.emitExit({ state: "completed", resultSummary: "done" })
   await piBoard.dispose()
@@ -224,7 +229,7 @@ test("persists the board beneath the Pi config directory", async (t) => {
 test("the owner is the only durable writer and releases its lock on dispose", async (t) => {
   const configDir = makeConfigDir(t)
   const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
-  const piBoard = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  const piBoard = await openBoard({ core, configDir, runner: createFakeRunner() })
 
   assert.equal(piBoard.persistence, "durable")
   assert.equal(fs.existsSync(lockPath), true)
@@ -236,7 +241,7 @@ test("the owner is the only durable writer and releases its lock on dispose", as
 test("dispose releases the lock even when flush and close fail", async (t) => {
   const configDir = makeConfigDir(t)
   const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
-  const piBoard = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  const piBoard = await openBoard({ core, configDir, runner: createFakeRunner() })
   piBoard.board.flush = async () => {
     throw new Error("flush boom")
   }
@@ -251,8 +256,8 @@ test("dispose releases the lock even when flush and close fail", async (t) => {
 test("a second board in the same process is isolated and cannot release the first lock", async (t) => {
   const configDir = makeConfigDir(t)
   const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
-  const first = await createPiBoard({ core, configDir, runner: createFakeRunner() })
-  const second = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  const first = await openBoard({ core, configDir, runner: createFakeRunner() })
+  const second = await openBoard({ core, configDir, runner: createFakeRunner() })
 
   assert.equal(first.persistence, "durable")
   assert.equal(second.persistence, "isolated")
@@ -285,7 +290,7 @@ test("a lock held by a live process keeps its jobs untouched and is never overwr
   // A live owner in another PID stands in for a second Pi process on this host.
   const lockContent = `${JSON.stringify({ pid: 424242, hostname: os.hostname(), acquiredAt: "now" })}\n`
   fs.writeFileSync(lockPath, lockContent)
-  const secondary = await createPiBoard({
+  const secondary = await openBoard({
     core,
     configDir,
     runner: createFakeRunner(),
@@ -331,7 +336,7 @@ test("a stale lock is taken over and its unfinished jobs are reconciled", async 
     lockPath,
     `${JSON.stringify({ pid: 424242, hostname: os.hostname(), acquiredAt: "old" })}\n`
   )
-  const recovered = await createPiBoard({
+  const recovered = await openBoard({
     core,
     configDir,
     runner: createFakeRunner(),
@@ -410,12 +415,12 @@ test("a store construction failure releases the claimed lock", async (t) => {
   }
 
   await assert.rejects(
-    createPiBoard({ core: brokenCore, configDir, runner: createFakeRunner() }),
+    openBoard({ core: brokenCore, configDir, runner: createFakeRunner() }),
     /store boom/
   )
   assert.equal(fs.existsSync(lockPath), false)
 
-  const recovered = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  const recovered = await openBoard({ core, configDir, runner: createFakeRunner() })
   assert.equal(recovered.persistence, "durable")
   await recovered.dispose()
 })
@@ -436,12 +441,12 @@ test("a reconciliation failure releases the claimed lock", async (t) => {
   }
 
   await assert.rejects(
-    createPiBoard({ core: brokenCore, configDir, runner: createFakeRunner() }),
+    openBoard({ core: brokenCore, configDir, runner: createFakeRunner() }),
     /reconcile boom/
   )
   assert.equal(fs.existsSync(lockPath), false)
 
-  const recovered = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  const recovered = await openBoard({ core, configDir, runner: createFakeRunner() })
   assert.equal(recovered.persistence, "durable")
   await recovered.dispose()
 })
@@ -450,7 +455,7 @@ test("saves are refused once the lock names another process", async (t) => {
   const configDir = makeConfigDir(t)
   const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
   const runner = createFakeRunner()
-  const piBoard = await createPiBoard({
+  const piBoard = await openBoard({
     core,
     configDir,
     runner,
@@ -492,7 +497,7 @@ test("an unusable config directory degrades to the in-memory board", async (t) =
   const configDir = path.join(parent, "not-a-directory")
   fs.writeFileSync(configDir, "blocked")
 
-  const piBoard = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  const piBoard = await openBoard({ core, configDir, runner: createFakeRunner() })
   assert.equal(piBoard.persistence, "isolated")
   assert.ok(piBoard.lockError instanceof Error)
 
@@ -503,7 +508,7 @@ test("an unusable config directory degrades to the in-memory board", async (t) =
 
 test("launch persists the hostAttemptId and passes that exact identity to the runner", async (t) => {
   const fake = createFakeRunner()
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
 
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   const stored = piBoard.board.get(job.id)
@@ -540,7 +545,7 @@ test("a non-owner launch stays inline-only and never writes shared artifacts", a
   const configDir = path.join(parent, "blocked")
   fs.writeFileSync(configDir, "not a directory")
   const fake = createFakeRunner()
-  const piBoard = await createPiBoard({ core, configDir, runner: fake })
+  const piBoard = await openBoard({ core, configDir, runner: fake })
 
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   assert.equal(fake.last.options.artifacts, undefined)
@@ -555,7 +560,7 @@ test("a non-owner launch stays inline-only and never writes shared artifacts", a
 
 test("reaping evidence is only added after a terminal outcome and never changes it", async (t) => {
   const fake = createFakeRunner()
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   fake.last.emitExit({ state: "completed", resultSummary: "done" })
 
@@ -584,7 +589,7 @@ test("reaping evidence is only added after a terminal outcome and never changes 
 
 test("a timeout that settled failed is not overwritten by a later cancellation event", async (t) => {
   const fake = createFakeRunner()
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
 
   fake.last.options.onExit({
@@ -602,7 +607,7 @@ test("a timeout that settled failed is not overwritten by a later cancellation e
 
 test("an artifact finalize failure is failed with direct exit evidence, never failed-safe", async (t) => {
   const fake = createFakeRunner()
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
 
   fake.last.emitExit({
@@ -638,7 +643,7 @@ test("unsupported cancellation leaves the running job untouched and sends no sig
     fake.started.push(entry)
     return { cancel: () => entry.cancel(), cancellationSupported: false }
   }
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
 
   const result = piBoard.cancel(job.id)
@@ -651,7 +656,7 @@ test("unsupported cancellation leaves the running job untouched and sends no sig
 
 test("a never-acknowledged cancel is stored failed, never cancelled, at the Board", async (t) => {
   const { supervisor, runner } = createIntegratedRunner()
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   const entry = supervisor.starts.at(-1)
   entry.spawn()
@@ -669,7 +674,7 @@ test("a never-acknowledged cancel is stored failed, never cancelled, at the Boar
 
 test("a timeout that wins before a cancel acknowledgement stays failed at the Board", async (t) => {
   const { supervisor, runner } = createIntegratedRunner({ taskTimeoutMs: 30 })
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   const entry = supervisor.starts.at(-1)
   entry.spawn()
@@ -683,7 +688,7 @@ test("a timeout that wins before a cancel acknowledgement stays failed at the Bo
 
 test("an admitted cancel is not masked by malformed output at the Board", async (t) => {
   const { supervisor, runner } = createIntegratedRunner()
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   const entry = supervisor.starts.at(-1)
   entry.spawn()
@@ -723,7 +728,7 @@ test("an artifact failure during a cancel stays failed at the Board", async (t) 
   }
   const customCore = { ...core, createArtifactStore: () => failingArtifacts }
   const { supervisor, runner } = createIntegratedRunner()
-  const piBoard = await createPiBoard({ core: customCore, configDir: makeConfigDir(t), runner })
+  const piBoard = await openBoard({ core: customCore, configDir: makeConfigDir(t), runner })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   const entry = supervisor.starts.at(-1)
   entry.spawn()
@@ -745,7 +750,7 @@ test("an artifact failure during a cancel stays failed at the Board", async (t) 
 test("a completed integrated job exposes artifacts only after Board flush and reference", async (t) => {
   const configDir = makeConfigDir(t)
   const { supervisor, runner } = createIntegratedRunner()
-  const piBoard = await createPiBoard({ core, configDir, runner })
+  const piBoard = await openBoard({ core, configDir, runner })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   const entry = supervisor.starts.at(-1)
   entry.spawn()
@@ -777,7 +782,7 @@ test("a completed integrated job exposes artifacts only after Board flush and re
 
 test("late output after a terminal Board outcome leaves execution and notification unchanged", async (t) => {
   const { supervisor, runner } = createIntegratedRunner()
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   const entry = supervisor.starts.at(-1)
   entry.spawn()
@@ -800,7 +805,7 @@ test("late output after a terminal Board outcome leaves execution and notificati
 
 test("an ambiguous post-spawn failure is terminal at the Board and cleans up the runner", async (t) => {
   const { supervisor, runner } = createIntegratedRunner({ drainTimeoutMs: 40 })
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   const entry = supervisor.starts.at(-1)
   entry.spawn()
@@ -816,7 +821,7 @@ test("an ambiguous post-spawn failure is terminal at the Board and cleans up the
 
 test("real deadman evidence is persisted without changing execution or notification", async (t) => {
   const { supervisor, runner } = createIntegratedRunner()
-  const piBoard = await createPiBoard({ core, configDir: makeConfigDir(t), runner })
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner })
   const job = piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   const entry = supervisor.starts.at(-1)
   entry.spawn()
@@ -849,7 +854,7 @@ test("a synchronous terminal start failure leaves no stale cancellable handle", 
       }
     },
   }
-  const piBoard = await createPiBoard({
+  const piBoard = await openBoard({
     core,
     configDir: makeConfigDir(t),
     runner: synchronousRunner,
@@ -861,4 +866,59 @@ test("a synchronous terminal start failure leaves no stale cancellable handle", 
   assert.equal(cancelCalls, 0)
   await piBoard.dispose()
   assert.equal(cancelCalls, 0)
+})
+
+test("ownership is retried only while another live writer holds it", async () => {
+  const delays = []
+  const sleep = async (ms) => delays.push(ms)
+  let calls = 0
+  const claim = async () => {
+    calls += 1
+    return calls < 3 ? { status: "not_owner" } : { status: "owned" }
+  }
+
+  const ownership = await claimWithRetry({ claim, delays: [10, 20], sleep })
+
+  assert.deepEqual(ownership, { status: "owned" })
+  assert.equal(calls, 3)
+  assert.deepEqual(delays, [10, 20])
+})
+
+test("an operator-only recovery state is never retried", async () => {
+  const delays = []
+  let calls = 0
+  const ownership = await claimWithRetry({
+    claim: async () => {
+      calls += 1
+      return { status: "recovery_required" }
+    },
+    delays: [10, 20, 30],
+    sleep: async (ms) => delays.push(ms),
+  })
+
+  assert.deepEqual(ownership, { status: "recovery_required" })
+  assert.equal(calls, 1)
+  assert.deepEqual(delays, [])
+})
+
+test("a second Pi waits out the shutdown window and then owns the profile", async (t) => {
+  const configDir = makeConfigDir(t)
+  const first = await openBoard({ core, configDir, runner: createFakeRunner() })
+  assert.equal(first.persistence, "durable")
+
+  // The second process finds the profile held, retries once the first one exits,
+  // and never degrades its own session.
+  const second = await createPiBoard({
+    core,
+    configDir,
+    runner: createFakeRunner(),
+    claimRetryDelays: [1, 1, 1, 1, 1],
+    sleep: async () => {
+      if (first.persistence === "durable") await first.dispose()
+    },
+  })
+
+  assert.equal(second.persistence, "durable")
+  assert.equal(second.lockError, null)
+  await second.dispose()
 })

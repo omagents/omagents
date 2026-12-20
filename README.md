@@ -120,6 +120,8 @@ Only `jinja2` is automatically provisioned in the persistent agent base. Optiona
 
 Use the `agents-python-tools` skill for environment selection, cross-platform paths, and CLI instructions. Project commands are implemented by `packages/core/hooks/project-venv.js` in this repository. Neither the base nor a project environment is automatically deleted.
 
+A base environment is created from the concrete interpreter, not a version-manager wrapper, so a nix/Homebrew upgrade cannot silently repoint an existing environment at a different Python. When that has already happened, the next Python-using request repairs the interpreter link in place from `pyvenv.cfg`; if it cannot, it returns the exact recreate command instead of a bare `No module named pip`. `omagents-pi-doctor` reports the same drift. Pi also keeps startup quiet: a degraded state (in-memory Job Board, a failed skill or MCP server, Python provisioning) appears as an `omagents` footer chip and in `/ps`, never as a line printed above the TUI.
+
 ## Loop Engineering and Deep Research
 
 Small bounded tasks stay direct. Deep Research uses run-scoped queues, while code-maintenance mutation modes create durable batches only when a validated plan sets `plan.campaign.required` for a genuinely large campaign. Queue state persists in `.omagents/loops/<skill>/tasks.json`, survives context clearing, and retries failed tasks up to three times before blocking them. Shared code-maintenance tooling validates typed findings and runs declared checks with exact argv, preserved logs and hashes, and fail-closed results; lint-only evidence is not proof of behavior preservation.

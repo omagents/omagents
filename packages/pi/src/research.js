@@ -51,6 +51,7 @@ export function createPiResearch({
   engine: injectedEngine,
   scriptsDir,
   clock,
+  report = () => {},
 } = {}) {
   if (!core || typeof core.createResearchRegistrationStore !== "function") {
     throw new TypeError("createPiResearch requires Core research exports")
@@ -247,7 +248,10 @@ export function createPiResearch({
           })
         }
       } catch (error) {
-        console.error(`[omagents] Research terminal reconciliation failed: ${error.message}`)
+        report(
+          "ERR_PI_RESEARCH_RECONCILE",
+          `Research terminal reconciliation failed: ${error.message}`
+        )
       }
     },
 

@@ -11,6 +11,7 @@ import {
   insertNote,
   PI_CONTRACT_VERSION,
 } from "./contract.js"
+import { createDiagnostics } from "./diagnostics.js"
 import { setupPiLsp } from "./lsp.js"
 import { registerPiMcp } from "./mcp.js"
 import { createChildRunner } from "./runner.js"
@@ -57,16 +58,43 @@ export default function omagentsPiExtension(pi, options = {}) {
         clock: options.clock,
         engine: options.researchEngine,
         scriptsDir: options.researchScriptsDir,
+        report: (code, message) => note(code, message),
       })
 
   let boardPromise
   let boardFailure
   let activeSessionId
-  let ownershipReported = false
+  // Degradations are recorded, never printed: Pi draws stderr above the TUI
+  // before the first frame, so a supported-but-degraded state would only flash
+  // past the user. The footer, `/ps`, `parallel_status`, and the doctor carry
+  // the same information where it can be read and acted on.
+  const diagnostics = createDiagnostics()
+  let statusCtx
   // Request-manifest evidence: what this process really exposed, never a claim.
   // `null` means unproven, which the manifest reports as `unknown`.
   let skillEvidence
   let registeredMcpServers = null
+
+  /** Record one degradation and refresh the ambient footer chip. */
+  function note(code, message, options = {}) {
+    if (diagnostics.record(code, message, options)) syncStatus()
+  }
+
+  /**
+   * Render the current diagnostics into Pi's footer status. `undefined` clears
+   * the chip, so a healthy session shows nothing at all.
+   */
+  function syncStatus(ctx = statusCtx) {
+    if (ctx !== undefined) statusCtx = ctx
+    const ui = statusCtx?.ui
+    if (!ui || typeof ui.setStatus !== "function") return
+    if (statusCtx?.hasUI === false) return
+    try {
+      ui.setStatus("omagents", diagnostics.statusText())
+    } catch {
+      // A footer that cannot render never affects the session.
+    }
+  }
 
   /** Runtime capability evidence for this process, never a static version claim. */
   function capabilitiesFor(boardEvidence) {
@@ -88,13 +116,20 @@ export default function omagentsPiExtension(pi, options = {}) {
   }
 
   /**
-   * A latched future-version refusal is reported once, when it is latched. The
+   * A latched future-version refusal is recorded once, when it is latched. The
    * session/context wrappers still surface the sanitized model/tool diagnostics,
-   * but they never repeat the same log line on every request.
+   * and the refusal itself stays visible through the footer and `/ps`.
    */
   function reportBoardFailure(error) {
     if (boardFailure !== undefined && error?.code === boardFailure.code) return
-    console.error(`[omagents] Job Board unavailable: ${error?.message ?? "unknown failure"}`)
+    note(
+      "ERR_PI_BOARD_UNAVAILABLE",
+      `Job Board unavailable: ${error?.message ?? "unknown failure"}`,
+      {
+        severity: "error",
+        status: "board: unavailable",
+      }
+    )
   }
 
   function ownerLabel(board) {
@@ -117,18 +152,27 @@ export default function omagentsPiExtension(pi, options = {}) {
         clock: options.clock,
         idGenerator: options.idGenerator,
         processAlive: options.processAlive,
+        claimRetryDelays: options.claimRetryDelays,
+        sleep: options.sleep,
+        // The Board reports internal failures through the same channel as every
+        // other degradation instead of printing them above the TUI.
+        report: (code, message) => note(code, message),
         onTerminal: (job) => {
           wake.terminal(job)
           research?.terminal(job)
         },
       })
         .then((board) => {
-          if (board.persistence === "isolated" && !ownershipReported) {
-            ownershipReported = true
-            console.error(
+          if (board.persistence === "isolated") {
+            note(
+              board.lockError ? "ERR_PI_BOARD_UNWRITABLE" : "ERR_PI_BOARD_IN_MEMORY",
               board.lockError
-                ? `[omagents] The Pi Job Board at ${board.lockPath} is unavailable (${board.lockError.message}); this session keeps its jobs in memory and never writes to that file.`
-                : `[omagents] The Pi Job Board at ${board.lockPath} is owned by ${ownerLabel(board)}; this session keeps its jobs in memory and never writes to that file.`
+                ? `The Job Board at ${board.lockPath} could not be opened (${board.lockError.message}). Jobs still run, but this session keeps them in memory and never writes that file.`
+                : `Another Pi process (pid ${board.owner?.pid ?? "?"}) owns the profile Job Board, so this session keeps its jobs in memory instead of writing that file. Jobs still run; run /ps for details.`,
+              {
+                status: "board: in-memory",
+                detail: { lockPath: board.lockPath, owner: board.owner ?? null },
+              }
             )
           }
           return board
@@ -141,7 +185,10 @@ export default function omagentsPiExtension(pi, options = {}) {
               ...described,
               capabilities: capabilitiesFor({ status: "unsupported" }),
             }
-            console.error(`[omagents] ${described.message}`)
+            note("ERR_PI_BOARD_UNSUPPORTED_VERSION", described.message, {
+              severity: "error",
+              status: "board: unavailable",
+            })
             throw unavailableBoardError()
           }
           throw error
@@ -194,7 +241,12 @@ export default function omagentsPiExtension(pi, options = {}) {
     }
   }
 
-  const wake = createPiWake({ pi, ensureBoard, currentSessionId })
+  const wake = createPiWake({
+    pi,
+    ensureBoard,
+    currentSessionId,
+    report: (code, message) => note(code, message),
+  })
 
   injectPath(env, options.pathDirs ? { dirs: options.pathDirs } : undefined)
 
@@ -209,8 +261,10 @@ export default function omagentsPiExtension(pi, options = {}) {
     ),
   ]
   if (removedHooks.length > 0) {
-    console.error(
-      `[omagents] Child Pi sessions do not inherit these implicit loader hooks: ${removedHooks.join(", ")}`
+    note(
+      "ERR_PI_CHILD_ENV_REDACTED",
+      `Child Pi sessions do not inherit these implicit loader hooks: ${removedHooks.join(", ")}`,
+      { severity: "info" }
     )
   }
 
@@ -224,7 +278,9 @@ export default function omagentsPiExtension(pi, options = {}) {
   } catch (error) {
     registeredMcpServers = null
     // A bad provider setting degrades MCP only; the session still starts.
-    console.error(`[omagents] MCP registration failed: ${error.message}`)
+    note("ERR_PI_MCP_REGISTRATION", `MCP registration failed: ${error.message}`, {
+      status: "mcp: degraded",
+    })
   }
 
   // The shared LSP tool is registered from the real session lifecycle rather
@@ -242,6 +298,7 @@ export default function omagentsPiExtension(pi, options = {}) {
     commandAllowlist: options.lspCommandAllowlist,
     evidence: options.lspEvidence,
     grantProvider: options.lspGrantProvider,
+    report: (code, message) => note(code, message),
   })
   const disposeLsp = () => lsp.dispose()
 
@@ -276,19 +333,23 @@ export default function omagentsPiExtension(pi, options = {}) {
     }
     skillEvidence = { version: options.version, count: skillCount }
     for (const failure of failures) {
-      console.error(`[omagents] Pi skill ${failure.id} is unavailable:`, failure.error.message)
+      note(
+        `ERR_PI_SKILL_${failure.id.toUpperCase().replaceAll("-", "_")}`,
+        `Pi skill ${failure.id} is unavailable: ${failure.error.message}`
+      )
     }
     return { skillPaths }
   })
 
   pi.on("session_start", async (_event, ctx) => {
     activeSessionId = currentSessionId(ctx) ?? activeSessionId
+    syncStatus(ctx)
     wake.sessionStart(ctx)
     try {
       await lsp.sessionStart(ctx)
     } catch (error) {
       // LSP failures never affect skills, MCP, the Board, or startup.
-      console.error(`[omagents] LSP registration failed: ${error.message}`)
+      note("ERR_PI_LSP_SESSION", `LSP registration failed: ${error.message}`)
     }
     if (!isSubagent) {
       try {
@@ -297,9 +358,10 @@ export default function omagentsPiExtension(pi, options = {}) {
         reportBoardFailure(error)
       }
     }
-    void provisionBasePython(
-      options.ensureBaseEnvironment ? { ensure: options.ensureBaseEnvironment } : undefined
-    )
+    void provisionBasePython({
+      ...(options.ensureBaseEnvironment ? { ensure: options.ensureBaseEnvironment } : {}),
+      report: (code, message) => note(code, message, { status: "python: needs repair" }),
+    })
   })
 
   // Pi exposes a real system channel, so the base-tool policy lives there
@@ -352,9 +414,9 @@ export default function omagentsPiExtension(pi, options = {}) {
           }
         }
       } catch (error) {
-        // The latched refusal was logged once at latch time.
+        // The latched refusal was recorded once at latch time.
         if (boardFailure === undefined || error?.code !== boardFailure.code) {
-          console.error(`[omagents] Job Board context unavailable: ${error.message}`)
+          note("ERR_PI_BOARD_CONTEXT", `Job Board context unavailable: ${error.message}`)
         }
       }
     }
@@ -398,7 +460,8 @@ export default function omagentsPiExtension(pi, options = {}) {
                 : "the Job Board is unavailable"
             }`
           }
-          ctx?.ui?.notify?.(text, "info")
+          const details = diagnostics.describe()
+          ctx?.ui?.notify?.(details ? `${text}\n\n${details}` : text, "info")
         },
       })
     }
@@ -409,14 +472,15 @@ export default function omagentsPiExtension(pi, options = {}) {
     try {
       await disposeLsp()
     } catch (error) {
-      console.error(`[omagents] LSP disposal failed: ${error.message}`)
+      note("ERR_PI_LSP_DISPOSAL", `LSP disposal failed: ${error.message}`)
     }
     const pending = boardPromise
     boardPromise = undefined
     try {
       await (await pending)?.dispose?.()
     } catch (error) {
-      console.error(`[omagents] Job Board disposal failed: ${error.message}`)
+      note("ERR_PI_BOARD_DISPOSAL", `Job Board disposal failed: ${error.message}`)
     }
+    syncStatus()
   })
 }

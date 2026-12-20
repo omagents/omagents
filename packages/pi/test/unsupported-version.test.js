@@ -91,13 +91,20 @@ function createFakePi() {
 
 function makeCtx(sessionId) {
   const notices = []
+  const statuses = {}
   return {
     notices,
+    statuses,
     cwd: "/work",
     model: { provider: "p", id: "m" },
     thinkingLevel: "low",
     sessionManager: { getSessionId: () => sessionId },
-    ui: { notify: (text, level) => notices.push([text, level]) },
+    ui: {
+      notify: (text, level) => notices.push([text, level]),
+      setStatus: (key, text) => {
+        statuses[key] = text
+      },
+    },
   }
 }
 
@@ -238,10 +245,10 @@ test("Pi latches an unsupported snapshot and refuses to launch or replay", async
   assertFutureBytesPreserved(boardPath)
   assert.deepEqual(fs.readdirSync(dataDirectory), ["job-board.json"])
 
-  // The latched refusal is logged once at latch time, not on every request.
-  const refusalLines = logged.filter((line) => /newer OmAgents Core/i.test(line))
-  assert.equal(refusalLines.length, 1, refusalLines.join("\n"))
-  assert.doesNotMatch(refusalLines[0], new RegExp(configDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+  // Nothing is printed: the refusal is recorded once and stays visible through
+  // the footer and on-demand output instead of flashing above the TUI.
+  assert.deepEqual(logged, [], "an unsupported snapshot never writes to stderr")
+  assert.equal(ctx.statuses.omagents, "board: unavailable")
 })
 
 test("an unsupported snapshot never coexists with a durable writer lock", async (t) => {
