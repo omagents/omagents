@@ -876,25 +876,63 @@ export function readCleanRoom({ current = true } = {}) {
   }
   if (current) {
     const packed = readPackManifest()
-    const expected = hash(fs.readFileSync(PACK_MANIFEST))
-    if (summary.packSha256 !== expected) throw new Error("The clean-room installation is stale")
-    if (
-      summary.sourceSha256 !== packed.sourceSha256 ||
-      summary.sourceSha256 !== computeSourceFingerprint()
-    ) {
-      throw new Error("Package source or the pack manifest changed since the clean-room install")
-    }
-    if (summary.lockfileSha256 !== packed.lockfileSha256) {
-      throw new Error("The pack manifest's dependency lock is stale")
-    }
-    if (summary.lockfileSha256 !== computeLockfileFingerprint()) {
-      throw new Error("package-lock.json changed since the clean-room install")
-    }
-    if (summary.nodeExecPath !== process.execPath) {
-      throw new Error("The Node.js runtime changed since the clean-room install")
-    }
+    const problem = cleanRoomProblem(summary, {
+      packSha256: hash(fs.readFileSync(PACK_MANIFEST)),
+      packedSourceSha256: packed.sourceSha256,
+      sourceSha256: computeSourceFingerprint(),
+      packedLockfileSha256: packed.lockfileSha256,
+      lockfileSha256: computeLockfileFingerprint(),
+      nodeExecPath: process.execPath,
+    })
+    if (problem) throw new Error(problem.message)
   }
   return summary
+}
+
+/**
+ * Decide whether a recorded clean room still matches reality. Pure and cheap on
+ * purpose: the expensive part is packing and installing, so the invalidation
+ * rules are testable without a clean room, an offline cache, or a rebuild.
+ *
+ * Inputs are the already-computed fingerprints; `readCleanRoom` supplies the
+ * real ones and the tests supply synthetic ones.
+ */
+export function cleanRoomProblem(
+  summary,
+  {
+    packSha256,
+    packedSourceSha256,
+    sourceSha256,
+    packedLockfileSha256,
+    lockfileSha256,
+    nodeExecPath,
+  } = {}
+) {
+  if (summary?.packSha256 !== packSha256) {
+    return { code: "pack-stale", message: "The clean-room installation is stale" }
+  }
+  if (summary?.sourceSha256 !== packedSourceSha256 || summary?.sourceSha256 !== sourceSha256) {
+    return {
+      code: "source-changed",
+      message: "Package source or the pack manifest changed since the clean-room install",
+    }
+  }
+  if (summary?.lockfileSha256 !== packedLockfileSha256) {
+    return { code: "pack-lockfile-stale", message: "The pack manifest's dependency lock is stale" }
+  }
+  if (summary?.lockfileSha256 !== lockfileSha256) {
+    return {
+      code: "lockfile-changed",
+      message: "package-lock.json changed since the clean-room install",
+    }
+  }
+  if (summary?.nodeExecPath !== nodeExecPath) {
+    return {
+      code: "node-changed",
+      message: "The Node.js runtime changed since the clean-room install",
+    }
+  }
+  return undefined
 }
 
 export async function ensureCleanRoom(options = {}) {

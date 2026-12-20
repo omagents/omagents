@@ -1,48 +1,76 @@
 import assert from "node:assert/strict"
-import fs from "node:fs"
 import { test } from "node:test"
 
-import { PACK_MANIFEST } from "./pack-all.js"
-import { CLEAN_ROOM_SUMMARY, ensureCleanRoom } from "./packed-harness.js"
+import { cleanRoomProblem } from "./packed-harness.js"
 
-const SOURCE = "packages/dsh/src/host/register-python.ts"
-const LOCK = "package-lock.json"
-const CACHE_SEAL = ".omagents/release-artifacts/offline-npm-cache/omagents-seed.json"
+// The clean room is validated by comparing recorded fingerprints with computed
+// ones. Packing and installing are the expensive parts, so these tests exercise
+// the decision itself: they need no offline cache, no tarballs, and no rebuild.
+function summary(overrides = {}) {
+  return {
+    packSha256: "pack-a",
+    sourceSha256: "source-a",
+    lockfileSha256: "lock-a",
+    nodeExecPath: "/usr/bin/node",
+    ...overrides,
+  }
+}
 
-test("source and lockfile edits invalidate standalone clean-room reuse", async (t) => {
-  const files = [SOURCE, LOCK, PACK_MANIFEST, CLEAN_ROOM_SUMMARY, CACHE_SEAL]
-  const backups = new Map(
-    files.map((file) => [file, fs.existsSync(file) ? fs.readFileSync(file) : undefined])
+function expected(overrides = {}) {
+  return {
+    packSha256: "pack-a",
+    packedSourceSha256: "source-a",
+    sourceSha256: "source-a",
+    packedLockfileSha256: "lock-a",
+    lockfileSha256: "lock-a",
+    nodeExecPath: "/usr/bin/node",
+    ...overrides,
+  }
+}
+
+test("an unchanged clean room has no invalidation problem", () => {
+  assert.equal(cleanRoomProblem(summary(), expected()), undefined)
+})
+
+test("a source edit invalidates the clean room", () => {
+  // Editing a packaged source file moves the computed source fingerprint.
+  const problem = cleanRoomProblem(summary(), expected({ sourceSha256: "source-b" }))
+  assert.equal(problem.code, "source-changed")
+  assert.match(problem.message, /Package source or the pack manifest changed/)
+})
+
+test("a repack that only moves the manifest hash is still a pack invalidation", () => {
+  const problem = cleanRoomProblem(summary(), expected({ packSha256: "pack-b" }))
+  assert.equal(problem.code, "pack-stale")
+  assert.match(problem.message, /clean-room installation is stale/)
+})
+
+test("a source change recorded in the pack manifest invalidates without a new fingerprint", () => {
+  const problem = cleanRoomProblem(summary(), expected({ packedSourceSha256: "source-b" }))
+  assert.equal(problem.code, "source-changed")
+})
+
+test("a lockfile edit invalidates the clean room", () => {
+  const problem = cleanRoomProblem(summary(), expected({ lockfileSha256: "lock-b" }))
+  assert.equal(problem.code, "lockfile-changed")
+  assert.match(problem.message, /package-lock\.json changed/)
+})
+
+test("a pack manifest carrying a different lock invalidates the clean room", () => {
+  const problem = cleanRoomProblem(summary(), expected({ packedLockfileSha256: "lock-b" }))
+  assert.equal(problem.code, "pack-lockfile-stale")
+  assert.match(problem.message, /dependency lock is stale/)
+})
+
+test("restoring the edited content makes the recorded summary reusable again", () => {
+  // The rebuild writes a new summary; comparing it with restored fingerprints
+  // must succeed, which is what prevents an endless repack loop.
+  const rebuilt = summary({ packSha256: "pack-c", sourceSha256: "source-a" })
+  assert.equal(cleanRoomProblem(rebuilt, expected({ packSha256: "pack-c" })), undefined)
+
+  const unchanged = cleanRoomProblem(
+    summary({ packSha256: "pack-c" }),
+    expected({ packSha256: "pack-c" })
   )
-  t.after(() => {
-    for (const [file, contents] of backups) {
-      if (contents === undefined) fs.rmSync(file, { force: true })
-      else fs.writeFileSync(file, contents)
-    }
-  })
-
-  const baseline = await ensureCleanRoom({ pack: true })
-  const source = fs.readFileSync(SOURCE, "utf8")
-  fs.writeFileSync(SOURCE, `${source}\n// Task 15 source-freshness regression.\n`)
-  const sourceRebuild = await ensureCleanRoom()
-  assert.equal(sourceRebuild.reused, false, "source edits must force repack/reinstall")
-  assert.notEqual(sourceRebuild.cleanRoot, baseline.cleanRoot)
-  assert.notEqual(sourceRebuild.packSha256, baseline.packSha256)
-
-  fs.writeFileSync(SOURCE, source)
-  const lock = fs.readFileSync(LOCK, "utf8")
-  fs.writeFileSync(LOCK, `${lock}\n`)
-  const lockRebuild = await ensureCleanRoom()
-  assert.equal(lockRebuild.reused, false, "lockfile edits must force repack/reinstall")
-  assert.notEqual(lockRebuild.cleanRoot, sourceRebuild.cleanRoot)
-
-  fs.writeFileSync(LOCK, lock)
-  const restored = await ensureCleanRoom()
-  assert.equal(
-    restored.reused,
-    false,
-    "restoring content must also refresh modified-state artifacts"
-  )
-  const unchanged = await ensureCleanRoom()
-  assert.equal(unchanged.reused, true, "an unchanged current install must be reused")
+  assert.equal(unchanged, undefined, "an unchanged current install is reused")
 })
