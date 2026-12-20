@@ -1232,3 +1232,44 @@ test("a supervisor that exits after clean prose streams reports the real failure
   assert.equal(exit.reaping.direct, "unknown")
   assert.equal(exit.result?.artifacts?.length, 2)
 })
+
+test("the supervisor runtime is resolved from the parent environment, not the allowlist", () => {
+  const runtimeFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-node-")), "node")
+  fs.writeFileSync(runtimeFile, "#!/bin/sh\n")
+  const spawned = []
+  const spawn = (command, args, options) => {
+    spawned.push({ command, args, options })
+    return {
+      pid: 4242,
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      connected: true,
+      on: () => {},
+      once: () => {},
+      kill: () => {},
+      send: (_message, callback) => callback?.(),
+      disconnect: () => {},
+    }
+  }
+  createChildRunner({
+    spawn,
+    env: { PATH: "", OMAGENTS_NODE: runtimeFile },
+    execPath: "/usr/lib/pi-coding-agent/pi",
+    scriptPath: "/usr/lib/pi-coding-agent/pi",
+    taskTimeoutMs: 0,
+    timers: globalThis,
+  }).start({
+    jobId: "job-runtime",
+    hostAttemptId: "attempt-runtime",
+    description: "fixture",
+    prompt: "do the thing",
+    cwd: process.cwd(),
+    onEvent: () => {},
+    onExit: () => {},
+    onReaping: () => {},
+  })
+
+  assert.equal(spawned.length, 1)
+  assert.equal(spawned[0].command, runtimeFile)
+  assert.match(spawned[0].args[0], /process-supervisor\.js$/)
+})

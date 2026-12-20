@@ -5,6 +5,7 @@ import { BOUNDED_JSONL_LIMITS, createBoundedJsonlParser } from "./jsonl.js"
 import { buildPiChildEnvironment, buildPiSupervisorEnvironment } from "./runtime.js"
 import {
   createProcessSupervisor,
+  resolveSupervisorRuntime,
   SUPERVISOR_DEADMAN_MS,
   SUPERVISOR_HEARTBEAT_MS,
   SUPERVISOR_KILL_TIMEOUT_MS,
@@ -133,6 +134,9 @@ export function createChildRunner({
     createProcessSupervisor({
       spawn,
       platform,
+      // Resolve from the parent's full environment: the supervisor environment is
+      // allowlisted and would drop `OMAGENTS_NODE`.
+      execPath: resolveSupervisorRuntime({ env, platform }),
       env: supervisorEnvironment.env,
       timers,
       killTimeoutMs,
