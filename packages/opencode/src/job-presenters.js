@@ -13,7 +13,7 @@ import {
  * display serialization only: no model-facing status, DTO, or Remote surface
  * accepts it, and it never adds a second job projection.
  */
-export function toLegacyExecutionState(job) {
+function toLegacyExecutionState(job) {
   if (job.notificationState === "acknowledged") return "reconciled"
   if (job.executionState === "failed") return "error"
   return job.executionState
