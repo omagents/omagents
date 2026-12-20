@@ -201,11 +201,15 @@ test("ensureBaseEnvironment installs only missing core packages", async (t) => {
 
   assert.deepEqual(result.installed, ["jinja2"])
   assert.deepEqual(result.skipped, [])
-  const pipCall = calls.find((call) => isModuleCommand(call.args, "pip"))
-  assert.deepEqual(pipCall, {
-    command: basePython,
-    args: ["-I", "-m", "pip", "install", "jinja2"],
-  })
+  // pip is verified (and bootstrapped when absent) before the install call.
+  assert.deepEqual(
+    calls.find((call) => isModuleCommand(call.args, "pip") && call.args.includes("--version")),
+    { command: basePython, args: ["-I", "-m", "pip", "--version"] }
+  )
+  assert.deepEqual(
+    calls.find((call) => isModuleCommand(call.args, "pip") && call.args.includes("install")),
+    { command: basePython, args: ["-I", "-m", "pip", "install", "jinja2"] }
+  )
 })
 
 test("ensureBaseEnvironment rejects a broken base without deleting it", async (t) => {
@@ -234,6 +238,156 @@ test("ensureBaseEnvironment rejects Python older than 3.11", async (t) => {
     ensureBaseEnvironment({ venvPath, runner, corePackages: [] }),
     /Python 3\.11\+ is required/
   )
+})
+
+if (!IS_WIN) {
+  // A package-manager upgrade moves the base interpreter while the venv keeps
+  // its old site-packages. The recorded interpreter is still on disk, so the
+  // link is repointed in place: no download, no reinstall, no user action.
+  function seedDriftedVenv(root) {
+    const venvPath = path.join(root, "base")
+    const binDir = path.join(venvPath, "bin")
+    fs.mkdirSync(binDir, { recursive: true })
+    const recordedPython = path.join(root, "python3.13")
+    fs.writeFileSync(recordedPython, "")
+    const upgradedWrapper = path.join(root, "python3")
+    fs.writeFileSync(upgradedWrapper, "")
+    fs.symlinkSync(upgradedWrapper, path.join(binDir, "python3"))
+    fs.symlinkSync("python3", path.join(binDir, "python"))
+    fs.writeFileSync(
+      path.join(venvPath, "pyvenv.cfg"),
+      [
+        `home = ${root}`,
+        "include-system-site-packages = false",
+        "version = 3.13.12",
+        `executable = ${recordedPython}`,
+        `command = ${recordedPython} -m venv ${venvPath}`,
+        "",
+      ].join("\n")
+    )
+    return { venvPath, pythonPath: fakePythonPath(venvPath), recordedPython }
+  }
+
+  test("a venv left behind by a package-manager upgrade is repointed in place", async (t) => {
+    const root = tempDir(t)
+    const { venvPath, pythonPath, recordedPython } = seedDriftedVenv(root)
+    const calls = []
+    const runner = async (command, args) => {
+      calls.push({ command, args })
+      if (command !== pythonPath) throw new Error(`Unexpected command: ${command}`)
+      if (isPythonProbe(args)) {
+        const repaired =
+          fs.lstatSync(path.join(venvPath, "bin", "python3")).isSymbolicLink() &&
+          fs.realpathSync(path.join(venvPath, "bin", "python3")) === fs.realpathSync(recordedPython)
+        return infoResult(infoFor(venvPath, repaired ? "3.13.12" : "3.14.10"))
+      }
+      if (isImportCheck(args, "jinja2")) return success()
+      throw new Error(`Unexpected command: ${command} ${args.join(" ")}`)
+    }
+
+    const result = await ensureBaseEnvironment({ venvPath, runner })
+
+    assert.equal(result.status, "repaired")
+    assert.equal(
+      fs.realpathSync(path.join(venvPath, "bin", "python3")),
+      fs.realpathSync(recordedPython)
+    )
+    assert.equal(fs.existsSync(path.join(venvPath, "pyvenv.cfg")), true)
+    assert.equal(
+      calls.some((call) => call.args.includes("venv")),
+      false,
+      "repair never recreates the environment"
+    )
+  })
+
+  test("a drifted venv whose interpreter is gone fails with the recreate command", async (t) => {
+    const root = tempDir(t)
+    const { venvPath, pythonPath, recordedPython } = seedDriftedVenv(root)
+    fs.rmSync(recordedPython)
+    const runner = async (command, args) => {
+      if (command !== pythonPath) throw new Error(`Unexpected command: ${command}`)
+      return infoResult(infoFor(venvPath, "3.14.10"))
+    }
+
+    await assert.rejects(ensureBaseEnvironment({ venvPath, runner, corePackages: [] }), (error) => {
+      assert.equal(error.code, "ERR_PYTHON_VENV_INTERPRETER_DRIFT")
+      assert.match(error.message, /created with 3\.13\.12/)
+      assert.match(error.message, /Recreate it with:/)
+      assert.equal(fs.existsSync(path.join(venvPath, "pyvenv.cfg")), true)
+      return true
+    })
+  })
+
+  test("a venv without pip bootstraps ensurepip before installing", async (t) => {
+    const root = tempDir(t)
+    const venvPath = path.join(root, "base")
+    const basePython = createFakeInterpreter(venvPath)
+    const calls = []
+    const runner = async (command, args) => {
+      calls.push({ command, args })
+      if (isPythonProbe(args)) return infoResult(infoFor(venvPath))
+      if (isImportCheck(args, "jinja2")) return failure("No module named jinja2")
+      if (isModuleCommand(args, "pip")) {
+        return args.includes("install") ? success() : failure("No module named pip")
+      }
+      if (isModuleCommand(args, "ensurepip")) return success()
+      throw new Error(`Unexpected command: ${command} ${args.join(" ")}`)
+    }
+
+    const result = await ensureBaseEnvironment({ venvPath, runner })
+
+    assert.deepEqual(result.installed, ["jinja2"])
+    const modules = calls
+      .filter((call) => call.args.includes("-m"))
+      .map((call) => call.args[call.args.indexOf("-m") + 1])
+    assert.deepEqual(modules, ["pip", "ensurepip", "pip"])
+  })
+
+  test("a venv that cannot bootstrap pip reports the recreate command", async (t) => {
+    const root = tempDir(t)
+    const venvPath = path.join(root, "base")
+    const basePython = createFakeInterpreter(venvPath)
+    const runner = async (command, args) => {
+      if (isPythonProbe(args)) return infoResult(infoFor(venvPath))
+      if (isImportCheck(args, "jinja2")) return failure("No module named jinja2")
+      return failure("no pip and no ensurepip")
+    }
+
+    await assert.rejects(ensureBaseEnvironment({ venvPath, runner }), (error) => {
+      assert.equal(error.code, "ERR_PYTHON_VENV_PIP_MISSING")
+      assert.match(error.message, /Recreate it with: python3 -m venv --clear/)
+      return true
+    })
+  })
+}
+
+test("a new venv is created from the concrete base interpreter", async (t) => {
+  const root = tempDir(t)
+  const venvPath = path.join(root, "base")
+  const concrete = path.join(root, "store", "python3")
+  const calls = []
+  const runner = async (command, args) => {
+    calls.push({ command, args })
+    if (command === "python3" && isPythonProbe(args)) {
+      return infoResult({ ...infoFor("/opt/python"), baseExecutable: concrete })
+    }
+    if (command === concrete && isModuleCommand(args, "venv")) {
+      createFakeInterpreter(venvPath)
+      return success()
+    }
+    if (command === fakePythonPath(venvPath) && isPythonProbe(args)) {
+      return infoResult(infoFor(venvPath))
+    }
+    if (isImportCheck(args, "jinja2")) return success()
+    throw new Error(`Unexpected command: ${command} ${args.join(" ")}`)
+  }
+
+  const result = await ensureBaseEnvironment({ venvPath, runner, pythonCommand: "python3" })
+
+  assert.equal(result.status, "created")
+  const createCall = calls.find((call) => isModuleCommand(call.args, "venv"))
+  assert.equal(createCall.command, concrete, "the wrapper is never recorded as the interpreter")
+  assert.deepEqual(createCall.args, ["-I", "-m", "venv", venvPath])
 })
 
 test("commands preserve paths containing spaces and quotes", async (t) => {

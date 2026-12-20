@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
+import { detectVenvDrift, readVenvConfig } from "../../hooks/python-env.js"
 
 export class DoctorProbeError extends Error {
   constructor(code, message, options = {}) {
@@ -377,11 +378,18 @@ print(json.dumps({
 }))
 `
 
-export function createPythonProbe({ interpreter, imports = ["jinja2"], env, cwd } = {}) {
+export function createPythonProbe({
+  interpreter,
+  imports = ["jinja2"],
+  env,
+  cwd,
+  runProcess = runBoundedProcess,
+  fileSystem = fs,
+} = {}) {
   if (!interpreter) throw new TypeError("createPythonProbe requires an interpreter")
   return async ({ signal, timeoutMs }) => {
     const childEnv = { ...(env ?? process.env), PYTHONDONTWRITEBYTECODE: "1" }
-    const result = await runBoundedProcess(
+    const result = await runProcess(
       interpreter,
       ["-I", "-B", "-c", PYTHON_PROBE, JSON.stringify(imports)],
       { signal, timeoutMs, env: childEnv, cwd, maxOutputBytes: 256 * 1024 }
@@ -398,8 +406,24 @@ export function createPythonProbe({ interpreter, imports = ["jinja2"], env, cwd 
     const missingImports = Object.entries(inspected.imports ?? {})
       .filter(([, available]) => !available)
       .map(([name]) => name)
+    // A venv whose interpreter moved on still starts, so the drift is reported as
+    // evidence instead of a bare probe failure: it is the documented reason why
+    // pip and every installed package appear to be missing.
+    const venvPath = path.dirname(path.dirname(interpreter))
+    const config = readVenvConfig(venvPath, fileSystem)
+    const drift = detectVenvDrift({
+      venvPath,
+      info: {
+        version: inspected.version,
+        majorMinor: String(inspected.version ?? "")
+          .split(".")
+          .slice(0, 2)
+          .join("."),
+      },
+      config,
+    })
     return {
-      status: missingImports.length ? "fail" : "pass",
+      status: missingImports.length || drift ? "fail" : "pass",
       evidence: {
         interpreter,
         executable: inspected.executable,
@@ -408,15 +432,26 @@ export function createPythonProbe({ interpreter, imports = ["jinja2"], env, cwd 
         basePrefix: inspected.basePrefix,
         imports: inspected.imports ?? {},
         missingImports,
+        ...(drift
+          ? {
+              drift: {
+                code: drift.code,
+                declaredVersion: drift.declaredVersion,
+                actualVersion: drift.actualVersion,
+              },
+            }
+          : {}),
         sitePaths: {
           purelib: inspected.purelib,
           platlib: inspected.platlib,
           sysPath: inspected.sysPath ?? [],
         },
       },
-      remediation: missingImports.length
-        ? "Install the missing imports explicitly with the documented Python environment workflow; diagnosis does not modify the environment."
-        : null,
+      remediation: drift
+        ? `The venv interpreter no longer matches the environment it was created with. OmAgents repoints it on the next Python-using request when the recorded interpreter still exists; to repair it now regenerate the environment with: ${drift.remedy}`
+        : missingImports.length
+          ? "Install the missing imports explicitly with the documented Python environment workflow; diagnosis does not modify the environment."
+          : null,
     }
   }
 }
