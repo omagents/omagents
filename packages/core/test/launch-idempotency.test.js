@@ -1300,7 +1300,9 @@ test("launch-bound results require the bound event attempt identity", async () =
 
 function makeConfigDir(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-launch-pi-"))
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  t.after(() =>
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 })
+  )
   return directory
 }
 

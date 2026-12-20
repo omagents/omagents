@@ -51,14 +51,14 @@ class MemoryStore {
 
 function setup(t, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-artifacts-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const lockDirectory = path.join(root, "ownership")
   return { root, lockDirectory, ...options }
 }
 
 async function createOwnedSetup(t, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-artifacts-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const ownership = await acquireProfileOwnership({ lockDirectory: path.join(root, "ownership") })
   t.after(() => ownership.close().catch(() => {}))
   const mutationQueue = createProfileMutationQueue()
@@ -327,7 +327,7 @@ test("link_pending survives maintenance without a Board reference and is never G
 
 test("Board roll-forward marks a live link_pending blob referenced; tombstones collect only in a quiescent window", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-artifacts-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const ownership = await acquireProfileOwnership({ lockDirectory: path.join(root, "ownership") })
   const mutationQueue = createProfileMutationQueue()
   const store = createArtifactStore({
@@ -535,7 +535,7 @@ test("readArtifact authorizes every call, bounds chunks to 64 KiB, and shares no
 
 test("job artifacts authorize through an injected job resolver", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-artifacts-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const ownership = await acquireProfileOwnership({ lockDirectory: path.join(root, "ownership") })
   const jobs = new Map()
   const store = createArtifactStore({
@@ -573,7 +573,7 @@ test("job artifacts authorize through an injected job resolver", async (t) => {
 
 test("a non-owner runtime cannot write, read, or run GC", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-artifacts-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const lockDirectory = path.join(root, "ownership")
   const owner = await acquireProfileOwnership({ lockDirectory })
   const storeRoot = path.join(root, "artifacts")
@@ -658,7 +658,7 @@ test("streamed output reports storedBytes, sourceBytes, and complete honestly", 
 
 test("a second process cannot write the same profile artifact store", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-artifacts-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const lockDirectory = path.join(root, "ownership")
   const owner = await acquireProfileOwnership({ lockDirectory })
   t.after(() => owner.close().catch(() => {}))
@@ -707,7 +707,7 @@ test("a second process cannot write the same profile artifact store", async (t) 
 
 test("stream start, finalize, write, and close failures all release the reservation", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-artifacts-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const lockDirectory = path.join(root, "ownership")
   const ownership = await acquireProfileOwnership({ lockDirectory })
   t.after(() => ownership.close().catch(() => {}))
@@ -861,7 +861,7 @@ test("task-level artifact references reach the DTO, tombstones, and GC", async (
   const { toPublicJobDto } = await import("../src/job-dto.js")
   const { createInvocationContext } = await import("../src/authorization.js")
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-artifacts-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const ownership = await acquireProfileOwnership({ lockDirectory: path.join(root, "ownership") })
   const mutationQueue = createProfileMutationQueue()
   const store = createStore({
@@ -908,7 +908,7 @@ test("task-level artifact references reach the DTO, tombstones, and GC", async (
 
 test("a streamed fsync failure aborts the reservation and releases the charge", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-artifacts-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const ownership = await acquireProfileOwnership({ lockDirectory: path.join(root, "ownership") })
   t.after(() => ownership.close().catch(() => {}))
   const storeRoot = path.join(root, "artifacts")
@@ -956,7 +956,7 @@ test("a streamed fsync failure aborts the reservation and releases the charge", 
 
 test("an injected stream write I/O failure aborts the reservation and permits a clean retry", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-artifacts-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const ownership = await acquireProfileOwnership({ lockDirectory: path.join(root, "ownership") })
   t.after(() => ownership.close().catch(() => {}))
   const storeRoot = path.join(root, "artifacts")

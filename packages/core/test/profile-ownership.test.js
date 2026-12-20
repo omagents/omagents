@@ -25,7 +25,7 @@ const modulePath = fileURLToPath(new URL("../src/profile-ownership.js", import.m
 
 function makeRoot(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-ownership-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   return root
 }
 

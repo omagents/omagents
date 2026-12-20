@@ -152,7 +152,7 @@ function invocationFor({
 
 function makeProject(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-research-")))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const project = path.join(root, "project")
   fs.mkdirSync(project, { recursive: true })
   return { root, project, workspace: path.join(project, "topic") }
@@ -2052,7 +2052,7 @@ testPinned(
   { skip: !coreModule.supportsPinnedResearchReads() ? "ancestor-pinned reads unavailable" : false },
   async (t) => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pinned-")))
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
     const allowed = path.join(root, "allowed")
     const evil = path.join(root, "evil")
     fs.mkdirSync(allowed)
@@ -2090,7 +2090,7 @@ testPinned(
   { skip: !coreModule.supportsPinnedResearchReads() ? "ancestor-pinned reads unavailable" : false },
   async (t) => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pinned-")))
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
     const realRoot = path.join(root, "real-root")
     fs.mkdirSync(path.join(realRoot, "sub"), { recursive: true })
     fs.writeFileSync(path.join(realRoot, "sub", "evidence.json"), "REAL")

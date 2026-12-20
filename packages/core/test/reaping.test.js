@@ -170,7 +170,7 @@ test("known v1 reaping fields are validated", async () => {
 
 test("a future reaping sub-version stays opaque and cannot be modified", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-core-reaping-"))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const filePath = path.join(dir, "job-board.json")
   const seedStore = new JsonJobStore({ filePath, clock: () => 5_000 })
   const seed = await JobBoard.open({ store: seedStore, clock: () => 5_000, idGenerator: nextId })
