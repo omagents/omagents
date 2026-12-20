@@ -52,6 +52,8 @@ Python tabanlı beceriler için PATH üzerinde Python 3.11+ bulunmalıdır. DSH,
 
 Tüm ortam paketleri yalnızca hizalanmış Core sürümüne bağımlıdır; hiçbir zaman başka bir ortam paketine bağımlı değildir.
 
+**OpenCode 1.x dondurulmuştur.** Üst kaynak onu yayınlamayı bıraktı (son sürüm `v1.19.6`, 2026-11-17) ve kurulum programı artık V1 eklenti kodunu yükleyemeyen OpenCode 2'ye yükseltmeyi öneriyor. OmAgents çift giriş noktasını yalnızca 1.x kullanıcıları çalışmaya devam etsin diye korur, V1'e özel yeni özellik eklemez ve bu desteği **2027-05-01** tarihinde veya sonrasında yayınlanan ilk sürümde kaldırır.
+
 ## Güncelleme
 
 OmAgents'ın OpenCode eklentisi OpenCode'un eklenti güncelleme kurallarını izler.

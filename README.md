@@ -52,6 +52,8 @@ Python 3.11+ must be available on PATH for Python-backed skills. DSH requires No
 
 All host packages depend only on the aligned Core version, never on another host package.
 
+**OpenCode 1.x is frozen.** Upstream stopped shipping it (last release `v1.19.6`, 2026-11-17) and its installer now offers the upgrade to OpenCode 2, which cannot load V1 plugin code. OmAgents keeps the dual entry point only so 1.x users keep working, adds no V1-only features, and removes that support in the first release published on or after **2027-05-01**.
+
 ## Updating
 
 OmAgents for OpenCode follows OpenCode's plugin update rules.

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Deprecated
+
+- **OpenCode 1.x support is frozen with a published end date.** Upstream's `v1` branch head is `v1.19.6` (2026-11-17) with no commits since, and that release ships the in-app upgrade prompt to OpenCode 2, which cannot load V1 plugin implementations. The dual `{ id, server, setup }` entry point stays as a compatibility bridge only: no new V1-only behavior or tests, and removal in the first release published on or after **2027-05-01** using the checklist in `packages/opencode/src/host-support.js`. `tests/opencode-v1-window.test.js` keeps the date documented in all five READMEs and fails the gate once the window closes.
+
 ### Changed
 
 - **A quiet Pi startup:** a supported-but-degraded state no longer writes to stderr. Pi draws extension stderr above the TUI before the first frame, so the previous `[omagents] … owned by another Pi process` line was a red flash nobody could read. Every degradation is now recorded once by `createDiagnostics()` and surfaced where it can be acted on: an `omagents` footer chip that appears only while degraded, `/ps`, `parallel_status` (`persistence: { mode, owner, reason }`), and `omagents-pi-doctor`. A healthy session leaves both stderr and the footer empty, and a test pins zero `console.error` calls during startup. The `subagent` result also names an in-memory session instead of only describing bounded previews.
@@ -22,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A supervisor exit now names the real failure and keeps its artifacts:** when both child streams had already ended cleanly, the parent still emitted an opaque `SUPERVISOR_EXIT` before settlement ran, so the captured stdout/stderr were recorded in reaping evidence but never attached to the result and could not be read back. Settlement now classifies first in that case, so the terminal error is the actual fault (`JSONL_INVALID` with the parser's own message when a child printed non-JSON output, `STDIO_SETTLEMENT_TIMEOUT` when the streams never ended), the failed job keeps its `stdout`/`stderr` artifact references, and `SUPERVISOR_EXIT` remains only as a bounded fallback for a settlement that cannot finish. A supervisor that exits without a direct-exit report still never settles as completed.
 
 - Test hermeticity: the Pi restart suite no longer reads the developer's real `~/.agents/skills` (a reserved name there changed the exposed catalog count), and the Core Python doctor probe accepts an injected process runner.
+
+- **The clean-room reuse regressions finally run:** `scripts/test-clean-room-freshness.test.js` and `scripts/test-clean-room-node-runtime.test.js` existed but no script or workflow ever executed them, so the documented "source/lockfile invalidation and unchanged-reuse" coverage was not real. They also required a seeded offline cache and three full pack+install rounds each, which is why they were never wired in. The invalidation rules are now a pure `cleanRoomProblem()` decision that `readCleanRoom()` delegates to, and the two suites test that decision directly (10 cases, milliseconds, no cache or tarballs) as part of `npm test`.
 
 ## [0.23.0] - 2026-12-20
 

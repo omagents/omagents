@@ -18,6 +18,16 @@ This roadmap describes the current architecture and evidence-driven candidates, 
 4. **Require evidence for claims.** Actual child or host outcomes determine execution state. Source-backed findings, explicit `no_evidence`, deterministic audits, and preserved verification logs matter more than plausible prose.
 5. **Pin and verify integrations.** Dependency and compatibility changes require tests against the real supported surface and the applicable unit, packed-install, cross-platform, and browser gates.
 
+## Compatibility Windows
+
+A host generation is **frozen** when upstream stops shipping it and its own installer starts offering the upgrade. A frozen generation keeps working through the compatibility bridge already in place, gains no new behavior, and has a published removal date that a test enforces.
+
+| Host generation | Status | Evidence | Removal |
+| :-------------- | :----- | :------- | :------ |
+| **OpenCode 1.x** | Frozen | upstream `v1` branch head is `v1.19.6` (2026-11-17) with no commits since; that release ships the in-app upgrade prompt to OpenCode 2, which cannot load V1 plugin code | first release published on or after **2027-05-01**, enforced by `tests/opencode-v1-window.test.js` |
+
+While a generation is frozen: no new V1-only features, no new V1-only tests beyond regression guards, and no half-removals (dropping the wiring while keeping the entry point makes 1.x users fail silently). Removal happens in one dedicated change that also updates the support matrix in all five READMEs.
+
 ## Evidence-Driven Next Milestones
 
 Candidates below are prioritized by reproduced user problems and implementation evidence, not by feature count.
