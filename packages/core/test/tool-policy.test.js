@@ -18,6 +18,9 @@ import {
 import { hostToolMapping } from "../src/skills/render.js"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+const POLICY_BASELINE = JSON.parse(
+  fs.readFileSync(path.join(ROOT, "test", "fixtures", "host-policy-manifest-baseline.json"), "utf8")
+)
 
 function policyFor(host) {
   const capabilityHost = host === "opencode-v1" ? "opencode-v2" : host
@@ -273,6 +276,16 @@ test("a prohibition on polling always ships with the sanctioned alternative", ()
     )
     assert.match(text, /one blocking host command that exits with it/, host)
     assert.match(text, /move it into a lane and join that lane/, host)
+  }
+})
+
+test("manifest routing preserves every existing policy and tool mapping", () => {
+  for (const host of HOST_TOOL_HOSTS) {
+    const expected = POLICY_BASELINE[host]
+    const policy = policyFor(host)
+    assert.deepEqual(JSON.parse(JSON.stringify(policy)), expected.policy, `${host} policy drifted`)
+    assert.equal(renderHostToolPolicy(policy), expected.rendered, `${host} rendered text drifted`)
+    assert.deepEqual(hostToolMapping(host), expected.skillMapping, `${host} skill mapping drifted`)
   }
 })
 

@@ -32,6 +32,7 @@ export const LSP_RUNTIME_MODULES = Object.freeze([
   "src/lsp/mutation-adapter.js",
   "src/lsp/paths.js",
   "src/lsp/protocol.js",
+  "src/lsp/request-contract.js",
   "src/lsp/results.js",
   "src/lsp/transactions.js",
 ])

@@ -215,6 +215,21 @@ function launchAttemptKey(host, attemptId) {
   return JSON.stringify([host, attemptId])
 }
 
+function canonicalizeLaunchAttempt(launch, { hostAttemptId, profileId }) {
+  const canonical = canonicalLaunchRequest({ ...launch, hostAttemptId, profileId })
+  if (
+    launch.requestHash !== undefined &&
+    (!isLaunchHash(launch.requestHash) || launch.requestHash !== canonical.requestHash)
+  ) {
+    throw new LaunchError(
+      LAUNCH_ERROR_CODES.KEY_CONFLICT,
+      "The supplied requestHash does not match the canonical launch request",
+      { launchKey: launch.launchKey }
+    )
+  }
+  return canonical
+}
+
 const LAUNCH_ADMISSION_TRANSITIONS = Object.freeze({
   prepared: new Set(["prepared", "starting", "admitted", "unknown", "failed-safe"]),
   starting: new Set(["starting", "admitted", "unknown", "failed-safe"]),
@@ -728,73 +743,111 @@ export class JobBoard {
           launchKey: launch.launchKey,
         })
       : undefined
-    let hostTaskId = launch.hostTaskId
-    let hostAttemptId = launch.hostAttemptId
-    let canonical
 
     if (keyed) {
-      const existingId = this.#launchIndex.get(namespace)
-      if (existingId !== undefined) {
-        const existing = this.#jobs.get(existingId)
-        // A same-key retry reuses the durable attempt identity; only a caller
-        // that explicitly pins a different attempt creates a different request.
-        const resolvedAttempt = hostAttemptId ?? hostTaskId ?? existing.launch.hostAttemptId
-        if (typeof resolvedAttempt !== "string" || resolvedAttempt.length === 0) {
-          throw new TypeError("prepareLaunch requires a non-empty hostAttemptId")
-        }
-        if (hostTaskId !== undefined && hostTaskId !== existing.hostTaskId) {
-          throw new LaunchError(
-            LAUNCH_ERROR_CODES.ATTEMPT_CONFLICT,
-            "The launch key is already bound to a different host task identity",
-            { jobId: existing.id, launchKey: launch.launchKey }
-          )
-        }
-        canonical = canonicalLaunchRequest({ ...launch, hostAttemptId: resolvedAttempt, profileId })
-        if (
-          launch.requestHash !== undefined &&
-          (!isLaunchHash(launch.requestHash) || launch.requestHash !== canonical.requestHash)
-        ) {
-          throw new LaunchError(
-            LAUNCH_ERROR_CODES.KEY_CONFLICT,
-            "The supplied requestHash does not match the canonical launch request",
-            { launchKey: launch.launchKey }
-          )
-        }
-        if (existing.launch?.requestHash !== canonical.requestHash) {
-          throw new LaunchError(
-            LAUNCH_ERROR_CODES.KEY_CONFLICT,
-            "The launch key is already reserved for a different request",
-            { launchKey: launch.launchKey }
-          )
-        }
-        const classification = classifyLaunchRetry({
-          job: existing,
-          gate: this.#launchGates.get(existing.id),
-          now: this.now(),
-        })
-        if (classification.action === "expired") {
-          throw new LaunchError(
-            LAUNCH_ERROR_CODES.KEY_EXPIRED,
-            "The launch key retention period has expired; provide a new launchKey",
-            { launchKey: launch.launchKey }
-          )
-        }
-        return {
-          action: classification.action,
-          job: existing,
-          attemptId: existing.launch.hostAttemptId,
-          replay: classification.replay,
-          admission: classification.admission,
-          requestHash: canonical.requestHash,
-          ...(classification.effects === undefined ? {} : { effects: classification.effects }),
-        }
-      }
+      const existing = this.#classifyExistingKeyedLaunch({ launch, profileId, namespace })
+      if (existing) return existing
       this.#assertLaunchNotPruned({
         host: launch.host,
         profileId,
         parentSessionId: launch.parentSessionId,
         launchKey: launch.launchKey,
       })
+    }
+
+    const { hostTaskId, hostAttemptId } = this.#allocateLaunchIdentity({ launch, keyed })
+    const canonical = canonicalizeLaunchAttempt(launch, { hostAttemptId, profileId })
+    if (!keyed) {
+      const existing = this.#classifyExistingUnkeyedLaunch({
+        launch,
+        hostTaskId,
+        hostAttemptId,
+        canonical,
+      })
+      if (existing) return existing
+    } else {
+      this.#validateRetryLinkage({ launch, profileId, hostAttemptId })
+    }
+
+    return this.#constructFreshLaunch({
+      launch,
+      keyed,
+      profileId,
+      hostTaskId,
+      hostAttemptId,
+      canonical,
+    })
+  }
+
+  #classifyExistingKeyedLaunch({ launch, profileId, namespace }) {
+    const existingId = this.#launchIndex.get(namespace)
+    if (existingId === undefined) return undefined
+    const existing = this.#jobs.get(existingId)
+    // A same-key retry reuses the durable attempt identity; only a caller
+    // that explicitly pins a different attempt creates a different request.
+    const resolvedAttempt =
+      launch.hostAttemptId ?? launch.hostTaskId ?? existing.launch.hostAttemptId
+    if (typeof resolvedAttempt !== "string" || resolvedAttempt.length === 0) {
+      throw new TypeError("prepareLaunch requires a non-empty hostAttemptId")
+    }
+    if (launch.hostTaskId !== undefined && launch.hostTaskId !== existing.hostTaskId) {
+      throw new LaunchError(
+        LAUNCH_ERROR_CODES.ATTEMPT_CONFLICT,
+        "The launch key is already bound to a different host task identity",
+        { jobId: existing.id, launchKey: launch.launchKey }
+      )
+    }
+    const canonical = canonicalizeLaunchAttempt(launch, {
+      hostAttemptId: resolvedAttempt,
+      profileId,
+    })
+    if (existing.launch?.requestHash !== canonical.requestHash) {
+      throw new LaunchError(
+        LAUNCH_ERROR_CODES.KEY_CONFLICT,
+        "The launch key is already reserved for a different request",
+        { launchKey: launch.launchKey }
+      )
+    }
+    const classification = classifyLaunchRetry({
+      job: existing,
+      gate: this.#launchGates.get(existing.id),
+      now: this.now(),
+    })
+    if (classification.action === "expired") {
+      throw new LaunchError(
+        LAUNCH_ERROR_CODES.KEY_EXPIRED,
+        "The launch key retention period has expired; provide a new launchKey",
+        { launchKey: launch.launchKey }
+      )
+    }
+    return {
+      action: classification.action,
+      job: existing,
+      attemptId: existing.launch.hostAttemptId,
+      replay: classification.replay,
+      admission: classification.admission,
+      requestHash: canonical.requestHash,
+      ...(classification.effects === undefined ? {} : { effects: classification.effects }),
+    }
+  }
+
+  #classifyExistingUnkeyedLaunch({ launch, hostTaskId, hostAttemptId, canonical }) {
+    const existingId = this.#hostTaskIndex.get(hostTaskKey(launch.host, hostTaskId))
+    if (existingId === undefined) return undefined
+    const existing = this.#jobs.get(existingId)
+    return {
+      action: "reuse",
+      job: existing,
+      attemptId: existing.launch?.hostAttemptId ?? hostAttemptId,
+      replay: "never",
+      requestHash: canonical.requestHash,
+    }
+  }
+
+  #allocateLaunchIdentity({ launch, keyed }) {
+    let hostTaskId = launch.hostTaskId
+    let hostAttemptId = launch.hostAttemptId
+    if (keyed) {
       hostAttemptId ??= hostTaskId ?? this.#idGenerator()
       hostTaskId ??= hostAttemptId
     } else {
@@ -807,33 +860,10 @@ export class JobBoard {
     if (typeof hostAttemptId !== "string" || hostAttemptId.length === 0) {
       throw new TypeError("prepareLaunch requires a non-empty hostAttemptId")
     }
-    canonical ??= canonicalLaunchRequest({ ...launch, hostAttemptId, profileId })
-    if (
-      launch.requestHash !== undefined &&
-      (!isLaunchHash(launch.requestHash) || launch.requestHash !== canonical.requestHash)
-    ) {
-      throw new LaunchError(
-        LAUNCH_ERROR_CODES.KEY_CONFLICT,
-        "The supplied requestHash does not match the canonical launch request",
-        { launchKey: launch.launchKey }
-      )
-    }
+    return { hostTaskId, hostAttemptId }
+  }
 
-    if (!keyed) {
-      const existingId = this.#hostTaskIndex.get(hostTaskKey(launch.host, hostTaskId))
-      if (existingId !== undefined) {
-        return {
-          action: "reuse",
-          job: this.#jobs.get(existingId),
-          attemptId: this.#jobs.get(existingId).launch?.hostAttemptId ?? hostAttemptId,
-          replay: "never",
-          requestHash: canonical.requestHash,
-        }
-      }
-    } else {
-      this.#validateRetryLinkage({ launch, profileId, hostAttemptId })
-    }
-
+  async #constructFreshLaunch({ launch, keyed, profileId, hostTaskId, hostAttemptId, canonical }) {
     const snapshot = this.snapshot()
     const timestamp = this.now()
     const id = this.#idGenerator()

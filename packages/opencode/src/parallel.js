@@ -2081,67 +2081,84 @@ export async function setupParallelV2(ctx, options = {}) {
     }
   }
 
-  async function routeV2Event(event) {
-    const type = event?.type
-    if (typeof type !== "string") return
-    const data = event?.data && typeof event.data === "object" ? event.data : {}
-    const sessionID =
-      (typeof event?.sessionID === "string" && event.sessionID) ||
-      (typeof data.sessionID === "string" && data.sessionID) ||
-      undefined
-    const job = sessionID ? findHostJob(board, sessionID) : undefined
-    const candidateParent = sessionID && isCandidateParent(board, sessionID)
-    const candidateJob = job && isCandidateParent(board, job.parentSessionId)
-
-    if (type === "session.inbox.delivered" && candidateParent) {
-      observeCandidateWork(routeCandidateInbox(event, sessionID))
-      return
-    }
-    if (type === "session.compaction.completed" && candidateParent) {
-      const epoch = data.epoch ?? event.epoch ?? data.compactionEpoch ?? event.compactionEpoch
-      observeCandidateWork(
-        enqueueCandidate(sessionID, async () => {
-          const controller = entry.candidateController
-          if (!controller) {
-            reportUnsupportedCandidate(entry, sessionID)
-            return
-          }
-          await controller.handleCompactionCompleted(sessionID, epoch)
-        })
-      )
-      return
-    }
-    if (type === "session.fork") {
-      const parentSessionId = data.parentSessionId ?? event.parentSessionId ?? sessionID
-      const forkSessionId = data.forkSessionId ?? event.forkSessionId
-      if (
-        typeof forkSessionId === "string" &&
-        typeof parentSessionId === "string" &&
-        isCandidateParent(board, parentSessionId)
-      ) {
+  // First match wins. Some candidate guards deliberately fall through when
+  // their identity preconditions do not hold, so this ordered table must not
+  // become an event map or an unordered bus.
+  const v2EventRoutes = [
+    {
+      name: "candidate-inbox-delivered",
+      matches: ({ type, candidateParent }) => type === "session.inbox.delivered" && candidateParent,
+      handle: ({ event, sessionID }) => {
+        observeCandidateWork(routeCandidateInbox(event, sessionID))
+      },
+    },
+    {
+      name: "candidate-compaction-completed",
+      matches: ({ type, candidateParent }) =>
+        type === "session.compaction.completed" && candidateParent,
+      handle: ({ event, data, sessionID }) => {
+        const epoch = data.epoch ?? event.epoch ?? data.compactionEpoch ?? event.compactionEpoch
+        observeCandidateWork(
+          enqueueCandidate(sessionID, async () => {
+            const controller = entry.candidateController
+            if (!controller) {
+              reportUnsupportedCandidate(entry, sessionID)
+              return
+            }
+            await controller.handleCompactionCompleted(sessionID, epoch)
+          })
+        )
+      },
+    },
+    {
+      name: "candidate-fork",
+      matches: ({ type, event, data, sessionID }) => {
+        if (type !== "session.fork") return false
+        const parentSessionId = data.parentSessionId ?? event.parentSessionId ?? sessionID
+        const forkSessionId = data.forkSessionId ?? event.forkSessionId
+        if (
+          typeof forkSessionId === "string" &&
+          typeof parentSessionId === "string" &&
+          isCandidateParent(board, parentSessionId)
+        ) {
+          return { parentSessionId, forkSessionId }
+        }
+        return false
+      },
+      handle: (_context, { parentSessionId, forkSessionId }) => {
         const controller = entry.candidateController
         if (controller && currentCandidateHost(entry)) {
           observeCandidateWork(controller.handleFork({ parentSessionId, forkSessionId }))
         } else {
           reportUnsupportedCandidate(entry, parentSessionId)
         }
-        return
-      }
-    }
-    if (type === "session.forked") {
-      const sourceParentId = data.parentID ?? event.parentID
-      if (typeof sourceParentId === "string" && isCandidateParent(board, sourceParentId)) return
-      if (sessionID) {
-        forkSessions.add(sessionID)
-        if (data.boundary !== undefined && data.boundary !== null) {
-          forkBoundaries.set(sessionID, data.boundary)
+      },
+    },
+    {
+      name: "forked-session-boundary",
+      matches: ({ type }) => type === "session.forked",
+      handle: ({ event, data, sessionID }) => {
+        const sourceParentId = data.parentID ?? event.parentID
+        if (typeof sourceParentId === "string" && isCandidateParent(board, sourceParentId)) return
+        if (sessionID) {
+          forkSessions.add(sessionID)
+          if (data.boundary !== undefined && data.boundary !== null) {
+            forkBoundaries.set(sessionID, data.boundary)
+          }
         }
-      }
-      return
-    }
-    if (type === "session.revert") {
-      const parentSessionId = data.parentSessionId ?? event.parentSessionId ?? sessionID
-      if (typeof parentSessionId === "string" && isCandidateParent(board, parentSessionId)) {
+      },
+    },
+    {
+      name: "candidate-revert",
+      matches: ({ type, event, data, sessionID }) => {
+        if (type !== "session.revert") return false
+        const parentSessionId = data.parentSessionId ?? event.parentSessionId ?? sessionID
+        if (typeof parentSessionId === "string" && isCandidateParent(board, parentSessionId)) {
+          return { parentSessionId }
+        }
+        return false
+      },
+      handle: ({ event, data }, { parentSessionId }) => {
         observeCandidateWork(
           enqueueCandidate(parentSessionId, async () => {
             const controller = entry.candidateController
@@ -2158,93 +2175,112 @@ export async function setupParallelV2(ctx, options = {}) {
             })
           })
         )
-        return
-      }
-    }
-    if (
-      [
-        "session.compaction.ended",
-        "session.compaction.failed",
-        "session.revert.staged",
-        "session.revert.cleared",
-        "session.revert.committed",
-      ].includes(type)
-    ) {
-      if (sessionID && !job && !candidateParent) clearLegacyPresentation(entry, sessionID)
-      return
-    }
-    if (type === "experimental.idle" && candidateParent) {
-      observeCandidateWork(
-        enqueueCandidate(sessionID, async () => {
-          const controller = entry.candidateController
-          if (!controller) {
-            reportUnsupportedCandidate(entry, sessionID)
-            return
-          }
-          if (event?.lastSuccessfulPrimary) {
-            const acknowledged = await controller.handleExperimentalIdle(event)
-            if (acknowledged.length === 0) {
+      },
+    },
+    {
+      name: "legacy-presentation-lifecycle-boundary",
+      matches: ({ type }) =>
+        [
+          "session.compaction.ended",
+          "session.compaction.failed",
+          "session.revert.staged",
+          "session.revert.cleared",
+          "session.revert.committed",
+        ].includes(type),
+      handle: ({ sessionID, job, candidateParent }) => {
+        if (sessionID && !job && !candidateParent) clearLegacyPresentation(entry, sessionID)
+      },
+    },
+    {
+      name: "candidate-experimental-idle",
+      matches: ({ type, candidateParent }) => type === "experimental.idle" && candidateParent,
+      handle: ({ event, sessionID }) => {
+        observeCandidateWork(
+          enqueueCandidate(sessionID, async () => {
+            const controller = entry.candidateController
+            if (!controller) {
+              reportUnsupportedCandidate(entry, sessionID)
+              return
+            }
+            if (event?.lastSuccessfulPrimary) {
+              const acknowledged = await controller.handleExperimentalIdle(event)
+              if (acknowledged.length === 0) {
+                await controller.handleUnprovedSuccessfulIdle(sessionID)
+              }
+            } else {
               await controller.handleUnprovedSuccessfulIdle(sessionID)
             }
-          } else {
-            await controller.handleUnprovedSuccessfulIdle(sessionID)
-          }
-        })
-      )
-      return
-    }
-    if (
-      ["session.execution.failed", "session.execution.interrupted"].includes(type) &&
-      candidateParent &&
-      !job
-    ) {
-      observeCandidateWork(
-        enqueueCandidate(sessionID, async () => {
-          const controller = entry.candidateController
-          if (!controller) {
-            reportUnsupportedCandidate(entry, sessionID)
-            return
-          }
-          await controller.handlePrimaryFailure(data.error, sessionID)
-        })
-      )
-      return
-    }
-    if (type === "session.idle" && (candidateParent || candidateJob)) {
-      if (!candidateParent) await acknowledgeLegacyInjected(entry, sessionID)
-      if (job?.executionState === "running") {
-        observeCandidateWork(markV2Terminal(sessionID, "completed"))
-      }
-      return
-    }
-    if (type.startsWith("session.execution.") && candidateJob) {
-      if (type === "session.execution.succeeded") {
-        observeCandidateWork(markV2Terminal(sessionID, "completed"))
-      } else if (type === "session.execution.failed") {
-        const message = typeof data.error?.message === "string" ? data.error.message : undefined
-        observeCandidateWork(
-          markV2Terminal(sessionID, "failed", {
-            ...(message ? { error: { message } } : {}),
           })
         )
-      } else if (type === "session.execution.interrupted") {
-        observeCandidateWork(markV2Terminal(sessionID, "interrupted"))
-      }
-      return
-    }
-    if (type === "session.deleted" && candidateJob) {
-      if (["running", "cancelling"].includes(job.executionState)) {
+      },
+    },
+    {
+      name: "candidate-primary-failure",
+      matches: ({ type, candidateParent, job }) =>
+        ["session.execution.failed", "session.execution.interrupted"].includes(type) &&
+        candidateParent &&
+        !job,
+      handle: ({ data, sessionID }) => {
         observeCandidateWork(
-          markV2Terminal(sessionID, "interrupted", {
-            error: { code: "HOST_MISSING", message: "host session was deleted" },
+          enqueueCandidate(sessionID, async () => {
+            const controller = entry.candidateController
+            if (!controller) {
+              reportUnsupportedCandidate(entry, sessionID)
+              return
+            }
+            await controller.handlePrimaryFailure(data.error, sessionID)
           })
         )
-      }
-      for (const [key, pending] of pendingCalls) {
-        if (pending.parentSessionId === sessionID) pendingCalls.delete(key)
-      }
-      return
-    }
+      },
+    },
+    {
+      name: "candidate-idle",
+      matches: ({ type, candidateParent, candidateJob }) =>
+        type === "session.idle" && (candidateParent || candidateJob),
+      handle: async ({ sessionID, candidateParent, job }) => {
+        if (!candidateParent) await acknowledgeLegacyInjected(entry, sessionID)
+        if (job?.executionState === "running") {
+          observeCandidateWork(markV2Terminal(sessionID, "completed"))
+        }
+      },
+    },
+    {
+      name: "candidate-child-execution",
+      matches: ({ type, candidateJob }) => type.startsWith("session.execution.") && candidateJob,
+      handle: ({ type, data, sessionID }) => {
+        if (type === "session.execution.succeeded") {
+          observeCandidateWork(markV2Terminal(sessionID, "completed"))
+        } else if (type === "session.execution.failed") {
+          const message = typeof data.error?.message === "string" ? data.error.message : undefined
+          observeCandidateWork(
+            markV2Terminal(sessionID, "failed", {
+              ...(message ? { error: { message } } : {}),
+            })
+          )
+        } else if (type === "session.execution.interrupted") {
+          observeCandidateWork(markV2Terminal(sessionID, "interrupted"))
+        }
+      },
+    },
+    {
+      name: "candidate-child-deleted",
+      matches: ({ type, candidateJob }) => type === "session.deleted" && candidateJob,
+      handle: ({ sessionID, job }) => {
+        if (["running", "cancelling"].includes(job.executionState)) {
+          observeCandidateWork(
+            markV2Terminal(sessionID, "interrupted", {
+              error: { code: "HOST_MISSING", message: "host session was deleted" },
+            })
+          )
+        }
+        for (const [key, pending] of pendingCalls) {
+          if (pending.parentSessionId === sessionID) pendingCalls.delete(key)
+        }
+      },
+    },
+  ]
+
+  async function routeLegacyV2Fallback({ event, type, sessionID, job }) {
     if (
       ["session.execution.failed", "session.execution.interrupted"].includes(type) &&
       sessionID &&
@@ -2255,6 +2291,32 @@ export async function setupParallelV2(ctx, options = {}) {
     await handleV2Event(board, pendingCalls, event, runtime.tuiStatePath, {
       acknowledgeIdle: acknowledgeLegacyIdle,
     })
+  }
+
+  async function routeV2Event(event) {
+    const type = event?.type
+    if (typeof type !== "string") return
+    const data = event?.data && typeof event.data === "object" ? event.data : {}
+    const sessionID =
+      (typeof event?.sessionID === "string" && event.sessionID) ||
+      (typeof data.sessionID === "string" && data.sessionID) ||
+      undefined
+    const job = sessionID ? findHostJob(board, sessionID) : undefined
+    const context = {
+      event,
+      type,
+      data,
+      sessionID,
+      job,
+      candidateParent: sessionID && isCandidateParent(board, sessionID),
+      candidateJob: job && isCandidateParent(board, job.parentSessionId),
+    }
+
+    for (const route of v2EventRoutes) {
+      const match = route.matches(context)
+      if (match) return route.handle(context, match)
+    }
+    return routeLegacyV2Fallback(context)
   }
 
   // Compaction and generate requests carry the same resident contract and no

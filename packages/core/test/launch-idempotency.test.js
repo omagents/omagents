@@ -140,11 +140,12 @@ async function openBoard({
   ownership = ownershipHandle(),
   keyedLaunch = true,
   launchKeyTtlMs,
+  idGenerator = nextIdGenerator(),
 } = {}) {
   const board = await JobBoard.open({
     store,
     clock,
-    idGenerator: nextIdGenerator(),
+    idGenerator,
     keyedLaunch,
     ownership,
     launchKeyTtlMs,
@@ -286,6 +287,56 @@ test("ordinary unkeyed prepares stay replay never and never enter the key index"
   assert.equal(second.replay, "never")
   assert.equal(board.list().length, 1)
   assert.equal(board.get(first.job.id).launch.launchKey, undefined)
+})
+
+test("keyed replay classification allocates no fresh identities or durable writes", async () => {
+  const allocatedIds = []
+  const idGenerator = () => {
+    const id = `generated-${allocatedIds.length + 1}`
+    allocatedIds.push(id)
+    return id
+  }
+  const { board, store } = await openBoard({ idGenerator })
+  const request = launchRequest({ hostTaskId: undefined, hostAttemptId: undefined })
+
+  const fresh = await board.prepareLaunch(request)
+  assert.equal(fresh.action, "start")
+  assert.equal(fresh.attemptId, "generated-1")
+  assert.equal(fresh.job.hostTaskId, "generated-1")
+  assert.equal(fresh.job.id, "generated-2")
+  assert.deepEqual(allocatedIds, ["generated-1", "generated-2"])
+  const saveCount = store.saveCalls.length
+  const flushCount = store.flushCount
+
+  const replay = await board.prepareLaunch(request)
+  assert.equal(replay.action, "reuse")
+  assert.equal(replay.replay, "safe")
+  assert.equal(replay.admission, "prepared")
+  assert.equal(replay.job.id, fresh.job.id)
+  assert.equal(replay.attemptId, fresh.attemptId)
+  assert.equal(replay.requestHash, fresh.requestHash)
+  assert.deepEqual(allocatedIds, ["generated-1", "generated-2"])
+  assert.equal(store.saveCalls.length, saveCount)
+  assert.equal(store.flushCount, flushCount)
+  assert.equal(board.list().length, 1)
+
+  const next = await board.prepareLaunch(
+    launchRequest({
+      hostTaskId: undefined,
+      hostAttemptId: undefined,
+      launchKey: "dispatch-2:1",
+      resultBinding: { schemaVersion: 1, runId: "run-1", dispatchId: "dispatch-2" },
+    })
+  )
+  assert.equal(next.action, "start")
+  assert.equal(next.attemptId, "generated-3")
+  assert.equal(next.job.id, "generated-4")
+  assert.notEqual(next.job.id, fresh.job.id)
+  assert.notEqual(next.requestHash, fresh.requestHash)
+  assert.deepEqual(allocatedIds, ["generated-1", "generated-2", "generated-3", "generated-4"])
+  assert.equal(store.saveCalls.length, saveCount + 1)
+  assert.equal(store.flushCount, flushCount + 1)
+  assert.equal(board.list().length, 2)
 })
 
 // ---------------------------------------------------------------------------

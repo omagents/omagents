@@ -1,13 +1,14 @@
 /**
  * LSP request contract differential tests.
  *
- * The closed request union in `packages/core/schemas/lsp-request-v1.json` is the
- * only shared contract: hosts use it as their native tool input schema, and the
- * engine's hand-written `validateRequest` is the runtime gate. When the two
- * drift, a schema-invalid request can still reach the engine, so this suite
- * compiles the real schema with AJV (tests only, never runtime code) and
- * requires the runtime verdict to equal the schema verdict across a corpus that
- * covers every action, every boundary, and every nested object.
+ * The declarative table in `packages/core/src/lsp/request-contract.js` is the
+ * single source of the closed request union. Hosts use the shipped schema as
+ * their native tool input schema, and the engine's table-driven `validateRequest`
+ * is the runtime gate. This suite compiles the real shipped schema with AJV
+ * (tests only, never runtime code) and requires the runtime verdict to equal the
+ * schema verdict across a corpus that covers every action, every boundary, and
+ * every nested object; the contract-kernel suite separately proves that the
+ * shipped schema is derived from the same table without drift.
  *
  * The runtime has no separate "validation passed" signal, so the oracle is the
  * engine itself: `validateRequest` runs before the invocation-context check, so

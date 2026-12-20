@@ -6,6 +6,17 @@ export {
   SLEEP_OPT_OUT,
 } from "./hosts/wait-guard.js"
 export {
+  createHostManifestRegistry,
+  DEFAULT_HOST_MANIFEST_REGISTRY,
+  findHostManifest,
+  getHostManifest,
+  HOST_MANIFEST_CODES,
+  HOST_MANIFEST_SCHEMA_VERSION,
+  HOST_MANIFESTS,
+  HostManifestError,
+  listHostManifests,
+} from "./hosts/host-manifest.js"
+export {
   auditHostToolPolicy,
   EXTERNAL_WAIT_RULE,
   BASE_TOOL_IDS,

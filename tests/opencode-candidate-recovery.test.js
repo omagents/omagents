@@ -976,6 +976,79 @@ test("fake V2 events route exact delivery, idle, failure, human, and capacity tr
   ])
 })
 
+test("ordered V2 routing keeps candidate early returns ahead of the legacy fallback", async (t) => {
+  const filePath = temporaryStore(t)
+  const candidateParent = "ordered-candidate-parent"
+  const primaryParent = "ordered-primary-parent"
+  const legacyParent = "ordered-legacy-parent"
+  const legacyChild = "ordered-legacy-child"
+  const fake = makeCandidateHost()
+  const current = await startRuntime(t, filePath, { candidateHost: fake.host })
+  await current.controller.activate(candidateParent)
+  await current.controller.activate(primaryParent)
+  // A host task ID can equal its parent ID. The existing router classifies this
+  // as a candidate child execution event, not a candidate primary failure.
+  await launch(current.captured, { child: candidateParent, parent: candidateParent })
+  await launch(current.captured, { child: legacyChild, parent: legacyParent })
+  const candidateJobId = taskStatus(
+    await status(current.captured, candidateParent),
+    candidateParent
+  ).id
+  const legacyJobId = taskStatus(await status(current.captured, legacyParent), legacyChild).id
+
+  const directTerminalCalls = []
+  const originalMarkTerminal = JobBoard.prototype.markTerminal
+  t.mock.method(JobBoard.prototype, "markTerminal", function (jobId, input) {
+    directTerminalCalls.push({ jobId, input: structuredClone(input) })
+    return originalMarkTerminal.call(this, jobId, input)
+  })
+  const primaryFailures = []
+  const originalPrimaryFailure = current.controller.handlePrimaryFailure
+  current.controller.handlePrimaryFailure = (error, parentSessionId) => {
+    primaryFailures.push(parentSessionId)
+    return originalPrimaryFailure(error, parentSessionId)
+  }
+
+  current.events.push({
+    type: "session.execution.failed",
+    data: { sessionID: candidateParent, error: new Error("candidate child failed") },
+  })
+  current.events.push({
+    type: "session.execution.failed",
+    data: { sessionID: legacyChild, error: new Error("legacy child failed") },
+  })
+  current.events.push({
+    type: "session.execution.failed",
+    data: { sessionID: primaryParent, error: new Error("candidate primary failed") },
+  })
+  await waitFor(async () => {
+    const candidate = taskStatus(await status(current.captured, candidateParent), candidateParent)
+    const legacy = taskStatus(await status(current.captured, legacyParent), legacyChild)
+    return (
+      candidate?.executionState === "failed" &&
+      legacy?.executionState === "failed" &&
+      primaryFailures.length === 1
+    )
+  }, "ordered candidate and legacy execution routing")
+
+  assert.deepEqual(primaryFailures, [primaryParent])
+  assert.deepEqual(
+    directTerminalCalls.map((call) => call.jobId),
+    [legacyJobId],
+    "only the legacy child reaches handleV2Event's direct terminal fallback"
+  )
+  assert.equal(directTerminalCalls[0].input.error.message, "legacy child failed")
+  const candidateTerminal = deliveries(filePath, candidateParent).find(
+    (event) => event.kind === "terminal" && event.jobId === candidateJobId
+  )
+  assert.equal(candidateTerminal?.state, "pending")
+  assert.equal(
+    deliveries(filePath, candidateParent).filter((event) => event.jobId === candidateJobId).length,
+    2,
+    "candidate terminal handling remains a semantic event after its launch event"
+  )
+})
+
 test("delayed human baselines use the early matching context without repeated-render or cross-parent passes", async (t) => {
   const filePath = temporaryStore(t)
   const parent = "delayed-baseline-parent"

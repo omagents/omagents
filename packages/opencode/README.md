@@ -33,6 +33,11 @@ OpenCode 1.x, which has no built-in websearch tool.
 Only `--help`, `--version`, and `--keep-websearch` are accepted. There is no positional host
 argument.
 
+**Still on OpenCode 1.x?** V1 support is a frozen compatibility bridge that is removed in the
+first release published on or after **2027-05-01**. Follow the
+[V1 → V2 migration guide](../../docs/migration/opencode-v1-to-v2.md) to upgrade before the
+bridge disappears.
+
 ## 40-second demo
 
 [![Watch the OmAgents for OpenCode demo](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/opencode/opencode-demo-poster.png)](https://github.com/omagents/omagents/raw/refs/heads/main/docs/assets/opencode/opencode-demo.mp4)

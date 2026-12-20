@@ -8,22 +8,20 @@
  * primitives, profile ownership, and Board durability). Anything that is not
  * proven stays `unknown`, and `assertCapability()` refuses `unknown` exactly
  * like `unsupported`, so an unproven capability is never a success claim.
+ * Static metadata and evidence requirements live in declarative host manifests.
  */
 
-export const HOST_CAPABILITY_SCHEMA_VERSION = 1
+import {
+  CAPABILITY_OPERATIONS,
+  DEFAULT_HOST_CAPABILITY_HOSTS,
+  DEFAULT_HOST_MANIFEST_REGISTRY,
+  findHostManifest,
+  HOST_CAPABILITY_SCHEMA_VERSION,
+} from "./hosts/host-manifest.js"
+
+export { CAPABILITY_OPERATIONS, HOST_CAPABILITY_SCHEMA_VERSION }
 
 export const CAPABILITY_STATUSES = Object.freeze(["supported", "unsupported", "unknown"])
-
-export const CAPABILITY_OPERATIONS = Object.freeze([
-  "cancel",
-  "continuation",
-  "input",
-  "lsp",
-  "process-tree",
-  "secure-mutation",
-  "keyed-dispatch",
-  "artifact-write",
-])
 
 const OPERATION_SET = new Set(CAPABILITY_OPERATIONS)
 const MAX_HOST_VERSION_BYTES = 64
@@ -49,173 +47,6 @@ const REQUIREMENT_REASONS = Object.freeze({
   "board:artifacts": "profile-scoped artifact writes are not proven",
 })
 
-const VERSION_SUPPORT = Object.freeze({
-  "opencode-v2": Object.freeze({ major: 2, minMinor: 0 }),
-  codex: Object.freeze({ major: 0, minMinor: 172 }),
-  dsh: Object.freeze({ major: 0, minMinor: 3, maxMinor: 3 }),
-  pi: Object.freeze({ major: 1, minMinor: 10 }),
-})
-
-function operation(host, reason, requirements) {
-  return Object.freeze({
-    host,
-    reason,
-    ...(requirements === undefined ? {} : { requirements: Object.freeze(requirements) }),
-  })
-}
-
-const HOST_METADATA = Object.freeze({
-  "opencode-v2": Object.freeze({
-    schemaVersion: HOST_CAPABILITY_SCHEMA_VERSION,
-    host: "opencode-v2",
-    hostFamily: "opencode",
-    displayName: "OpenCode 2.x",
-    versionSupport: VERSION_SUPPORT["opencode-v2"],
-    board: Object.freeze({ mode: "profile", ownership: "tenure", lock: "tenure" }),
-    hooks: Object.freeze([
-      "session.hook",
-      "session.interrupt",
-      "session.context",
-      "tool.transform",
-      "command.transform",
-      "event.subscribe",
-    ]),
-    operations: Object.freeze({
-      cancel: operation(true, "OpenCode interrupts the native child session", {
-        anyOf: Object.freeze(["hook:session.interrupt"]),
-      }),
-      continuation: operation(true, "OpenCode keeps native session follow-up rounds", {
-        allOf: Object.freeze(["hook:session.followup"]),
-      }),
-      input: operation(false, "OpenCode exposes no verified steer/input surface for a job"),
-      lsp: operation(true, "OpenCode can host the Core LSP engine on its tool surface", {
-        allOf: Object.freeze(["activation:tools", "lsp:engine"]),
-      }),
-      "process-tree": operation(
-        false,
-        "OpenCode owns child lifecycle without a verifiable whole-tree primitive"
-      ),
-      "secure-mutation": operation(
-        true,
-        "OpenCode can host the Core secure mutation adapter on a POSIX root",
-        { allOf: Object.freeze(["trust:trusted", "os:secure-mutation"]) }
-      ),
-      "keyed-dispatch": operation(
-        false,
-        "generic keyed launch is unsupported; trusted research dispatch uses its own lease"
-      ),
-      "artifact-write": operation(true, "profile-owned artifact writes", {
-        allOf: Object.freeze(["ownership:owned", "board:durable", "board:artifacts"]),
-      }),
-    }),
-  }),
-  dsh: Object.freeze({
-    schemaVersion: HOST_CAPABILITY_SCHEMA_VERSION,
-    host: "dsh",
-    hostFamily: "dsh",
-    displayName: "DeepSeek Harness 0.3.x",
-    versionSupport: VERSION_SUPPORT.dsh,
-    board: Object.freeze({ mode: "profile", ownership: "tenure", lock: "tenure" }),
-    hooks: Object.freeze([
-      "subagents.interrupt",
-      "subagents.resolveName",
-      "systemPrompt.section",
-      "systemPrompt.context",
-      "skills.registerProvider",
-    ]),
-    operations: Object.freeze({
-      cancel: operation(true, "DSH interrupts the durable child session", {
-        anyOf: Object.freeze(["hook:subagents.interrupt"]),
-      }),
-      continuation: operation(false, "DSH subagent runs are one-shot in this adapter"),
-      input: operation(false, "DSH exposes no verified input delivery for a running child"),
-      lsp: operation(true, "DSH can host the Core LSP engine as a native tool", {
-        allOf: Object.freeze(["activation:tools", "lsp:engine"]),
-      }),
-      "process-tree": operation(false, "DSH owns child lifecycle without a verifiable tree"),
-      "secure-mutation": operation(
-        true,
-        "DSH can host the Core secure mutation adapter on a POSIX root",
-        { allOf: Object.freeze(["trust:trusted", "os:secure-mutation"]) }
-      ),
-      "keyed-dispatch": operation(
-        false,
-        "generic keyed launch is unsupported; trusted research dispatch uses its own lease"
-      ),
-      "artifact-write": operation(true, "profile-owned artifact writes", {
-        allOf: Object.freeze(["ownership:owned", "board:durable", "board:artifacts"]),
-      }),
-    }),
-  }),
-  pi: Object.freeze({
-    schemaVersion: HOST_CAPABILITY_SCHEMA_VERSION,
-    host: "pi",
-    hostFamily: "pi",
-    displayName: "Pi 1.x",
-    versionSupport: VERSION_SUPPORT.pi,
-    board: Object.freeze({ mode: "profile", ownership: "tenure", lock: "legacy-and-tenure" }),
-    hooks: Object.freeze([
-      "resources_discover",
-      "session_start",
-      "context",
-      "agent_start",
-      "agent_settled",
-      "session_shutdown",
-    ]),
-    operations: Object.freeze({
-      cancel: operation(true, "the per-job supervisor owns the child process group", {
-        anyOf: Object.freeze(["os:process-group", "os:process-direct"]),
-      }),
-      continuation: operation(false, "Pi child sessions are one-shot `-p --no-session` runs"),
-      input: operation(false, "Pi exposes no verified input delivery for a running child"),
-      lsp: operation(true, "Pi can host the Core LSP engine as a native tool", {
-        allOf: Object.freeze(["activation:tools", "lsp:engine"]),
-      }),
-      "process-tree": operation(true, "the supervisor is a process group leader", {
-        allOf: Object.freeze(["os:process-group"]),
-      }),
-      "secure-mutation": operation(
-        true,
-        "Pi can host the Core secure mutation adapter on a POSIX root",
-        { allOf: Object.freeze(["trust:trusted", "os:secure-mutation"]) }
-      ),
-      "keyed-dispatch": operation(true, "Pi durably admits a preallocated host attempt", {
-        allOf: Object.freeze(["ownership:owned", "board:durable", "board:writable"]),
-      }),
-      "artifact-write": operation(true, "profile-owned artifact writes", {
-        allOf: Object.freeze(["ownership:owned", "board:durable", "board:artifacts"]),
-      }),
-    }),
-  }),
-  codex: Object.freeze({
-    schemaVersion: HOST_CAPABILITY_SCHEMA_VERSION,
-    host: "codex",
-    hostFamily: "codex",
-    displayName: "Codex CLI",
-    versionSupport: VERSION_SUPPORT.codex,
-    board: Object.freeze({ mode: "none", ownership: "none", lock: "host" }),
-    hooks: Object.freeze(["session.start", "multi-agent"]),
-    operations: Object.freeze({
-      cancel: operation(false, "Codex has no Core Job Board or OmAgents cancellation tool"),
-      continuation: operation(true, "Codex keeps native resume/follow-up agents", {
-        allOf: Object.freeze(["hook:session.followup"]),
-      }),
-      input: operation(true, "Codex keeps native agent input delivery", {
-        allOf: Object.freeze(["hook:session.input"]),
-      }),
-      lsp: operation(true, "Codex can host the Core LSP engine behind a stdio MCP server", {
-        allOf: Object.freeze(["activation:tools", "lsp:engine"]),
-      }),
-      "process-tree": operation(false, "Codex owns child lifecycle without a verifiable tree"),
-      "secure-mutation": operation(false, "Codex has no verified secure mutation primitive"),
-      "keyed-dispatch": operation(false, "Codex has no Core Job Board"),
-      "artifact-write": operation(false, "Codex has no profile-scoped artifact store"),
-    }),
-  }),
-})
-
-const HOST_IDS = Object.freeze(Object.keys(HOST_METADATA))
-
 export class UnsupportedCapabilityError extends Error {
   constructor(
     message,
@@ -232,8 +63,8 @@ export class UnsupportedCapabilityError extends Error {
 }
 
 /** Static host metadata only: no runtime verdict and no evidence are returned. */
-export function getHostCapabilities(host) {
-  const metadata = HOST_METADATA[host]
+export function getHostCapabilities(host, { registry = DEFAULT_HOST_MANIFEST_REGISTRY } = {}) {
+  const metadata = findHostManifest(host, { registry })?.capabilities
   if (!metadata) {
     throw new UnsupportedCapabilityError(`Unknown host capability metadata: ${host}`, {
       code: "ERR_HOST_CAPABILITY_UNKNOWN_HOST",
@@ -243,8 +74,22 @@ export function getHostCapabilities(host) {
   return metadata
 }
 
-export function resolveHostCapabilities({ host, hostVersion, evidence } = {}) {
-  const metadata = getHostCapabilities(host)
+/**
+ * Resolve one host's runtime capability evidence.
+ *
+ * @param {object} [options]
+ * @param {string} options.host Host identifier.
+ * @param {string | undefined} [options.hostVersion] Host version evidence.
+ * @param {object | undefined} [options.evidence] Runtime evidence (trust, ownership, board, proofs).
+ * @param {object | undefined} [options.registry] Optional scoped host-manifest registry override.
+ */
+export function resolveHostCapabilities({
+  host,
+  hostVersion,
+  evidence,
+  registry = DEFAULT_HOST_MANIFEST_REGISTRY,
+} = {}) {
+  const metadata = getHostCapabilities(host, { registry })
   const version = parseHostVersion(hostVersion, metadata.versionSupport)
   const hostVersionStatus = version.supported ? "supported" : "unknown"
   const trust = normalizeTrust(evidence?.trust)
@@ -338,11 +183,11 @@ export function isJobBoardPersistenceDegraded(diagnostics) {
   )
 }
 
-export function isSupportedHostId(host) {
-  return typeof host === "string" && Object.hasOwn(HOST_METADATA, host)
+export function isSupportedHostId(host, { registry = DEFAULT_HOST_MANIFEST_REGISTRY } = {}) {
+  return findHostManifest(host, { registry }) !== undefined
 }
 
-export const HOST_CAPABILITY_HOSTS = HOST_IDS
+export const HOST_CAPABILITY_HOSTS = DEFAULT_HOST_CAPABILITY_HOSTS
 
 function bounded(text) {
   const bytes = Buffer.from(text, "utf8")

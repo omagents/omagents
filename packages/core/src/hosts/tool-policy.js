@@ -10,8 +10,12 @@
  * The policy is *derived data*: it is checked against the host's capability
  * evidence (`capabilities.js`) and against the tools an adapter really registered
  * (`liveTools`), so a policy that claims more than the host can prove fails
- * loudly instead of shipping prose.
+ * loudly instead of shipping prose. Host-specific data lives in host-manifest.js.
  */
+
+import { BASE_TOOL_IDS, DEFAULT_HOST_MANIFEST_REGISTRY, findHostManifest } from "./host-manifest.js"
+
+export { BASE_TOOL_IDS }
 
 export const HOST_TOOL_POLICY_SCHEMA_VERSION = 1
 
@@ -31,18 +35,6 @@ export class HostToolPolicyError extends Error {
     Object.assign(this, details)
   }
 }
-
-/** Canonical, host-neutral base tools. A host either proves one or declares why not. */
-export const BASE_TOOL_IDS = Object.freeze([
-  "delegate",
-  "join",
-  "status",
-  "cancel",
-  "read-artifact",
-  "research",
-  "lsp",
-  "human-view",
-])
 
 /**
  * The capability operation each base tool depends on. `null` means the tool has
@@ -77,193 +69,6 @@ const SHARED_TRIGGERS = Object.freeze([
   "Several independent candidates you will compare: options, reviews, or a test matrix.",
 ])
 
-const HOST_DEFINITIONS = Object.freeze({
-  "opencode-v1": Object.freeze({
-    host: "opencode-v1",
-    // V1 is the legacy generation of the same host family: identical Board,
-    // artifact, and LSP surface, different tool spelling.
-    capabilityHost: "opencode-v2",
-    displayName: "OpenCode 1.x",
-    placement: "system",
-    delegation: Object.freeze({
-      tool: "task",
-      call: "task(subagent_type, description, prompt, background: true)",
-      concurrency:
-        "multiple calls in one response run in parallel, and every background task keeps running while you work",
-    }),
-    delivery:
-      "Background task completions are automatically injected into your context via the Background Job Board — do NOT poll",
-    join: Object.freeze({
-      model: "push",
-      guidance: "Do NOT poll running tasks. The plugin notifies you when they complete.",
-      synthesis: "When all background tasks are done, synthesize their results",
-    }),
-    continuation: "native",
-    childFacts: Object.freeze([
-      "OpenCode keeps native child sessions, and follow-up rounds stay native.",
-      "There is no verified steer or input surface for a running job, so a follow-up starts a new child with the previous result in its prompt.",
-    ]),
-    scale: "You can launch up to 5-8 parallel tasks. For more, batch them.",
-    tools: Object.freeze({}),
-    unsupported: Object.freeze({
-      research:
-        "`research_dispatch` is registered only as an explicit `unsupported` capability: this host cannot prove the durable pre-start barrier.",
-    }),
-  }),
-  "opencode-v2": Object.freeze({
-    host: "opencode-v2",
-    displayName: "OpenCode 2.x",
-    placement: "system",
-    delegation: Object.freeze({
-      tool: "subagent",
-      call: "subagent(agent, description, prompt)",
-      concurrency:
-        "multiple calls in one response run in parallel; every subagent runs in the background",
-    }),
-    delivery:
-      "Background task completions are automatically delivered to you and tracked on the Background Job Board — do NOT poll",
-    join: Object.freeze({
-      model: "push",
-      guidance: "Do NOT poll running tasks. Completion notifications arrive automatically.",
-      synthesis: "When all background tasks are done, synthesize their results",
-    }),
-    continuation: "native",
-    childFacts: Object.freeze([
-      "OpenCode keeps native child sessions, and follow-up rounds stay native.",
-      "There is no verified steer or input surface for a running job, so a follow-up starts a new child with the previous result in its prompt.",
-    ]),
-    scale: "You can launch up to 5-8 parallel tasks. For more, batch them.",
-    tools: Object.freeze({}),
-    unsupported: Object.freeze({
-      research:
-        "`research_dispatch` is registered only as an explicit `unsupported` capability: this host cannot prove the durable pre-start barrier.",
-    }),
-  }),
-  codex: Object.freeze({
-    host: "codex",
-    displayName: "Codex",
-    // Codex has no OmAgents resident channel: its guidance reaches the model
-    // through rendered skill text, which is why the declaration form exists.
-    placement: "skill-only",
-    placementReason:
-      "Codex exposes no OmAgents system or context channel; guidance renders into skill text",
-    delegation: Object.freeze({
-      tool: "spawn_agent",
-      call: 'spawn_agent with `fork_context: false` (V1) or `fork_turns: "none"` (V2)',
-      concurrency: "Independent `spawn_agent` calls execute asynchronously",
-    }),
-    delivery: "Codex delivers native subagent completion results to your mailbox.",
-    join: Object.freeze({
-      model: "native",
-      guidance: "Continue useful work while they run; Codex reports native completion.",
-      synthesis: "When the lanes you need are done, synthesize their results",
-    }),
-    continuation: "native",
-    childFacts: Object.freeze([
-      "Codex keeps native multi-agent sessions: `send_input`, `resume_agent`, and `close_agent` on V1, `followup_task` and `list_agents` on V2.",
-    ]),
-    scale: "Start only lanes whose write scopes do not conflict; batch beyond roughly eight.",
-    tools: Object.freeze({
-      lsp: Object.freeze({
-        name: "mcp__lsp__lsp",
-        line: "`mcp__lsp__lsp` is available only with an explicit one-connection-one-session attestation; without it the tool fails closed.",
-      }),
-    }),
-    unsupported: Object.freeze({
-      status: "Codex has no OmAgents Job Board, so there is no `parallel_status`.",
-      cancel:
-        "Codex has no OmAgents Job Board, so there is no `cancel_task`; close lanes with native `close_agent`.",
-      "read-artifact":
-        "Codex has no OmAgents artifact scope, so there is no `read_artifact`; read files directly.",
-      research:
-        "Trusted research registration is not available on Codex; use the rendered deep-research skill with native subagents.",
-      join: "Codex reports native completion; there is no explicit join tool.",
-      "human-view": "Codex has no `/ps` view.",
-    }),
-  }),
-  dsh: Object.freeze({
-    host: "dsh",
-    displayName: "DeepSeek Harness 0.3.x",
-    placement: "system",
-    delegation: Object.freeze({
-      tool: "subagent",
-      call: "native DSH `subagent(description, prompt)`",
-      concurrency: "start native DSH subagent delegations concurrently and continue useful work",
-    }),
-    delivery:
-      "Do not poll running jobs. Native lifecycle delivery reports completion; use `parallel_status` only when you need a read-only status snapshot.",
-    join: Object.freeze({
-      model: "native-lifecycle",
-      guidance: "DSH delivers native subagent settlement; there is no explicit join tool.",
-      synthesis: "Acknowledge pending outcomes shown by the Job Board before your final response",
-    }),
-    continuation: "one-shot",
-    childFacts: Object.freeze([
-      "DSH subagent runs are one-shot in this adapter, and there is no verified input delivery for a running child.",
-      "DSH 0.3 has no `cwd` argument: a child starts in the caller's workspace directory, so name absolute paths inside the prompt.",
-    ]),
-    scale: "Start only independent delegations together, and batch beyond roughly eight.",
-    tools: Object.freeze({
-      "human-view": Object.freeze({
-        name: "`/ps`",
-        line: "`/ps` prints the human Job Board view.",
-      }),
-    }),
-    unsupported: Object.freeze({
-      research:
-        "`research_dispatch` is registered only as an explicit `unsupported` capability: this host cannot prove the durable pre-start barrier.",
-    }),
-  }),
-  pi: Object.freeze({
-    host: "pi",
-    displayName: "Pi 1.x",
-    // Pi exposes `before_agent_start`, whose returned `systemPrompt` is chained
-    // into the request, so the policy rides in the system prompt rather than a
-    // user message. The contract keeps only the routing and tool-mapping lines.
-    placement: "system",
-    delegation: Object.freeze({
-      tool: "subagent",
-      call: "`subagent`",
-      concurrency:
-        "multiple `subagent` calls in one message run concurrently, each as a real one-shot (`pi --mode json -p --no-session`) child process",
-    }),
-    delivery:
-      "Completion, failure, and cancellation arrive as Job Board outcomes, never as inline output",
-    join: Object.freeze({
-      model: "wait_for_jobs",
-      guidance:
-        "In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call `wait_for_jobs` before ending the turn. Never `sleep` to poll.",
-      synthesis: "Join once, not every turn: pass the lane IDs before your final synthesis",
-    }),
-    continuation: "one-shot",
-    childFacts: Object.freeze([
-      "A child keeps skills, MCP, PATH, and Python, but gets no parent history, and there is no steer, resume, or input delivery for a running child.",
-      "Its prompt must carry absolute paths, the acceptance criteria, and the expected output; to build on a finished lane, start a new child with its result in the prompt.",
-      "A child role registers no Board tools, so it never launches nested lanes.",
-    ]),
-    scale: "Launch every independent lane together; batch beyond roughly eight.",
-    tools: Object.freeze({
-      join: Object.freeze({
-        name: "`wait_for_jobs`",
-        line: "`wait_for_jobs` joins lanes with live partial status; aborting stops only the wait.",
-      }),
-      "read-artifact": Object.freeze({
-        name: "`read_artifact`",
-        line: "`read_artifact` reads one authorized result artifact by opaque ID with byte offsets, at most 65536 bytes per call.",
-      }),
-      research: Object.freeze({
-        name: "`research_create_run`",
-        line: "Registered deep research runs through `research_create_run`, `research_seal_run`, `research_dispatch`, and `research_status`; lanes dispatched that way keep their exact run identity and lease.",
-      }),
-      "human-view": Object.freeze({
-        name: "`/ps`",
-        line: "`/ps` prints the human Job Board view.",
-      }),
-    }),
-    unsupported: Object.freeze({}),
-  }),
-})
-
 /** Canonical lines shared by every host that proves the tool. */
 const SHARED_TOOL_LINES = Object.freeze({
   delegate:
@@ -278,40 +83,6 @@ const SHARED_TOOL_LINES = Object.freeze({
   "human-view": "`/ps` prints the human Job Board view.",
 })
 
-/**
- * Hosts that register a base tool themselves, in addition to the tools every
- * durable-Board host gets. Anything not listed here is derived from the host's
- * capability evidence.
- */
-const HOST_TOOL_AVAILABILITY = Object.freeze({
-  "opencode-v1": Object.freeze(["status", "cancel", "read-artifact", "lsp", "human-view"]),
-  "opencode-v2": Object.freeze(["status", "cancel", "read-artifact", "lsp", "human-view"]),
-  codex: Object.freeze(["lsp"]),
-  dsh: Object.freeze(["status", "cancel", "read-artifact", "lsp", "human-view"]),
-  pi: Object.freeze([
-    "delegate",
-    "join",
-    "status",
-    "cancel",
-    "read-artifact",
-    "research",
-    "lsp",
-    "human-view",
-  ]),
-})
-
-/**
- * Tools the host already provides itself. OmAgents must never wrap or shadow one:
- * OpenCode keeps `task`/`subagent`, Codex keeps `spawn_agent`, DSH keeps `subagent`.
- */
-const HOST_NATIVE_TOOLS = Object.freeze({
-  "opencode-v1": Object.freeze(["delegate", "join"]),
-  "opencode-v2": Object.freeze(["delegate", "join"]),
-  codex: Object.freeze(["delegate", "join"]),
-  dsh: Object.freeze(["delegate", "join"]),
-  pi: Object.freeze([]),
-})
-
 /** Canonical tool spelling per base tool. */
 const TOOL_NAME_KEYS = Object.freeze({
   delegate: "subagent",
@@ -324,80 +95,29 @@ const TOOL_NAME_KEYS = Object.freeze({
   "human-view": "human_view",
 })
 
-/**
- * Skill-visible spellings. Skills are authored once and rendered per host; a name
- * with no mapping fails rendering instead of silently keeping another host's form.
- */
-const HOST_NAMING = Object.freeze({
-  "opencode-v1": Object.freeze({
-    human_view: "/ps",
-    subagent: "task",
-    parallel_status: "parallel_status",
-    cancel_task: "cancel_task",
-    read_artifact: "read_artifact",
-    lsp: "lsp",
-    research_dispatch: "research_dispatch",
-  }),
-  "opencode-v2": Object.freeze({
-    human_view: "/ps",
-    subagent: "subagent",
-    parallel_status: "parallel_status",
-    cancel_task: "cancel_task",
-    read_artifact: "read_artifact",
-    lsp: "lsp",
-    research_dispatch: "research_dispatch",
-  }),
-  codex: Object.freeze({
-    subagent: "spawn_agent",
-    lsp: "mcp__lsp__lsp",
-  }),
-  dsh: Object.freeze({
-    human_view: "/ps",
-    subagent: "subagent",
-    parallel_status: "parallel_status",
-    cancel_task: "cancel_task",
-    read_artifact: "read_artifact",
-    lsp: "lsp",
-    research_dispatch: "research_dispatch",
-  }),
-  pi: Object.freeze({
-    human_view: "/ps",
-    subagent: "subagent",
-    parallel_status: "parallel_status",
-    cancel_task: "cancel_task",
-    read_artifact: "read_artifact",
-    wait_for_jobs: "wait_for_jobs",
-    lsp: "lsp",
-    research_create_run: "research_create_run",
-    research_seal_run: "research_seal_run",
-    research_dispatch: "research_dispatch",
-    research_status: "research_status",
-  }),
-})
+export const HOST_TOOL_HOSTS = DEFAULT_HOST_MANIFEST_REGISTRY.hosts
 
-export const HOST_TOOL_HOSTS = Object.freeze(Object.keys(HOST_DEFINITIONS))
-
-function definitionFor(host) {
-  const definition = HOST_DEFINITIONS[host]
-  if (!definition) {
+function manifestFor(host, registry) {
+  const manifest = findHostManifest(host, { registry })
+  if (!manifest) {
     throw new HostToolPolicyError(
       HOST_TOOL_POLICY_CODES.UNKNOWN_HOST,
       `Unknown host for the base-tool policy: ${JSON.stringify(host)}`,
       { host }
     )
   }
-  return definition
+  return manifest
 }
 
 function operationStatus(capabilities, operation) {
   if (!capabilities || !operation) return undefined
-  const entry = capabilities.operations?.[operation]
+  const entry = capabilities.operations?.[operation] ?? capabilities.capabilities?.[operation]
   if (!entry) return undefined
-  // Accept both static metadata (`supported`) and resolved evidence (`status`),
-  // so an adapter can enforce the policy before any runtime proof exists.
+  // Accept static metadata (`host`), legacy static projections (`supported`),
+  // and resolved runtime evidence (`status`). Missing evidence is not support.
   if (typeof entry.status === "string") return entry.status
-  if (entry.supported === true) return "supported"
-  if (entry.supported === false) return "unsupported"
+  if (entry.supported === true || entry.host === true) return "supported"
+  if (entry.supported === false || entry.host === false) return "unsupported"
   return undefined
 }
 
@@ -411,14 +131,14 @@ function nativeLine(definition, id) {
   return undefined
 }
 
-function toolEntry(definition, id) {
-  const own = HOST_TOOL_AVAILABILITY[definition.host].includes(id)
-  const native = HOST_NATIVE_TOOLS[definition.host].includes(id)
+function toolEntry(manifest, id) {
+  const definition = manifest.policy
+  const own = manifest.availability.own.includes(id)
+  const native = manifest.availability.native.includes(id)
   if (own) {
     const override = definition.tools[id]
     const name =
-      override?.name ??
-      `\`${hostSpelling(definition.host, TOOL_NAME_KEYS[id]) ?? TOOL_NAME_KEYS[id]}\``
+      override?.name ?? `\`${manifest.naming[TOOL_NAME_KEYS[id]] ?? TOOL_NAME_KEYS[id]}\``
     return Object.freeze({
       id,
       kind: "own",
@@ -443,16 +163,20 @@ function toolEntry(definition, id) {
   })
 }
 
-function hostSpelling(host, key) {
-  return HOST_NAMING[host]?.[key]
-}
-
 /**
  * Resolve the policy for one host.
  *
  * `capabilities` (from `resolveHostCapabilities()`) and `liveTools` (the tool
  * names the adapter really registered) are optional; when supplied they are
  * enforced, so a host can never render a promise the runtime cannot keep.
+ *
+ * @param {object} [options]
+ * @param {string} options.host Host identifier.
+ * @param {string | undefined} [options.hostVersion] Host version evidence.
+ * @param {object | undefined} [options.capabilities] Resolved capability evidence.
+ * @param {Iterable<string> | undefined} [options.liveTools] Tools the adapter actually registered.
+ * @param {object | undefined} [options.profile] Optional profile facts.
+ * @param {object | undefined} [options.registry] Optional scoped host-manifest registry override.
  */
 export function resolveHostToolPolicy({
   host,
@@ -460,11 +184,13 @@ export function resolveHostToolPolicy({
   capabilities,
   liveTools,
   profile,
+  registry = DEFAULT_HOST_MANIFEST_REGISTRY,
 } = {}) {
-  const definition = definitionFor(host)
-  const tools = BASE_TOOL_IDS.map((id) => toolEntry(definition, id))
+  const manifest = manifestFor(host, registry)
+  const definition = manifest.policy
+  const tools = BASE_TOOL_IDS.map((id) => toolEntry(manifest, id))
 
-  const capabilityHost = definition.capabilityHost ?? definition.host
+  const capabilityHost = manifest.capabilities.host
   if (capabilities !== undefined && capabilities.host !== capabilityHost) {
     throw new HostToolPolicyError(
       HOST_TOOL_POLICY_CODES.INCOHERENT,
@@ -542,7 +268,7 @@ export function resolveHostToolPolicy({
     scale: definition.scale,
     triggers: SHARED_TRIGGERS,
     tools: Object.freeze(tools),
-    naming: HOST_NAMING[definition.host],
+    naming: manifest.naming,
     profile: profile ?? null,
   })
 }
@@ -647,9 +373,8 @@ function renderDeclaration(policy) {
 }
 
 /** The host spelling of a skill-visible tool name, or `undefined` when unmapped. */
-export function hostToolName(host, name) {
-  const naming = HOST_NAMING[definitionFor(host).host]
-  return naming[name]
+export function hostToolName(host, name, { registry = DEFAULT_HOST_MANIFEST_REGISTRY } = {}) {
+  return manifestFor(host, registry).naming[name]
 }
 
 /**
