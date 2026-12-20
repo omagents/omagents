@@ -14,7 +14,7 @@ import {
   validateArtifactRef,
 } from "./artifact-ref.js"
 
-export const ARTIFACT_STORE_SCHEMA_VERSION = 1
+const ARTIFACT_STORE_SCHEMA_VERSION = 1
 export { ARTIFACT_REF_SCHEMA_VERSION, toPublicArtifactRef, validateArtifactRef }
 
 export const ARTIFACT_STATES = Object.freeze([

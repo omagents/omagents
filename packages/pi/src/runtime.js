@@ -145,7 +145,7 @@ export const PI_CHILD_ENV_ALLOW = Object.freeze([
   "CI",
   "XDG_*",
 ])
-export const PI_SUPERVISOR_ENV_ALLOW = Object.freeze(["OMAGENTS_PI_SUPERVISOR_*"])
+const PI_SUPERVISOR_ENV_ALLOW = Object.freeze(["OMAGENTS_PI_SUPERVISOR_*"])
 
 export function buildPiChildEnvironment(env = process.env, { platform = process.platform } = {}) {
   return buildRestrictedEnv({ base: env, allow: PI_CHILD_ENV_ALLOW, platform })

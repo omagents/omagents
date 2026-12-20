@@ -304,11 +304,11 @@ export function createCodexDoctorAdapter(options = {}) {
   }
 }
 
-export async function runCodexDoctor(options = {}) {
+async function runCodexDoctor(options = {}) {
   return runDoctor(createCodexDoctorAdapter(options), options)
 }
 
-export async function runCodexDoctorCli({ argv = process.argv.slice(2), ...io } = {}) {
+async function runCodexDoctorCli({ argv = process.argv.slice(2), ...io } = {}) {
   const manifest = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"))
   return runDoctorCli({
     argv,

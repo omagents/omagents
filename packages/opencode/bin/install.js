@@ -133,7 +133,7 @@ function findOpencodeConfig() {
   return path.join(process.cwd(), "opencode.json")
 }
 
-export async function setupOpencode(options = {}) {
+async function setupOpencode(options = {}) {
   const keepWebsearch = options.keepWebsearch === true
   const configPath = findOpencodeConfig()
   const configDir = path.dirname(configPath)

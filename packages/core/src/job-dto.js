@@ -17,8 +17,8 @@ import {
 
 export const JOB_DTO_SCHEMA_VERSION = 1
 export const RESULT_PREVIEW_MAX_BYTES = 4096
-export const ERROR_MESSAGE_MAX_BYTES = PUBLIC_MESSAGE_MAX_BYTES
-export const ERROR_CODE_MAX_BYTES = 128
+const ERROR_MESSAGE_MAX_BYTES = PUBLIC_MESSAGE_MAX_BYTES
+const ERROR_CODE_MAX_BYTES = 128
 
 /**
  * The complete allowlist for every public Job DTO. Internal revision, physical

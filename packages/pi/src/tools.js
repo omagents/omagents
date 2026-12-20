@@ -2,7 +2,7 @@ import { Type } from "typebox"
 
 import { waitForJobs } from "./wait.js"
 
-export const SUBAGENT_PARAMETERS = Type.Object({
+const SUBAGENT_PARAMETERS = Type.Object({
   description: Type.String({
     description: "Short label for the background lane, shown on the Job Board.",
   }),
@@ -17,11 +17,11 @@ export const SUBAGENT_PARAMETERS = Type.Object({
   ),
 })
 
-export const CANCEL_PARAMETERS = Type.Object({
+const CANCEL_PARAMETERS = Type.Object({
   jobId: Type.String({ description: "Job Board ID or alias." }),
 })
 
-export const WAIT_PARAMETERS = Type.Object({
+const WAIT_PARAMETERS = Type.Object({
   jobIds: Type.Optional(
     Type.Array(Type.String(), {
       description:

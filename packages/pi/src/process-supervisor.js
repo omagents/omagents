@@ -13,12 +13,12 @@ import { fileURLToPath } from "node:url"
  * trusted IPC channel, and only a provably live leader signals its own group.
  */
 
-export const SUPERVISOR_SCHEMA_VERSION = 1
+const SUPERVISOR_SCHEMA_VERSION = 1
 export const SUPERVISOR_KILL_TIMEOUT_MS = 5000
 export const SUPERVISOR_DEADMAN_MS = 5000
 export const SUPERVISOR_HEARTBEAT_MS = 2000
-export const SUPERVISOR_IPC_DEADLINE_MS = 1000
-export const SUPERVISOR_IPC_ATTEMPTS = 3
+const SUPERVISOR_IPC_DEADLINE_MS = 1000
+const SUPERVISOR_IPC_ATTEMPTS = 3
 
 const POSIX_PLATFORMS = new Set([
   "aix",

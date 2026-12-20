@@ -1,4 +1,4 @@
-import { authorizeHealth, createInvocationContext, isInvocationContext } from "../authorization.js"
+import { createInvocationContext, isInvocationContext } from "../authorization.js"
 import { buildScopedJobStatus, view, viewMany } from "../job-dto.js"
 
 // Canonical Board anchors. Host adapters (DSH, OpenCode) must import these
@@ -142,8 +142,4 @@ export function buildPsText(board, invocation, { now = board.now?.() ?? Date.now
 }
 
 /** Health is a host-management surface, never an ordinary model read. */
-export function authorizePublicHealth(invocation, options = {}) {
-  return authorizeHealth(invocation, options)
-}
-
 export { createInvocationContext }

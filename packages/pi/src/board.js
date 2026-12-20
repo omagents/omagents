@@ -13,7 +13,7 @@ export const JOB_BOARD_LOCK = "job-board.lock"
  * Nothing is printed either way; a session that stays without ownership keeps
  * its jobs in memory and reports that on demand, never on stderr.
  */
-export const CLAIM_RETRY_DELAYS = Object.freeze([150, 300, 600])
+const CLAIM_RETRY_DELAYS = Object.freeze([150, 300, 600])
 
 function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))

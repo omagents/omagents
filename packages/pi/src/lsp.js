@@ -49,7 +49,7 @@ const DIAGNOSTIC = Type.Object({
  * belonging to another action, so this schema only has to be open enough to
  * carry every legal request to that validator.
  */
-export const LSP_TOOL_PARAMETERS = Type.Object(
+const LSP_TOOL_PARAMETERS = Type.Object(
   {
     action: Type.String({
       description:
@@ -95,7 +95,7 @@ export const LSP_TOOL_DESCRIPTION = [
 ].join(" ")
 
 /** A real, absolute, existing directory; never a lexical alias. */
-export function canonicalDirectory(value) {
+function canonicalDirectory(value) {
   if (typeof value !== "string" || !path.isAbsolute(value)) return undefined
   try {
     const canonical = fs.realpathSync(value)

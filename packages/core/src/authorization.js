@@ -65,7 +65,7 @@ export function normalizeJobScope(scope) {
   })
 }
 
-export function normalizePrincipal(principal) {
+function normalizePrincipal(principal) {
   if (!isObject(principal)) throw new TypeError("principal must be an object")
   const unknown = Object.keys(principal).filter(
     (key) => !["host", "profileId", "sessionId", "kind"].includes(key)

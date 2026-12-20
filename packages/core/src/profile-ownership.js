@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path"
 
 export const PROFILE_OWNERSHIP_SCHEMA_VERSION = 1
 export const PROFILE_OWNERSHIP_PROTOCOL = "omagents-profile-tenure-v1"
-export const PROFILE_OWNER_FILE = "owner.json"
+const PROFILE_OWNER_FILE = "owner.json"
 
 export const PROFILE_OWNERSHIP_CODES = Object.freeze({
   NOT_OWNER: "ERR_PROFILE_NOT_OWNER",

@@ -5,8 +5,8 @@ import { EXECUTION_STATES } from "./records.js"
 import { canonicalJson } from "./event-payload.js"
 
 export const JOB_RESULT_SCHEMA_VERSION = 1
-export const RESULT_TASK_OUTCOMES = Object.freeze(["completed", "failed", "no_evidence", "skipped"])
-export const RESULT_DIAGNOSTIC_LEVELS = Object.freeze(["info", "warning", "error"])
+const RESULT_TASK_OUTCOMES = Object.freeze(["completed", "failed", "no_evidence", "skipped"])
+const RESULT_DIAGNOSTIC_LEVELS = Object.freeze(["info", "warning", "error"])
 
 const EXECUTION_STATE_SET = new Set(EXECUTION_STATES)
 const TASK_OUTCOME_SET = new Set(RESULT_TASK_OUTCOMES)
@@ -243,6 +243,6 @@ export function resultFingerprint(job) {
   }
 }
 
-export function hasOwnResult(job) {
+function hasOwnResult(job) {
   return hasOwn(job ?? {}, "result")
 }

@@ -66,7 +66,7 @@ const TYPESCRIPT_SELECTOR = Object.freeze([
   { language: "javascriptreact", scheme: "file", pattern: "**/*.{js,jsx}" },
 ])
 
-export class LspConfigError extends Error {
+class LspConfigError extends Error {
   constructor(code, message) {
     super(message)
     this.name = "LspConfigError"

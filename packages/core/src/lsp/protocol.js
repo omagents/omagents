@@ -30,7 +30,7 @@ export const PROTOCOL_ERROR_CODES = Object.freeze({
   CONNECTION_CLOSED: "ERR_LSP_CONNECTION_CLOSED",
 })
 
-export class LspProtocolError extends Error {
+class LspProtocolError extends Error {
   constructor(code, message, details = {}) {
     super(message)
     this.name = "LspProtocolError"

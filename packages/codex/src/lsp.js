@@ -45,7 +45,7 @@ export const LSP_RUNTIME_SCHEMAS = Object.freeze([
 ])
 
 /** Production dependencies imported directly by the copied modules. */
-export const LSP_RUNTIME_DEPENDENCIES = Object.freeze(["vscode-jsonrpc"])
+const LSP_RUNTIME_DEPENDENCIES = Object.freeze(["vscode-jsonrpc"])
 
 function readManifest(directory) {
   try {
@@ -61,7 +61,7 @@ function readManifest(directory) {
  * honored wherever it put the package), and then walks up to the manifest that
  * actually names the package — `pkg/package.json` is not always exported.
  */
-export function resolvePackageDirectory(name, from) {
+function resolvePackageDirectory(name, from) {
   const require = createRequire(from)
   let entry
   try {

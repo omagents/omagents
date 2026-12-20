@@ -440,11 +440,11 @@ export function createPiDoctorAdapter(options = {}) {
   }
 }
 
-export async function runPiDoctor(options = {}) {
+async function runPiDoctor(options = {}) {
   return runDoctor(createPiDoctorAdapter(options), options)
 }
 
-export async function runPiDoctorCli({ argv = process.argv.slice(2), ...io } = {}) {
+async function runPiDoctorCli({ argv = process.argv.slice(2), ...io } = {}) {
   const manifest = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"))
   return runDoctorCli({
     argv,

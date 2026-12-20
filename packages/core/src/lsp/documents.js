@@ -10,13 +10,13 @@
 import { createHash } from "node:crypto"
 import path from "node:path"
 
-export const DOCUMENT_ERROR_CODES = Object.freeze({
+const DOCUMENT_ERROR_CODES = Object.freeze({
   TOO_LARGE: "ERR_LSP_DOCUMENT_TOO_LARGE",
   INVALID: "ERR_LSP_DOCUMENT_INVALID",
   POSITION: "ERR_LSP_POSITION",
 })
 
-export class LspDocumentError extends TypeError {
+class LspDocumentError extends TypeError {
   constructor(code, message, details = {}) {
     super(message)
     this.name = "LspDocumentError"
@@ -54,7 +54,7 @@ export function guessLanguage(filePath) {
   return LANGUAGE_BY_EXTENSION[path.extname(filePath).toLowerCase()]
 }
 
-export function contentHashForBytes(bytes) {
+function contentHashForBytes(bytes) {
   return createHash("sha256").update(bytes).digest("hex")
 }
 
@@ -222,7 +222,7 @@ export function matchesDocumentSelector(filePath, filter, { language } = {}) {
 
 const GLOB_CACHE = new Map()
 
-export function globToRegExp(pattern, { maxLength = 256 } = {}) {
+function globToRegExp(pattern, { maxLength = 256 } = {}) {
   if (typeof pattern !== "string" || pattern.length === 0 || pattern.length > maxLength) {
     throw new LspDocumentError(DOCUMENT_ERROR_CODES.INVALID, "the document pattern is invalid")
   }

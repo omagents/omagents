@@ -687,7 +687,7 @@ export function createFileBeneath(parentHandle, bytes, { mode = 0o644, fsync = t
 }
 
 /** Write every byte to an already-open descriptor without producing short writes. */
-export function writeAll(fd, bytes) {
+function writeAll(fd, bytes) {
   let offset = 0
   while (offset < bytes.length) {
     offset += fs.writeSync(fd, bytes, offset, bytes.length - offset, offset)

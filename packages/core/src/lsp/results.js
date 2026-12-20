@@ -42,7 +42,7 @@ function boundedToken(value, maxLength) {
   return boundedString(value, maxLength)
 }
 
-export const MAX_RESULT_COORDINATE = 10_000_000
+const MAX_RESULT_COORDINATE = 10_000_000
 
 function normalizePosition(raw) {
   if (
@@ -310,7 +310,7 @@ export function sanitizeServerError(error, { messageBytes = 4096 } = {}) {
 const FRESHNESS_RANK = Object.freeze({ fresh: 0, unknown: 1, stale: 2, failed: 3 })
 
 /** Aggregate freshness across servers: the worst status describes the answer. */
-export function worstFreshness(statuses) {
+function worstFreshness(statuses) {
   let worst = "fresh"
   for (const status of statuses) {
     if (FRESHNESS_RANK[status] > FRESHNESS_RANK[worst]) worst = status

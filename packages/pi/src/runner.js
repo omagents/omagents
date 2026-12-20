@@ -18,7 +18,7 @@ const SCRIPT_SUFFIX = /\.(c|m)?js$/i
 export const DEFAULT_TASK_TIMEOUT_MS = 60 * 60 * 1000
 
 /** Bound on how long a direct exit waits for both stdio streams to drain. */
-export const DEFAULT_DRAIN_TIMEOUT_MS = 5000
+const DEFAULT_DRAIN_TIMEOUT_MS = 5000
 
 /**
  * Resolve the per-child task timeout. Missing or unparsable values fall back to

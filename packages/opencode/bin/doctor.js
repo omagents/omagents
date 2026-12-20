@@ -298,11 +298,11 @@ export function createOpenCodeDoctorAdapter(options = {}) {
   }
 }
 
-export async function runOpenCodeDoctor(options = {}) {
+async function runOpenCodeDoctor(options = {}) {
   return runDoctor(createOpenCodeDoctorAdapter(options), options)
 }
 
-export async function runOpenCodeDoctorCli({ argv = process.argv.slice(2), ...io } = {}) {
+async function runOpenCodeDoctorCli({ argv = process.argv.slice(2), ...io } = {}) {
   const manifest = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"))
   return runDoctorCli({
     argv,
