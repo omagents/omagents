@@ -16,6 +16,7 @@ import {
   inspectProfileOwnership,
   PROFILE_OWNERSHIP_CODES,
   PROFILE_OWNERSHIP_PROTOCOL,
+  PROFILE_RECOVERY_CLAIM_SUFFIX,
   ProfileOwnershipError,
   recoverProfileOwnership,
 } from "../src/profile-ownership.js"
@@ -172,6 +173,162 @@ test("concurrent maintenance recoverers do not both succeed", async (t) => {
       loser.status === "rejected" ? loser.reason?.code : loser.value
     )}`
   )
+})
+
+test("recovery claims with an atomic mkdir that a live owner blocks", async (t) => {
+  const root = makeRoot(t)
+  const lockDirectory = path.join(root, "tenure")
+  const owner = await acquireProfileOwnership({ lockDirectory })
+  assert.equal(owner.status, "owned")
+
+  // A claim directory carrying a live PID is another recoverer in flight. Only
+  // `mkdir` can express this atomically on every platform; a directory rename
+  // reports success for both racers on Windows.
+  const claimDirectory = `${lockDirectory}${PROFILE_RECOVERY_CLAIM_SUFFIX}`
+  fs.mkdirSync(claimDirectory, { recursive: true })
+  fs.writeFileSync(
+    path.join(claimDirectory, "owner.json"),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      protocol: PROFILE_OWNERSHIP_PROTOCOL,
+      pid: process.pid,
+      hostname: os.hostname(),
+      acquiredAt: new Date().toISOString(),
+      token: "held-claim",
+    })}\n`
+  )
+
+  await assert.rejects(
+    recoverProfileOwnership({ lockDirectory, confirmQuiescent: true, operator: "operator" }),
+    (error) => {
+      assert.equal(error.code, PROFILE_OWNERSHIP_CODES.RECOVERY_RACED)
+      assert.equal(error.holder.pid, process.pid)
+      return true
+    }
+  )
+
+  // The tenure and the live claim are both untouched.
+  assert.equal((await inspectProfileOwnership(lockDirectory)).status, "held")
+  assert.equal(fs.existsSync(claimDirectory), true)
+})
+
+test("a claim left behind by a crashed recoverer is taken over", async (t) => {
+  const root = makeRoot(t)
+  const lockDirectory = path.join(root, "tenure")
+  const owner = await acquireProfileOwnership({ lockDirectory })
+  assert.equal(owner.status, "owned")
+
+  const claimDirectory = `${lockDirectory}${PROFILE_RECOVERY_CLAIM_SUFFIX}`
+  fs.mkdirSync(claimDirectory, { recursive: true })
+  fs.writeFileSync(
+    path.join(claimDirectory, "owner.json"),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      protocol: PROFILE_OWNERSHIP_PROTOCOL,
+      // No such process: this is what a crash between mkdir and cleanup leaves.
+      pid: 2147483646,
+      hostname: os.hostname(),
+      acquiredAt: new Date().toISOString(),
+      token: "dead-claim",
+    })}\n`
+  )
+
+  const recovered = await recoverProfileOwnership({
+    lockDirectory,
+    confirmQuiescent: true,
+    operator: "operator",
+  })
+
+  assert.equal(recovered.recovered, true)
+  assert.equal((await inspectProfileOwnership(lockDirectory)).status, "free")
+  assert.equal(fs.existsSync(claimDirectory), false, "the claim is always cleaned up")
+})
+
+test("a claim that names another host is never stolen", async (t) => {
+  const root = makeRoot(t)
+  const lockDirectory = path.join(root, "tenure")
+  await acquireProfileOwnership({ lockDirectory })
+
+  const claimDirectory = `${lockDirectory}${PROFILE_RECOVERY_CLAIM_SUFFIX}`
+  fs.mkdirSync(claimDirectory, { recursive: true })
+  fs.writeFileSync(
+    path.join(claimDirectory, "owner.json"),
+    `${JSON.stringify({
+      schemaVersion: 1,
+      protocol: PROFILE_OWNERSHIP_PROTOCOL,
+      pid: 2147483646,
+      hostname: "another-host",
+      acquiredAt: new Date().toISOString(),
+      token: "foreign-claim",
+    })}\n`
+  )
+
+  // A PID from another host cannot be probed, so liveness is unproven.
+  await assert.rejects(
+    recoverProfileOwnership({ lockDirectory, confirmQuiescent: true, operator: "operator" }),
+    (error) => error.code === PROFILE_OWNERSHIP_CODES.RECOVERY_RACED
+  )
+})
+
+test("recovery leaves no renamed tenure copy behind", async (t) => {
+  const root = makeRoot(t)
+  const lockDirectory = path.join(root, "tenure")
+  await acquireProfileOwnership({ lockDirectory })
+
+  const recovered = await recoverProfileOwnership({
+    lockDirectory,
+    confirmQuiescent: true,
+    operator: "operator",
+  })
+
+  assert.equal(recovered.recovered, true)
+  assert.equal(fs.existsSync(`${lockDirectory}${PROFILE_RECOVERY_CLAIM_SUFFIX}`), false)
+  assert.deepEqual(
+    fs.readdirSync(root).filter((entry) => entry.includes(".recovering-")),
+    [],
+    "no renamed tenure copy survives recovery"
+  )
+})
+
+test("an unreadable claim is trusted as in-flight until its grace window ends", async (t) => {
+  const root = makeRoot(t)
+  const lockDirectory = path.join(root, "tenure")
+  await acquireProfileOwnership({ lockDirectory })
+
+  // `mkdir` and the owner-record write are separate syscalls, so a second
+  // recoverer can observe a claim directory that has no record yet. It belongs
+  // to a live recoverer and must not be stolen.
+  const claimDirectory = `${lockDirectory}${PROFILE_RECOVERY_CLAIM_SUFFIX}`
+  fs.mkdirSync(claimDirectory, { recursive: true })
+
+  await assert.rejects(
+    recoverProfileOwnership({ lockDirectory, confirmQuiescent: true, operator: "operator" }),
+    (error) => error.code === PROFILE_OWNERSHIP_CODES.RECOVERY_RACED
+  )
+  assert.equal(fs.existsSync(claimDirectory), true)
+  assert.equal((await inspectProfileOwnership(lockDirectory)).status, "held")
+})
+
+test("an abandoned claim without an owner record is cleared after the grace window", async (t) => {
+  const root = makeRoot(t)
+  const lockDirectory = path.join(root, "tenure")
+  await acquireProfileOwnership({ lockDirectory })
+
+  const claimDirectory = `${lockDirectory}${PROFILE_RECOVERY_CLAIM_SUFFIX}`
+  fs.mkdirSync(claimDirectory, { recursive: true })
+  // A crash between mkdir and the owner-record write leaves exactly this.
+  const stale = new Date(Date.now() - 60_000)
+  fs.utimesSync(claimDirectory, stale, stale)
+
+  const recovered = await recoverProfileOwnership({
+    lockDirectory,
+    confirmQuiescent: true,
+    operator: "operator",
+  })
+
+  assert.equal(recovered.recovered, true)
+  assert.equal((await inspectProfileOwnership(lockDirectory)).status, "free")
+  assert.equal(fs.existsSync(claimDirectory), false)
 })
 
 test("a cross-process contender cannot acquire a held tenure", async (t) => {

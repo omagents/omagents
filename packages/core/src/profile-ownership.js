@@ -1,10 +1,31 @@
 import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
+import os from "node:os"
 import { dirname, join, resolve } from "node:path"
 
 export const PROFILE_OWNERSHIP_SCHEMA_VERSION = 1
 export const PROFILE_OWNERSHIP_PROTOCOL = "omagents-profile-tenure-v1"
 const PROFILE_OWNER_FILE = "owner.json"
+
+/** Suffix of the atomic recovery claim that sits beside a profile tenure. */
+export const PROFILE_RECOVERY_CLAIM_SUFFIX = ".recovery-claim"
+
+/**
+ * How long a claim directory without a readable owner record is trusted as an
+ * in-flight recoverer. `mkdir` and the owner-record write are separate syscalls,
+ * so a second recoverer can observe the directory in between; without this
+ * window it would clear a live claim and reintroduce two winners.
+ */
+export const PROFILE_RECOVERY_CLAIM_GRACE_MS = 5_000
+
+async function claimAgeMs(claimDirectory, fsImpl, nowMs) {
+  try {
+    const stats = await fsImpl.stat(claimDirectory)
+    return nowMs - stats.mtimeMs
+  } catch {
+    return 0
+  }
+}
 
 export const PROFILE_OWNERSHIP_CODES = Object.freeze({
   NOT_OWNER: "ERR_PROFILE_NOT_OWNER",
@@ -38,6 +59,16 @@ function normalizeClock(clock) {
   if (typeof clock === "function") return clock
   if (typeof clock?.now === "function") return () => clock.now()
   throw new TypeError("clock must be a function or an object with now()")
+}
+
+/** Liveness check that never throws; an unreadable PID counts as live. */
+function defaultProcessAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code === "EPERM"
+  }
 }
 
 function ownerValidationError(reason) {
@@ -181,6 +212,108 @@ async function writeOwnerRecord(directory, owner, { fsImpl = fs } = {}) {
 async function releaseLegacyLock(legacyLock) {
   if (!legacyLock || typeof legacyLock.release !== "function") return
   await legacyLock.release()
+}
+
+/**
+ * Claim an operator-confirmed recovery with an atomic `mkdir`.
+ *
+ * A directory rename is not a lock: Windows `MoveFileExW` can report success for
+ * both racers, and a cross-directory directory move may be implemented as
+ * copy + delete, so both "winners" can even observe their own quarantine
+ * directory afterwards. `mkdir` is atomic on every supported platform and gives
+ * every loser `EEXIST`, which is the property a claim actually needs.
+ *
+ * A claim left behind by a crashed recoverer names its owner, so the next
+ * operator-confirmed attempt clears a dead claim instead of blocking forever. A
+ * claim owned by another live process (or by a host whose PID cannot be
+ * checked) is reported as a raced recovery, never silently stolen.
+ */
+async function claimProfileRecovery({
+  directory,
+  fsImpl = fs,
+  pid = process.pid,
+  hostname = os.hostname(),
+  processAlive = defaultProcessAlive,
+  idGenerator = randomUUID,
+  clock,
+  staleRetry = false,
+} = {}) {
+  const claimDirectory = `${directory}${PROFILE_RECOVERY_CLAIM_SUFFIX}`
+  try {
+    await fsImpl.mkdir(claimDirectory, { recursive: false })
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error
+
+    const observed = await inspectProfileOwnership(claimDirectory, { fsImpl })
+    const retry = () =>
+      claimProfileRecovery({
+        directory,
+        fsImpl,
+        pid,
+        hostname,
+        processAlive,
+        idGenerator,
+        clock,
+        staleRetry: true,
+      })
+
+    // The previous claim finished between our mkdir and this read.
+    if (observed.status === "free" && !staleRetry) return retry()
+
+    // A claim from another live writer, or from a host whose PID cannot be
+    // checked, is never stolen: the operator's window covers this host only.
+    let heldByLiveOwner =
+      observed.status === "held"
+        ? observed.owner.hostname !== hostname || Boolean(processAlive(observed.owner.pid))
+        : false
+
+    // A brand-new claim directory whose owner record is not written yet is a
+    // recoverer in flight, not a crash: mkdir and the owner record are two
+    // syscalls, and stealing that window is exactly the double-winner bug this
+    // claim exists to prevent.
+    if (!heldByLiveOwner && observed.status !== "held") {
+      const ageMs = await claimAgeMs(claimDirectory, fsImpl, normalizeClock(clock)())
+      if (ageMs < PROFILE_RECOVERY_CLAIM_GRACE_MS) heldByLiveOwner = true
+    }
+
+    // A crashed recoverer leaves a claim that names no live owner. The operator
+    // already confirmed that nothing is writing, so clearing it is safe; the
+    // single retry keeps a pathological loop from becoming an infinite one.
+    if (!heldByLiveOwner && !staleRetry) {
+      await fsImpl.rm(claimDirectory, { recursive: true, force: true }).catch(() => {})
+      return retry()
+    }
+
+    throw new ProfileOwnershipError(
+      PROFILE_OWNERSHIP_CODES.RECOVERY_RACED,
+      "Another recovery operation already claimed the profile tenure",
+      {
+        lockDirectory: directory,
+        claimDirectory,
+        ...(observed.owner === undefined ? {} : { holder: observed.owner }),
+        ...(observed.reason === undefined ? {} : { claimReason: observed.reason }),
+      }
+    )
+  }
+
+  try {
+    await writeOwnerRecord(
+      claimDirectory,
+      {
+        schemaVersion: PROFILE_OWNERSHIP_SCHEMA_VERSION,
+        protocol: PROFILE_OWNERSHIP_PROTOCOL,
+        pid,
+        hostname,
+        acquiredAt: new Date(normalizeClock(clock)()).toISOString(),
+        token: idGenerator(),
+      },
+      { fsImpl }
+    )
+  } catch (error) {
+    await fsImpl.rm(claimDirectory, { recursive: true, force: true }).catch(() => {})
+    throw error
+  }
+  return claimDirectory
 }
 
 function notOwnerResult(lockDirectory, owner, reason) {
@@ -408,6 +541,10 @@ export async function recoverProfileOwnership({
   operator,
   clock,
   fsImpl = fs,
+  pid = process.pid,
+  hostname = os.hostname(),
+  processAlive = defaultProcessAlive,
+  idGenerator = randomUUID,
 } = {}) {
   if (!isNonEmptyString(lockDirectory)) {
     throw new TypeError("recoverProfileOwnership requires a lockDirectory")
@@ -433,39 +570,36 @@ export async function recoverProfileOwnership({
     return { recovered: false, reason: "free", lockDirectory: directory }
   }
 
-  const now = normalizeClock(clock)
-  const quarantine = `${directory}.recovering-${now()}-${randomUUID()}`
+  const claimDirectory = await claimProfileRecovery({
+    directory,
+    fsImpl,
+    pid,
+    hostname,
+    processAlive,
+    idGenerator,
+    clock,
+  })
   try {
-    await fsImpl.rename(directory, quarantine)
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      throw new ProfileOwnershipError(
-        PROFILE_OWNERSHIP_CODES.RECOVERY_RACED,
-        "Another recovery operation already claimed the profile tenure",
-        { lockDirectory: directory }
-      )
+    // The pre-claim inspection is advisory: another recoverer may have finished
+    // between that read and the claim. Re-read under the claim so a "free"
+    // result is reported as such instead of deleting something that is gone.
+    const current = await inspectProfileOwnership(directory, { fsImpl })
+    if (current.status === "free") {
+      return { recovered: false, reason: "free", lockDirectory: directory }
     }
-    throw error
-  }
-  // Concurrent directory renames are not serialized on every filesystem
-  // (Windows MoveFileExW lets both racers report success), so rename success
-  // alone is not proof of the claim: only the recoverer whose quarantine
-  // directory actually exists afterwards won the race.
-  try {
-    await fsImpl.stat(quarantine)
-  } catch {
-    throw new ProfileOwnershipError(
-      PROFILE_OWNERSHIP_CODES.RECOVERY_RACED,
-      "Another recovery operation already claimed the profile tenure",
-      { lockDirectory: directory }
-    )
-  }
-  await fsImpl.rm(quarantine, { recursive: true, force: true })
-  return {
-    recovered: true,
-    lockDirectory: directory,
-    previousOwner: inspected.owner,
-    previousStatus: inspected.status,
+    await fsImpl.rm(directory, { recursive: true, force: true })
+    return {
+      recovered: true,
+      lockDirectory: directory,
+      previousOwner: current.owner ?? inspected.owner,
+      previousStatus: current.status,
+    }
+  } finally {
+    try {
+      await fsImpl.rm(claimDirectory, { recursive: true, force: true })
+    } catch {
+      // A leftover claim is recoverable by the next operator-confirmed attempt.
+    }
   }
 }
 
