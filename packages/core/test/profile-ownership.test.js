@@ -237,6 +237,9 @@ test("a claim left behind by a crashed recoverer is taken over", async (t) => {
     lockDirectory,
     confirmQuiescent: true,
     operator: "operator",
+    // The liveness probe is injected so this asserts our claim logic rather than
+    // the host's PID semantics for a recycled identifier.
+    processAlive: () => false,
   })
 
   assert.equal(recovered.recovered, true)

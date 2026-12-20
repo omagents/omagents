@@ -81,7 +81,9 @@ test("an interpreter that moved on is reported as drift with a remediation", asy
   assert.equal(outcome.evidence.drift.declaredVersion, "3.13.12")
   assert.equal(outcome.evidence.drift.actualVersion, "3.14.10")
   assert.match(outcome.remediation, /repoints it/)
-  assert.match(outcome.remediation, new RegExp(`python3\\.13 -m venv ${venvPath}`))
+  // Path comparison, not a regular expression: a Windows temp path contains
+  // backslashes that a RegExp would read as escapes.
+  assert.ok(outcome.remediation.includes(`python3.13 -m venv ${venvPath}`), outcome.remediation)
 })
 
 test("a venv without a config file never invents drift", async (t) => {

@@ -643,43 +643,54 @@ test("a lost parent IPC makes the live leader kill its own group", async (t) => 
 })
 
 test("the supervisor runtime is Node, never the packaged Pi executable", () => {
-  const existing = new Set(["/usr/lib/pi-coding-agent/pi", "/opt/node/bin/node"])
+  // The resolver joins with the running platform's `path` and splits PATH with
+  // the platform separator, so the fixtures are built the same way instead of
+  // assuming POSIX paths.
+  const isWindows = process.platform === "win32"
+  const separator = isWindows ? ";" : ":"
+  const nodeName = isWindows ? "node.exe" : "node"
+  const pathDirectory = path.join("/opt/node/bin")
+  const nodeCandidate = path.join(pathDirectory, nodeName)
+  const piBinary = path.join("/usr/lib/pi-coding-agent", "pi")
+  const nodeBinary = path.join("/usr/bin", nodeName)
+  const customNode = path.join("/custom", nodeName)
+  const existing = new Set([piBinary, nodeCandidate])
   const exists = (candidate) => existing.has(candidate)
 
   // A packaged Pi reports its own binary as execPath; that binary would treat the
   // supervisor script as a prompt, so resolution must fall through to PATH.
   assert.equal(
     resolveSupervisorRuntime({
-      execPath: "/usr/lib/pi-coding-agent/pi",
-      platform: "linux",
-      env: { PATH: "/usr/bin:/opt/node/bin" },
+      execPath: piBinary,
+      platform: process.platform,
+      env: { PATH: [path.join("/usr/bin"), pathDirectory].join(separator) },
       exists,
     }),
-    "/opt/node/bin/node"
+    nodeCandidate
   )
   assert.equal(
     resolveSupervisorRuntime({
-      execPath: "/usr/bin/node",
-      platform: "linux",
-      env: { PATH: "/usr/bin" },
+      execPath: nodeBinary,
+      platform: process.platform,
+      env: { PATH: path.join("/usr/bin") },
       exists: () => true,
     }),
-    "/usr/bin/node"
+    path.resolve(nodeBinary)
   )
   assert.equal(
     resolveSupervisorRuntime({
-      execPath: "/usr/lib/pi-coding-agent/pi",
-      platform: "linux",
-      env: { PATH: "/nonexistent", OMAGENTS_NODE: "/custom/node" },
-      exists: (candidate) => candidate === "/custom/node",
+      execPath: piBinary,
+      platform: process.platform,
+      env: { PATH: path.join("/nonexistent"), OMAGENTS_NODE: customNode },
+      exists: (candidate) => candidate === customNode,
     }),
-    "/custom/node"
+    path.resolve(customNode)
   )
   assert.equal(
     resolveSupervisorRuntime({
-      execPath: "/usr/lib/pi-coding-agent/pi",
-      platform: "linux",
-      env: { PATH: "/usr/bin" },
+      execPath: piBinary,
+      platform: process.platform,
+      env: { PATH: path.join("/usr/bin") },
       exists: () => false,
     }),
     undefined
