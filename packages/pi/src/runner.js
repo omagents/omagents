@@ -11,6 +11,7 @@ import {
 } from "./process-supervisor.js"
 
 const BUN_VIRTUAL_PATH = /(^|[\\/])\$bunfs([\\/]|$)/
+const SCRIPT_SUFFIX = /\.(c|m)?js$/i
 
 /** A child that produces no outcome for an hour is treated as failed. */
 export const DEFAULT_TASK_TIMEOUT_MS = 60 * 60 * 1000
@@ -40,7 +41,12 @@ export function resolvePiInvocation({
   scriptPath = process.argv[1],
   exists = fs.existsSync,
 } = {}) {
-  if (scriptPath && !BUN_VIRTUAL_PATH.test(scriptPath) && exists(scriptPath)) {
+  if (
+    scriptPath &&
+    !BUN_VIRTUAL_PATH.test(scriptPath) &&
+    SCRIPT_SUFFIX.test(scriptPath) &&
+    exists(scriptPath)
+  ) {
     return { command: execPath, prefixArgs: [scriptPath] }
   }
   return { command: "pi", prefixArgs: [] }
@@ -192,6 +198,7 @@ export function createChildRunner({
       let drainTimer
       let cancelPromise
       let exitGraceTimer
+      let settlementFallbackTimer
       let handle
       let stdoutResult
       let stderrResult
@@ -561,6 +568,17 @@ export function createChildRunner({
             },
           }
         }
+        // A supervisor that exited without a direct-exit report is never a
+        // success, even when the child happened to print a final message.
+        if (state.supervisorExit !== undefined && state.direct === "unknown") {
+          return {
+            state: "failed",
+            error: {
+              code: "SUPERVISOR_EXIT",
+              message: "The per-job supervisor exited before the child outcome was known",
+            },
+          }
+        }
         if (state.stopError) {
           return {
             state: "failed",
@@ -780,13 +798,31 @@ export function createChildRunner({
             exitGraceTimer = undefined
             if (state.direct === undefined && !state.terminal) {
               state.direct = "unknown"
-              emitTerminal({
-                state: "failed",
-                error: {
-                  code: "SUPERVISOR_EXIT",
-                  message: "The per-job supervisor exited before the child outcome was known",
-                },
-              })
+              if (streamsClean()) {
+                // Both streams already ended cleanly, so settlement can still name
+                // the real failure (for example JSONL_INVALID when the child printed
+                // prose instead of JSONL) and carry the captured artifacts. Only a
+                // settlement that cannot finish needs the opaque fallback.
+                settlementFallbackTimer = timers.setTimeout(() => {
+                  settlementFallbackTimer = undefined
+                  emitTerminal({
+                    state: "failed",
+                    error: {
+                      code: "SUPERVISOR_EXIT",
+                      message: "The per-job supervisor exited before the child outcome was known",
+                    },
+                  })
+                }, drainTimeoutMs)
+                settlementFallbackTimer?.unref?.()
+              } else {
+                emitTerminal({
+                  state: "failed",
+                  error: {
+                    code: "SUPERVISOR_EXIT",
+                    message: "The per-job supervisor exited before the child outcome was known",
+                  },
+                })
+              }
             }
             startDrain()
             maybeSettle()

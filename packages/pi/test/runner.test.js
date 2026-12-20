@@ -1190,3 +1190,45 @@ test("the spawned child environment omits unrelated secrets and loader hooks", (
     assert.equal(evidence.includes(secret), false, `${secret} never appears`)
   }
 })
+
+test("resolvePiInvocation never re-invokes a non-script argument", () => {
+  // A packaged Pi reports its own arguments in argv[1]; a bare path that is not a
+  // JavaScript entry must not turn into `pi <path> --mode json ...`.
+  assert.deepEqual(
+    resolvePiInvocation({
+      execPath: "/usr/lib/pi-coding-agent/pi",
+      scriptPath: "/home/someone/notes.md",
+      exists: () => true,
+    }),
+    { command: "pi", prefixArgs: [] }
+  )
+  assert.deepEqual(
+    resolvePiInvocation({
+      execPath: "/usr/lib/pi-coding-agent/pi",
+      scriptPath: "/home/someone/deploy.drycc",
+      exists: () => true,
+    }),
+    { command: "pi", prefixArgs: [] }
+  )
+})
+
+test("a supervisor that exits after clean prose streams reports the real failure with artifacts", async () => {
+  // Reproduces the packaged-Pi incident: the child printed prose instead of the
+  // JSONL contract and the supervisor exited before any direct-exit report.
+  const supervisor = createFakeSupervisor()
+  const artifacts = createFakeArtifacts()
+  const running = startRunner({ supervisor, artifacts, drainTimeoutMs: 200 })
+  running.entry.spawn()
+  running.entry.writeStdout("Bootstrap noted. Your message ends with a bare path.\n")
+  running.entry.close()
+  running.entry.options.onSupervisorExit?.({ code: 0, signal: null, expected: false })
+  await waitFor(() => running.exits.length === 1)
+
+  const exit = running.exits[0]
+  assert.equal(exit.state, "failed")
+  assert.equal(exit.error.code, "JSONL_INVALID")
+  assert.match(exit.error.message, /JSONL_MALFORMED/)
+  assert.equal(exit.reaping.supervisor.exit.code, 0)
+  assert.equal(exit.reaping.direct, "unknown")
+  assert.equal(exit.result?.artifacts?.length, 2)
+})

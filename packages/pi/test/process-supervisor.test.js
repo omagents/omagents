@@ -12,6 +12,7 @@ import {
   createProcessSupervisor,
   createSupervisorRuntime,
   resolveSupervisorCapabilities,
+  resolveSupervisorRuntime,
 } from "../src/process-supervisor.js"
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/fake-pi-child.mjs", import.meta.url))
@@ -639,4 +640,78 @@ test("a lost parent IPC makes the live leader kill its own group", async (t) => 
     handle.dispose?.()
   }
   assert.ok(spawned.pid > 0)
+})
+
+test("the supervisor runtime is Node, never the packaged Pi executable", () => {
+  const existing = new Set(["/usr/lib/pi-coding-agent/pi", "/opt/node/bin/node"])
+  const exists = (candidate) => existing.has(candidate)
+
+  // A packaged Pi reports its own binary as execPath; that binary would treat the
+  // supervisor script as a prompt, so resolution must fall through to PATH.
+  assert.equal(
+    resolveSupervisorRuntime({
+      execPath: "/usr/lib/pi-coding-agent/pi",
+      platform: "linux",
+      env: { PATH: "/usr/bin:/opt/node/bin" },
+      exists,
+    }),
+    "/opt/node/bin/node"
+  )
+  assert.equal(
+    resolveSupervisorRuntime({
+      execPath: "/usr/bin/node",
+      platform: "linux",
+      env: { PATH: "/usr/bin" },
+      exists: () => true,
+    }),
+    "/usr/bin/node"
+  )
+  assert.equal(
+    resolveSupervisorRuntime({
+      execPath: "/usr/lib/pi-coding-agent/pi",
+      platform: "linux",
+      env: { PATH: "/nonexistent", OMAGENTS_NODE: "/custom/node" },
+      exists: (candidate) => candidate === "/custom/node",
+    }),
+    "/custom/node"
+  )
+  assert.equal(
+    resolveSupervisorRuntime({
+      execPath: "/usr/lib/pi-coding-agent/pi",
+      platform: "linux",
+      env: { PATH: "/usr/bin" },
+      exists: () => false,
+    }),
+    undefined
+  )
+})
+
+test("a missing JavaScript runtime fails the job with an actionable code", () => {
+  const supervisor = createProcessSupervisor({
+    execPath: "",
+    supervisorPath: path.join(os.tmpdir(), "omagents-supervisor.js"),
+    platform: "linux",
+    env: { PATH: "" },
+    timers: globalThis,
+  })
+  const errors = []
+  let spawned = false
+  const handle = supervisor.start({
+    command: "pi",
+    args: [],
+    cwd: os.tmpdir(),
+    env: {},
+    onSupervisorError: (error) => errors.push(error),
+    onSpawn: () => {
+      spawned = true
+    },
+  })
+
+  assert.equal(spawned, false)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].code, "SUPERVISOR_UNAVAILABLE")
+  assert.equal(handle.evidence.ipc, "failed")
+  assert.equal(handle.connected, false)
+  assert.equal(handle.stdout, null)
+  assert.equal(handle.cancellationSupported, false)
 })

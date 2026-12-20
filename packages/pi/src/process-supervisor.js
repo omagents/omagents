@@ -1,4 +1,6 @@
 import { spawn as spawnProcess } from "node:child_process"
+import fs from "node:fs"
+import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 /**
@@ -40,6 +42,43 @@ export function resolveSupervisorCapabilities(platform = process.platform) {
     return Object.freeze({ group: true, direct: false, supported: true })
   }
   return Object.freeze({ group: false, direct: false, supported: false })
+}
+
+const JS_RUNTIME_BASENAME = /^(node|nodejs)(\.exe)?$/i
+
+/**
+ * The supervisor is a Node script, not a Pi session. A packaged Pi reports the Pi
+ * executable in `process.execPath`, so using that value to run the supervisor
+ * makes Pi treat the supervisor file as a prompt: the job spawns "successfully",
+ * prints prose instead of the JSONL contract, and settles as an unexplained
+ * supervisor exit. Resolve a real JavaScript runtime instead, or report that none
+ * exists so the job fails with an actionable message.
+ */
+export function resolveSupervisorRuntime({
+  env = process.env,
+  execPath = process.execPath,
+  platform = process.platform,
+  exists = fs.existsSync,
+} = {}) {
+  const override = env.OMAGENTS_NODE
+  if (typeof override === "string" && override.trim() && exists(override)) {
+    return path.resolve(override)
+  }
+  // Only a runtime whose own binary is Node may run the supervisor script.
+  if (JS_RUNTIME_BASENAME.test(path.basename(execPath)) && exists(execPath)) {
+    return execPath
+  }
+  const separator = platform === "win32" ? ";" : path.delimiter
+  const names = platform === "win32" ? ["node.exe"] : ["node"]
+  const searchPath = env.PATH ?? env.Path ?? ""
+  for (const dir of String(searchPath).split(separator)) {
+    if (!dir) continue
+    for (const name of names) {
+      const candidate = path.join(dir, name)
+      if (exists(candidate)) return candidate
+    }
+  }
+  return undefined
 }
 
 /**
@@ -425,12 +464,38 @@ function supervisorEnvironment({ env, capabilities, killTimeoutMs, deadmanTimeou
 }
 
 /**
+ * A handle-shaped result for a supervisor that could not start at all. Streams
+ * are absent on purpose: the runner treats a missing stream as already closed.
+ */
+function unavailableHandle(evidence) {
+  return {
+    stdout: null,
+    stderr: null,
+    supervisorPid: undefined,
+    ready: Promise.resolve({ status: "failed", reason: "no-runtime" }),
+    evidence,
+    cancellationSupported: false,
+    get connected() {
+      return false
+    },
+    cancel() {
+      return Promise.resolve({ status: "failed", reason: "no-runtime" })
+    },
+    settle() {
+      return Promise.resolve({ status: "failed", reason: "no-runtime" })
+    },
+    disconnect() {},
+    dispose() {},
+  }
+}
+
+/**
  * Parent-side client. It only ever `send()`s IPC commands and closes the
  * channel; it never signals the supervisor or a process group.
  */
 export function createProcessSupervisor({
   spawn = spawnProcess,
-  execPath = process.execPath,
+  execPath,
   supervisorPath = SUPERVISOR_PATH,
   env = process.env,
   platform = process.platform,
@@ -442,6 +507,9 @@ export function createProcessSupervisor({
   ipcDeadlineMs = SUPERVISOR_IPC_DEADLINE_MS,
   ipcMaxAttempts = SUPERVISOR_IPC_ATTEMPTS,
 } = {}) {
+  // Resolved once per factory: `env` and `platform` are already bound here, which
+  // a parameter default on `execPath` could not guarantee.
+  const supervisorRuntime = execPath ?? resolveSupervisorRuntime({ env, platform })
   return {
     capabilities,
     start(options = {}) {
@@ -461,6 +529,18 @@ export function createProcessSupervisor({
       let heartbeatHandle
       let cancelPromise
       let readySettled = false
+
+      // Nothing can run the supervisor script: fail fast with an actionable code
+      // instead of spawning a Pi session that would look like a silent failure.
+      if (!supervisorRuntime) {
+        const message =
+          "No Node.js runtime was found to run the job supervisor. Install Node.js or point OMAGENTS_NODE at a node binary."
+        evidence.ipc = "failed"
+        evidence.supervisorError = { code: "SUPERVISOR_UNAVAILABLE", message }
+        callbacks.onSupervisorError?.({ code: "SUPERVISOR_UNAVAILABLE", message })
+        return unavailableHandle(evidence)
+      }
+
       let resolveReady
       let rejectReady
       const ready = new Promise((resolve, reject) => {
@@ -471,7 +551,7 @@ export function createProcessSupervisor({
       ready.catch(() => {})
       const pending = new Map()
 
-      const child = spawn(execPath, [supervisorPath], {
+      const child = spawn(supervisorRuntime, [supervisorPath], {
         cwd: options.cwd,
         env: supervisorEnvironment({ env, capabilities, killTimeoutMs, deadmanTimeoutMs }),
         stdio: ["ignore", "pipe", "pipe", "ipc"],
