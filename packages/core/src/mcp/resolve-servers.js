@@ -28,7 +28,7 @@ export function resolveMcpServers({
   // Context7 works anonymously; a key only raises the local server's rate limits.
   servers.context7 = {
     type: "local",
-    command: ["npx", "-y", "@upstash/context7-mcp"],
+    command: ["npx", "-y", "@upstash/context7-mcp@4.9.15"],
     ...(env.CONTEXT7_API_KEY ? { environment: { CONTEXT7_API_KEY: env.CONTEXT7_API_KEY } } : {}),
   }
 

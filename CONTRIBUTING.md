@@ -4,7 +4,7 @@ Thanks for your interest in contributing. OmAgents is a private npm-workspaces r
 
 ## Development Setup
 
-Use Node.js 24 and npm, then install the locked workspace dependencies:
+Use Node.js `^24.22.3 || >=26.13.1` and npm, then install the locked workspace dependencies. `.nvmrc` selects the CI-verified Node.js 24.22.3 release:
 
 ```bash
 git clone git@github.com:omagents/omagents.git

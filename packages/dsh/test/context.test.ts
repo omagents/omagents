@@ -36,7 +36,8 @@ after(() => sessionDataRoot.fiber.dispose())
 
 function createBoard() {
   let nextId = 0
-  return new JobBoard({ profileId: "default",
+  return new JobBoard({
+    profileId: "default",
     clock: () => 1_000,
     idGenerator: () => `context-job-${++nextId}`,
   })
@@ -255,7 +256,11 @@ test("committed runtime snapshot confirms only complete parent-owned outcomes", 
   assert.equal(health.context.status, "ready")
 
   const text = buildDshStatePreservationContext(board, "parent-1")
-  root.emit("session/event", detachedSession(sessionDataService, "parent-1"), committedSnapshotEvent(text))
+  root.emit(
+    "session/event",
+    detachedSession(sessionDataService, "parent-1"),
+    committedSnapshotEvent(text)
+  )
   assert.equal(recovered.notificationState, "injected")
   assert.equal(otherParent.notificationState, "pending")
   assert.equal(health.context.status, "ready")
@@ -289,7 +294,11 @@ test("commit observer ignores incomplete, foreign, and non-runtime snapshots", a
   assert.equal(job.notificationState, "pending")
 
   // A committed snapshot for another parent session does not advance it.
-  root.emit("session/event", detachedSession(sessionDataService, "parent-2"), committedSnapshotEvent(text))
+  root.emit(
+    "session/event",
+    detachedSession(sessionDataService, "parent-2"),
+    committedSnapshotEvent(text)
+  )
   assert.equal(job.notificationState, "pending")
 
   // A runtime snapshot without the OmAgents section does not advance it.
@@ -325,7 +334,11 @@ test("commit observer ignores incomplete, foreign, and non-runtime snapshots", a
   assert.equal(job.notificationState, "pending")
 
   // The complete committed snapshot does advance it, proving the observer is live.
-  root.emit("session/event", detachedSession(sessionDataService, "parent-1"), committedSnapshotEvent(text))
+  root.emit(
+    "session/event",
+    detachedSession(sessionDataService, "parent-1"),
+    committedSnapshotEvent(text)
+  )
   assert.equal(job.notificationState, "injected")
 })
 
@@ -344,7 +357,11 @@ test("commit observer is removed with context disposal", async (t) => {
 
   const text = buildDshStatePreservationContext(board, "parent-1")
   dispose()
-  root.emit("session/event", detachedSession(sessionDataService, "parent-1"), committedSnapshotEvent(text))
+  root.emit(
+    "session/event",
+    detachedSession(sessionDataService, "parent-1"),
+    committedSnapshotEvent(text)
+  )
   assert.equal(job.notificationState, "pending")
 })
 
@@ -756,7 +773,10 @@ test("DSH versions the system-context request manifest and preserves the snapsho
 
   // Compaction drops compactable history but the regenerated required context
   // keeps the same manifest placement and contract identity.
-  const compacted = root.systemPrompt.refreshContext({ ...second, contexts: [] }, { agent, scope: agent })
+  const compacted = root.systemPrompt.refreshContext(
+    { ...second, contexts: [] },
+    { agent, scope: agent }
+  )
   assert.match(renderContextSnapshot(compacted), /Second/)
   const compactedManifest = provedManifest(root, "parent-1")
   assert.deepEqual(compactedManifest.parts.contract, contractPart)
@@ -827,7 +847,10 @@ test("DSH request evidence is session-scoped and cleared on disposal", async (t)
   // A Board update for one parent leaves the other session's evidence untouched.
   board.registerLaunch(launch({ hostTaskId: "context-child-parent", description: "Parent extra" }))
   await root.systemPrompt.assemble({ agent: parent, scope: parent })
-  assert.notEqual(boardPartOf(provedManifest(root, "parent-1")).hash, boardPartOf(parentManifest).hash)
+  assert.notEqual(
+    boardPartOf(provedManifest(root, "parent-1")).hash,
+    boardPartOf(parentManifest).hash
+  )
   assert.deepEqual(provedManifest(root, "parent-2").parts, otherManifest.parts)
 
   dispose()

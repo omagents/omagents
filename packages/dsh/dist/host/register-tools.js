@@ -34,8 +34,7 @@ function cancellationResult(job, message) {
  * host-local dispatch without an Agent gets the explicit management capability.
  */
 function invocationFor(board, exec, sessionId) {
-    const agent = exec
-        ?.agent;
+    const agent = exec?.agent;
     const profileId = board.profileId ?? "default";
     if (!agent?.id) {
         return makeInvocation({

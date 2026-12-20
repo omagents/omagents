@@ -73,8 +73,11 @@ function cancellationResult(job: unknown, message: string) {
  * host-local dispatch without an Agent gets the explicit management capability.
  */
 function invocationFor(board: DshJobBoard, exec: unknown, sessionId?: string) {
-  const agent = (exec as { agent?: { id?: string; session?: { header?: { origin?: string; parentSession?: string } } } })
-    ?.agent
+  const agent = (
+    exec as {
+      agent?: { id?: string; session?: { header?: { origin?: string; parentSession?: string } } }
+    }
+  )?.agent
   const profileId = board.profileId ?? "default"
   if (!agent?.id) {
     return makeInvocation({
@@ -250,9 +253,7 @@ export function registerDshTools(
         },
         isConcurrencySafe: () => true,
         async execute(args, exec) {
-          const modelDriven = Boolean(
-            (exec as { agent?: unknown } | undefined)?.agent
-          )
+          const modelDriven = Boolean((exec as { agent?: unknown } | undefined)?.agent)
           // A host-local dispatch may select a session; a model-driven call is
           // already scoped by its own Agent invocation.
           return buildStatus(

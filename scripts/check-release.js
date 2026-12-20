@@ -2,6 +2,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { ROOT, runNpm } from "./pack-all.js"
+import { acquireReleaseLease, releaseLeaseEnv } from "./release-lease.js"
 import {
   assertCleanWorkingTree,
   inspectReleaseArtifacts,
@@ -16,30 +17,40 @@ export async function checkRelease({
   runNpm: runNpmCommand = runNpm,
   inspectArtifacts = inspectReleaseArtifacts,
   echo = true,
+  releaseLease = null,
 } = {}) {
-  if (!allowDirty) assertCleanWorkingTree(root, gitStatus)
-  const plan = readReleasePlan(root)
-  const runStep = async (args) => {
-    if (echo) console.log(`\n> npm ${args.join(" ")}`)
-    await runNpmCommand(args, { cwd: root, echo })
-  }
+  const lease = releaseLease ?? acquireReleaseLease(root, "check-release")
+  try {
+    if (!allowDirty) assertCleanWorkingTree(root, gitStatus)
+    const plan = readReleasePlan(root)
+    const runStep = async (args) => {
+      if (echo) console.log(`\n> npm ${args.join(" ")}`)
+      await runNpmCommand(args, {
+        cwd: root,
+        echo,
+        env: { ...process.env, ...releaseLeaseEnv(lease) },
+      })
+    }
 
-  // Formatting runs first: it is the cheapest failure mode and the one the
-  // CI workflow checks separately from the release gate, so unformatted code
-  // must fail the gate before any build or test time is spent.
-  await runStep(["run", "format:check"])
-  await runStep(["run", "build", "--workspace", "@omagents/omagents-dsh"])
-  await runStep(["test"])
-  // The full lifecycle evidence runs before packing so unproven suites can
-  // never be hidden behind a successful pack or install step.
-  await runStep(["run", "test:eval", "--", "--suite", "all"])
-  await runStep(["run", "pack:all"])
-  const artifacts = await inspectArtifacts(plan)
-  await runStep(["run", "test:packed"])
-  await runStep(["run", "test:browser"])
-  if (!allowDirty) assertCleanWorkingTree(root, gitStatus)
-  if (echo) console.log(`\nRelease gate passed for ${plan.version}`)
-  return { plan, artifacts }
+    // Formatting runs first: it is the cheapest failure mode and the one the
+    // CI workflow checks separately from the release gate, so unformatted code
+    // must fail the gate before any build or test time is spent.
+    await runStep(["run", "format:check"])
+    await runStep(["run", "build", "--workspace", "@omagents/omagents-dsh"])
+    await runStep(["test"])
+    // The full lifecycle evidence runs before packing so unproven suites can
+    // never be hidden behind a successful pack or install step.
+    await runStep(["run", "test:eval", "--", "--suite", "all"])
+    await runStep(["run", "pack:all"])
+    const artifacts = await inspectArtifacts(plan)
+    await runStep(["run", "test:packed"])
+    await runStep(["run", "test:browser"])
+    if (!allowDirty) assertCleanWorkingTree(root, gitStatus)
+    if (echo) console.log(`\nRelease gate passed for ${plan.version}`)
+    return { plan, artifacts }
+  } finally {
+    if (!releaseLease) lease.release()
+  }
 }
 
 const isCli = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)

@@ -312,7 +312,7 @@ describe("isolated standalone Codex package", () => {
     const mcp = JSON.parse(fs.readFileSync(path.join(pluginRoot, ".mcp.json"), "utf8"))
     assert.deepEqual(mcp.mcpServers.context7, {
       command: "npx",
-      args: ["-y", "@upstash/context7-mcp"],
+      args: ["-y", "@upstash/context7-mcp@4.9.15"],
     })
     assert.deepEqual(mcp.mcpServers.grep_app, { url: "https://mcp.grep.app" })
     assert.equal(mcp.mcpServers.github, undefined)

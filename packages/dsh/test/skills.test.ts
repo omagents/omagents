@@ -96,7 +96,9 @@ test("DSH providers list metadata without rendering bodies", async () => {
   const providers = new Map<
     string,
     {
-      list(options: object): Promise<readonly object[] | { candidates: readonly object[]; complete: boolean }>
+      list(
+        options: object
+      ): Promise<readonly object[] | { candidates: readonly object[]; complete: boolean }>
       get(candidate: object, options: object): Promise<{ content: string } | undefined>
     }
   >()
@@ -138,9 +140,7 @@ test("DSH providers list metadata without rendering bodies", async () => {
     assert.ok(isAbsolute(value.resourceBase.path))
   }
 
-  const candidate = candidates.find(
-    (entry) => (entry as { name: string }).name === "deep-research"
-  )
+  const candidate = candidates.find((entry) => (entry as { name: string }).name === "deep-research")
   assert.ok(candidate)
   const loaded = await providers.get("omagents")!.get(candidate, {})
   assert.ok(loaded)
@@ -192,7 +192,10 @@ test("one unreadable skill degrades only skills health and keeps the rest", asyn
   const listed = await root.skills.list()
 
   assert.equal(listed.length, 30)
-  assert.equal(listed.some((skill) => skill.name === "refactor"), false)
+  assert.equal(
+    listed.some((skill) => skill.name === "refactor"),
+    false
+  )
   assert.equal(health.skills.status, "degraded")
   assert.match(health.skills.diagnostics[0].message, /refactor/)
   assert.equal(health.host.status, "ready")
@@ -230,7 +233,13 @@ test("a render failure returns undefined for one skill and leaves the others loa
 })
 
 test("DSH provider lookups honor caller aborts without degrading skills health", async () => {
-  const providers = new Map<string, { list(options: object): Promise<unknown>; get(candidate: object, options: object): Promise<unknown> }>()
+  const providers = new Map<
+    string,
+    {
+      list(options: object): Promise<unknown>
+      get(candidate: object, options: object): Promise<unknown>
+    }
+  >()
   const ctx = {
     skills: {
       registerProvider(create: (control: object) => { name: string }) {

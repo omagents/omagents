@@ -200,7 +200,7 @@ test("credential serialization and private modes survive installation rewrites",
   })
   assert.deepEqual(mcp.mcpServers.context7, {
     command: "npx",
-    args: ["-y", "@upstash/context7-mcp"],
+    args: ["-y", "@upstash/context7-mcp@4.9.15"],
     env: { CONTEXT7_API_KEY: env.CONTEXT7_API_KEY },
   })
   assertPrivateModes(codexHome)

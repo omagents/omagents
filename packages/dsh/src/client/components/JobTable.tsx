@@ -83,7 +83,8 @@ export function JobTable({ jobs, now, cancellingIds = [], onCancel }: JobTablePr
               const detailsId = `omagents-job-details-${job.id}`
               const isCancelling =
                 job.executionState === "cancelling" || cancellingIds.includes(job.id)
-              const canCancel = job.executionState === "running" || job.executionState === "cancelling"
+              const canCancel =
+                job.executionState === "running" || job.executionState === "cancelling"
               return (
                 <JobRows
                   key={job.id}
@@ -139,7 +140,9 @@ function JobRows({
   return (
     <>
       <tr>
-        <td><StatusBadge state={job.executionState} /></td>
+        <td>
+          <StatusBadge state={job.executionState} />
+        </td>
         <td>
           <button
             type="button"
@@ -154,7 +157,9 @@ function JobRows({
         </td>
         <td>{job.agent}</td>
         <td>{formatElapsed(job, now)}</td>
-        <td>{job.notificationState ? notificationLabels[job.notificationState] : "No notification"}</td>
+        <td>
+          {job.notificationState ? notificationLabels[job.notificationState] : "No notification"}
+        </td>
         <td>
           <time dateTime={new Date(job.launchedAt).toISOString()}>
             {new Date(job.launchedAt).toLocaleString()}

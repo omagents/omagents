@@ -182,7 +182,7 @@ test("canonical MCP entries use DSH transports and never override existing names
   const stdio = manager.registrations.find((entry) => entry.name === "agentmemory").config
   assert.equal(stdio.transport, "stdio")
   assert.equal(stdio.command, "npx")
-  assert.deepEqual(stdio.args, ["-y", "@agentmemory/mcp"])
+  assert.deepEqual(stdio.args, ["-y", "@agentmemory/mcp@0.9.38"])
   assert.equal(stdio.serverName, "agentmemory")
   assert.equal(stdio.failOnStartupError, true)
   assert.equal(stdio.toolLoading, "on-demand")
@@ -284,7 +284,9 @@ test("DSH registers keyed direct You.com without the proxy", async () => {
   assert.equal(youdotcom.config.transport, "streamable-http")
   assert.equal(youdotcom.config.serverName, "youdotcom")
   assert.equal(youdotcom.config.url, "https://api.you.com/mcp")
-  assert.deepEqual(youdotcom.config.headers, { Authorization: "Bearer example-direct-youcom-secret" })
+  assert.deepEqual(youdotcom.config.headers, {
+    Authorization: "Bearer example-direct-youcom-secret",
+  })
   assert.equal(
     manager.registrations.some((entry) => entry.name === "websearch" || entry.name === "keenable"),
     false
@@ -372,7 +374,7 @@ test("the built-in DSH mcp manager registers Core entries through its fleet API"
   const stdio = registered.find((entry) => entry.name === "agentmemory").entry
   assert.equal(stdio.transport, "stdio")
   assert.equal(stdio.command, "npx")
-  assert.deepEqual(stdio.args, ["-y", "@agentmemory/mcp"])
+  assert.deepEqual(stdio.args, ["-y", "@agentmemory/mcp@0.9.38"])
   assert.equal(stdio.toolLoading, "on-demand")
 
   const websearch = registered.find((entry) => entry.name === "websearch").entry

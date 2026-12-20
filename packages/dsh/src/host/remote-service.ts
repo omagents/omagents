@@ -334,10 +334,7 @@ export class OmAgentsRemote extends TypertRemoteService {
   private async reconcile(scope: JobScope): Promise<void> {
     await this.board.reconcile({
       query: async (job) => {
-        if (
-          scope.parentSessionId !== undefined &&
-          job.parentSessionId !== scope.parentSessionId
-        ) {
+        if (scope.parentSessionId !== undefined && job.parentSessionId !== scope.parentSessionId) {
           return { kind: "active" as const }
         }
         if (!this.authorizeScope(this.ctx, { parentSessionId: job.parentSessionId })) {
@@ -370,7 +367,10 @@ export class OmAgentsRemote extends TypertRemoteService {
     return projectJobView(job, invocation, { now: this.board.now() }) as JobDto
   }
 
-  private isJobInScope(job: DshJobRecord, invocation: ReturnType<typeof createInvocationContext>): boolean {
+  private isJobInScope(
+    job: DshJobRecord,
+    invocation: ReturnType<typeof createInvocationContext>
+  ): boolean {
     try {
       return projectJobView(job, invocation, { now: this.board.now() }) !== undefined
     } catch {

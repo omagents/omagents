@@ -107,7 +107,15 @@ const scopeJson = {
 const artifactRefJson = {
   type: "object",
   additionalProperties: false,
-  required: ["schemaVersion", "id", "mediaType", "sha256", "sourceBytes", "storedBytes", "complete"],
+  required: [
+    "schemaVersion",
+    "id",
+    "mediaType",
+    "sha256",
+    "sourceBytes",
+    "storedBytes",
+    "complete",
+  ],
   properties: {
     schemaVersion: { const: 1 },
     id: { type: "string" },
@@ -224,18 +232,14 @@ const frameJson = {
 const listJobs: TypertRemoteMethodSpec = {
   service: "omagentsRemote",
   invocation: { kind: "direct" },
-  parameters: [
-    parameter("scope", "JobScope", scopeSchema, strictScopeSchema, scopeJson),
-  ],
+  parameters: [parameter("scope", "JobScope", scopeSchema, strictScopeSchema, scopeJson)],
   result: codec("JobDto[]", z.array(jobSchema), { type: "array", items: jobJson }),
 }
 
 const cancelJob: TypertRemoteMethodSpec = {
   service: "omagentsRemote",
   invocation: { kind: "direct" },
-  parameters: [
-    parameter("jobId", "string", z.string(), z.string(), { type: "string" }),
-  ],
+  parameters: [parameter("jobId", "string", z.string(), z.string(), { type: "string" })],
   result: codec("JobDto", jobSchema, jobJson),
 }
 
@@ -250,23 +254,24 @@ const watchJobs: TypertRemoteMethodSpec = {
   service: "omagentsRemote",
   invocation: { kind: "direct" },
   mode: "stream",
-  parameters: [
-    parameter("scope", "JobScope", scopeSchema, strictScopeSchema, scopeJson),
-  ],
+  parameters: [parameter("scope", "JobScope", scopeSchema, strictScopeSchema, scopeJson)],
   cancellation: { parameter: "signal" },
   result: codec("JobWatchFrame", frameSchema, frameJson),
 }
 
 /** Host-for-Client Remote metadata mounted by the browser Client. */
-export const TYPERT_REMOTE = createTypertRemoteInfo({
-  package: "@omagents/omagents-dsh",
-  methods: {
-    "omagents/listJobs": listJobs,
-    "omagents/cancelJob": cancelJob,
-    "omagents/getHealth": getHealth,
-    "omagents/watchJobs": watchJobs,
+export const TYPERT_REMOTE = createTypertRemoteInfo(
+  {
+    package: "@omagents/omagents-dsh",
+    methods: {
+      "omagents/listJobs": listJobs,
+      "omagents/cancelJob": cancelJob,
+      "omagents/getHealth": getHealth,
+      "omagents/watchJobs": watchJobs,
+    },
   },
-}, z)
+  z
+)
 
 declare module "@deepseek-ai/dsh-typert-protocol" {
   interface TypertRemoteNamespace$6f6d6167656e7473 {

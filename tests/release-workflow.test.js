@@ -13,6 +13,11 @@ const PACKAGE_DEFINITIONS = [
   { id: "pi", name: "@omagents/omagents-pi" },
 ]
 const HOST_NAMES = PACKAGE_DEFINITIONS.slice(1).map(({ name }) => name)
+const VERSIONED_FILES = [
+  "package.json",
+  "package-lock.json",
+  ...PACKAGE_DEFINITIONS.map(({ id }) => `packages/${id}/package.json`),
+]
 
 function writeJson(filePath, value) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
@@ -21,6 +26,21 @@ function writeJson(filePath, value) {
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"))
+}
+
+function snapshotVersionedFiles(root) {
+  return VERSIONED_FILES.map((file) => fs.readFileSync(path.join(root, file), "utf8"))
+}
+
+function createHeldLease(root) {
+  const leasePath = path.join(root, ".omagents", "release-lease")
+  fs.mkdirSync(leasePath, { recursive: true })
+  writeJson(path.join(leasePath, "owner.json"), {
+    pid: 999999,
+    operation: "existing-release",
+    acquiredAt: "2026-01-01T00:00:00.000Z",
+  })
+  return leasePath
 }
 
 const RELEASE_TAG = `v${readJson(path.join(ROOT, "package.json")).version}`
@@ -84,6 +104,17 @@ function fakeArtifacts(version = "0.14.1") {
     })),
   }
 }
+
+test("root runtime contract matches DSH, the lockfile, and the Node version manifest", async () => {
+  const rootManifest = readJson(path.join(ROOT, "package.json"))
+  const dshManifest = readJson(path.join(ROOT, "packages/dsh/package.json"))
+  const lockfile = readJson(path.join(ROOT, "package-lock.json"))
+
+  assert.equal(dshManifest.engines.node, "^24.22.3 || >=26.13.1")
+  assert.equal(rootManifest.engines?.node, dshManifest.engines.node)
+  assert.equal(lockfile.packages[""].engines?.node, dshManifest.engines.node)
+  assert.equal(fs.readFileSync(path.join(ROOT, ".nvmrc"), "utf8").trim(), "24.22.3")
+})
 
 test("release plan aligns all versions and publishes Core before sequential hosts", async () => {
   const { readReleasePlan } = await releaseUtils()
@@ -172,6 +203,52 @@ test("version setter refuses a dirty worktree before writing", async (t) => {
     /clean working tree/i
   )
   assert.equal(fs.readFileSync(manifestPath, "utf8"), before)
+})
+
+test("version setter refuses an existing release lease without stealing it or touching files", async (t) => {
+  const root = makeWorkspace(t)
+  const leasePath = createHeldLease(root)
+  const ownerPath = path.join(leasePath, "owner.json")
+  const ownerBefore = fs.readFileSync(ownerPath, "utf8")
+  const before = snapshotVersionedFiles(root)
+  const { setReleaseVersion } = await versionSetter()
+
+  assert.throws(
+    () => setReleaseVersion("2.0.0", { root, gitStatus: () => "" }),
+    /release lease|another release/i
+  )
+  assert.deepEqual(snapshotVersionedFiles(root), before)
+  assert.equal(fs.readFileSync(ownerPath, "utf8"), ownerBefore)
+})
+
+test("version setter rolls back every file when a staged replacement fails", async (t) => {
+  const root = makeWorkspace(t)
+  const before = snapshotVersionedFiles(root)
+  const { setReleaseVersion } = await versionSetter()
+  let replacements = 0
+
+  assert.throws(
+    () =>
+      setReleaseVersion("2.0.0", {
+        root,
+        gitStatus: () => "",
+        replaceFile(source, target) {
+          replacements += 1
+          if (replacements === 4) throw new Error("injected replacement failure")
+          fs.renameSync(source, target)
+        },
+      }),
+    /injected replacement failure/
+  )
+  assert.deepEqual(
+    snapshotVersionedFiles(root),
+    before,
+    "a failure between replacements must restore every original byte"
+  )
+  assert.equal(fs.existsSync(path.join(root, ".omagents", "release-lease")), false)
+
+  const plan = setReleaseVersion("2.0.0", { root, gitStatus: () => "" })
+  assert.equal(plan.version, "2.0.0")
 })
 
 test("release checker refuses a dirty publish checkout before running any gate", async () => {
@@ -271,6 +348,66 @@ test("release checker runs the full lifecycle eval before packing and stops when
   assert.ok(!events.some((event) => event.includes("pack:all")))
 })
 
+test("release checker rejects a second concurrent run and releases its lease in finally", async (t) => {
+  const root = makeWorkspace(t)
+  const { checkRelease } = await releaseChecker()
+  let announceFirstGate
+  let unblockFirstGate
+  const firstGateStarted = new Promise((resolve) => {
+    announceFirstGate = resolve
+  })
+  const firstGateBlocked = new Promise((resolve) => {
+    unblockFirstGate = resolve
+  })
+  const first = checkRelease({
+    root,
+    gitStatus: () => "",
+    echo: false,
+    runNpm: async () => {
+      announceFirstGate()
+      await firstGateBlocked
+      throw new Error("first gate stopped")
+    },
+  })
+  await firstGateStarted
+  const secondCommands = []
+
+  try {
+    await assert.rejects(
+      checkRelease({
+        root,
+        gitStatus: () => "",
+        echo: false,
+        runNpm: async (args) => {
+          secondCommands.push(args)
+          throw new Error("the second gate must not run")
+        },
+      }),
+      /release lease|another release/i
+    )
+    assert.deepEqual(secondCommands, [])
+    assert.equal(readJson(path.join(root, ".omagents/release-lease/owner.json")).pid, process.pid)
+  } finally {
+    unblockFirstGate()
+    await assert.rejects(first, /first gate stopped/)
+  }
+  const leasePath = path.join(root, ".omagents", "release-lease")
+  assert.equal(fs.existsSync(leasePath), false, "a failed gate must still release its lease")
+
+  await assert.rejects(
+    checkRelease({
+      root,
+      gitStatus: () => "",
+      echo: false,
+      runNpm: async () => {
+        throw new Error("retry stopped")
+      },
+    }),
+    /retry stopped/
+  )
+  assert.equal(fs.existsSync(leasePath), false)
+})
+
 test("publisher without --execute is a side-effect-free plan", async () => {
   const { publishAll } = await releasePublisher()
   let touched = false
@@ -292,6 +429,61 @@ test("publisher without --execute is a side-effect-free plan", async () => {
   assert.equal(result.execute, false)
   assert.deepEqual(result.publishOrder, ["core", "opencode", "codex", "dsh", "pi"])
   assert.equal(touched, false)
+})
+
+test("publisher execute refuses an existing lease before preflight or registry access", async (t) => {
+  const root = makeWorkspace(t)
+  const leasePath = createHeldLease(root)
+  const { publishAll } = await releasePublisher()
+  let touched = false
+
+  await assert.rejects(
+    publishAll({
+      root,
+      execute: true,
+      releaseTag: "v0.14.1",
+      preflight: async () => {
+        touched = true
+      },
+      inspectArtifacts: async (plan) => fakeArtifacts(plan.version),
+      getPublishedVersion: async (pkg) => {
+        touched = true
+        return pkg.version
+      },
+    }),
+    /release lease|another release/i
+  )
+  assert.equal(touched, false)
+  assert.equal(fs.existsSync(path.join(leasePath, "owner.json")), true)
+})
+
+test("publisher shares its lease with the real checker and releases it after resume skips", async (t) => {
+  const root = makeWorkspace(t)
+  const { publishAll } = await releasePublisher()
+  const { checkRelease } = await releaseChecker()
+
+  const result = await publishAll({
+    root,
+    execute: true,
+    releaseTag: "v0.14.1",
+    echo: false,
+    preflight: async (options) => {
+      const ownerPath = path.join(root, ".omagents/release-lease/owner.json")
+      assert.equal(fs.existsSync(ownerPath), true, "execute must acquire its lease first")
+      assert.equal(readJson(ownerPath).pid, process.pid)
+      await checkRelease({
+        ...options,
+        gitStatus: () => "",
+        runNpm: async () => ({ stdout: "", stderr: "" }),
+        inspectArtifacts: async (plan) => fakeArtifacts(plan.version),
+      })
+    },
+    inspectArtifacts: async (plan) => fakeArtifacts(plan.version),
+    getPublishedVersion: async (pkg) => pkg.version,
+  })
+
+  assert.ok(result.every(({ action }) => action === "skipped"))
+  assert.equal(fs.existsSync(path.join(root, ".omagents", "release-lease")), false)
 })
 
 test("publisher completes the full clean preflight and artifact inspection before registry access", async () => {
@@ -507,6 +699,14 @@ test("registry preflight failure prevents every publish", async () => {
     /registry unavailable/
   )
   assert.deepEqual(publishes, [])
+})
+
+test("publish workflow serializes each tag without cancelling an in-flight publish", () => {
+  const workflow = fs.readFileSync(path.join(ROOT, ".github/workflows/publish.yml"), "utf8")
+
+  assert.match(workflow, /^concurrency:\r?$/m)
+  assert.match(workflow, /^ {2}group:\s*[^\n]*\$\{\{ github\.ref_name \}\}/m)
+  assert.match(workflow, /^ {2}cancel-in-progress:\s*false\r?$/m)
 })
 
 test("release workflow retains OIDC, requires the clean final gate, and has no placeholder token", async () => {
@@ -830,11 +1030,13 @@ test("every release and verification gate entry point is in the deterministic so
     assert.ok(covered(entryPoint), `${entryPoint} must be fingerprinted`)
   }
   for (const required of [
+    ".nvmrc",
     "scripts/check-release.js",
     "scripts/pack-all.js",
     "scripts/packed-harness.js",
     "scripts/prepare-browser-clean-room.js",
     "scripts/publish-all.js",
+    "scripts/release-lease.js",
     "scripts/release-utils.js",
     "scripts/set-release-version.js",
     "scripts/test-browser.js",
@@ -914,4 +1116,43 @@ test("CI and publish preparation explicitly seed the cache and install the pinne
   const browserJob = ci.split("  browser:")[1]
   assert.match(browserJob, /npm run browser:install/)
   assert.match(ci.split("  browser:")[0], /npm run test:eval/)
+})
+
+test("a nested release operation reuses the inherited outer lease instead of racing it", async (t) => {
+  const root = makeWorkspace(t)
+  const { acquireReleaseLease } = await import("../scripts/release-lease.js")
+  const outer = acquireReleaseLease(root, "check-release")
+  t.after(() => outer.release())
+  const leasePath = outer.path
+  // Simulate the environment a real release passes only to a spawned child
+  // (e.g. the npm test suite), never to the parent's own process.env.
+  process.env.OMAGENTS_RELEASE_LEASE_PATH = leasePath
+  process.env.OMAGENTS_RELEASE_LEASE_TOKEN = outer.owner.token
+  t.after(() => {
+    delete process.env.OMAGENTS_RELEASE_LEASE_PATH
+    delete process.env.OMAGENTS_RELEASE_LEASE_TOKEN
+  })
+
+  const inner = acquireReleaseLease(root, "publish-all --execute")
+  assert.equal(inner.borrowed, true, "a nested operation must borrow the outer lease")
+  inner.release()
+  assert.equal(fs.existsSync(leasePath), true, "a borrowed release must not delete the outer lease")
+
+  outer.release()
+  assert.equal(fs.existsSync(leasePath), false, "only the owning release removes the lease")
+})
+
+test("a forged inherited lease token is never reused to bypass the lease", async (t) => {
+  const root = makeWorkspace(t)
+  const { acquireReleaseLease } = await import("../scripts/release-lease.js")
+  const outer = acquireReleaseLease(root, "check-release")
+  t.after(() => outer.release())
+
+  process.env.OMAGENTS_RELEASE_LEASE_TOKEN = "forged-token"
+  assert.throws(
+    () => acquireReleaseLease(root, "publish-all --execute"),
+    /already held/i,
+    "a forged token must not let a second operation acquire or borrow the lease"
+  )
+  outer.release()
 })

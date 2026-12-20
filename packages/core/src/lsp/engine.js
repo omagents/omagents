@@ -114,6 +114,13 @@ const SERVER_NAME = /^[a-z][a-z0-9_-]{0,31}$/
 const MAX_SERVERS = 64
 const MAX_POSITION = 10_000_000
 const MAX_CURSOR_BYTES = 256
+// The closed request union fixes these alphabets and bounds; the runtime gate
+// must accept exactly what the schema accepts, never more.
+const APPLY_TOKEN = /^[A-Za-z0-9_-]{16,256}$/
+const TRANSACTION_ID = /^[0-9a-f]{16,64}$/
+const MAX_DIAGNOSTIC_MESSAGE_CHARS = 4096
+const MAX_DIAGNOSTIC_FIELD_CHARS = 128
+const DIAGNOSTIC_FIELDS = new Set(["range", "message", "severity", "code", "source"])
 
 export class LspEngineError extends Error {
   constructor(code, message, { retryable = false, details } = {}) {
@@ -261,6 +268,11 @@ function validatePosition(position) {
   ) {
     throw new LspEngineError("invalid_request", "the position is not a valid LSP position")
   }
+  for (const key of Object.keys(position)) {
+    if (key !== "line" && key !== "character") {
+      throw new LspEngineError("invalid_request", "the position has an unknown field")
+    }
+  }
 }
 
 function isAbsoluteFile(value) {
@@ -283,12 +295,60 @@ function validateCursor(value) {
   )
 }
 
-function validateRange(request) {
-  if (!isPlainObject(request.range)) {
+function validateRange(range) {
+  if (!isPlainObject(range)) {
     throw new LspEngineError("invalid_request", "range must be an LSP range object")
   }
-  validatePosition(request.range.start)
-  validatePosition(request.range.end)
+  for (const key of Object.keys(range)) {
+    if (key !== "start" && key !== "end") {
+      throw new LspEngineError("invalid_request", "the range has an unknown field")
+    }
+  }
+  validatePosition(range.start)
+  validatePosition(range.end)
+}
+
+/** One closed code-action diagnostic, exactly as the request schema declares it. */
+function validateDiagnostic(diagnostic) {
+  if (!isPlainObject(diagnostic)) {
+    throw new LspEngineError("invalid_request", "each diagnostic must be an object")
+  }
+  for (const key of Object.keys(diagnostic)) {
+    if (!DIAGNOSTIC_FIELDS.has(key)) {
+      throw new LspEngineError("invalid_request", "a diagnostic has an unknown field")
+    }
+  }
+  validateRange(diagnostic.range)
+  if (
+    typeof diagnostic.message !== "string" ||
+    diagnostic.message.length > MAX_DIAGNOSTIC_MESSAGE_CHARS
+  ) {
+    throw new LspEngineError("invalid_request", "a diagnostic requires a bounded message")
+  }
+  if (
+    diagnostic.severity !== undefined &&
+    (!Number.isInteger(diagnostic.severity) || diagnostic.severity < 1 || diagnostic.severity > 4)
+  ) {
+    throw new LspEngineError("invalid_request", "a diagnostic severity must be an integer 1-4")
+  }
+  if (
+    diagnostic.code !== undefined &&
+    !(
+      Number.isInteger(diagnostic.code) ||
+      (typeof diagnostic.code === "string" && diagnostic.code.length <= MAX_DIAGNOSTIC_FIELD_CHARS)
+    )
+  ) {
+    throw new LspEngineError(
+      "invalid_request",
+      "a diagnostic code must be a bounded string or an integer"
+    )
+  }
+  if (
+    diagnostic.source !== undefined &&
+    (typeof diagnostic.source !== "string" || diagnostic.source.length > MAX_DIAGNOSTIC_FIELD_CHARS)
+  ) {
+    throw new LspEngineError("invalid_request", "a diagnostic source must be a bounded string")
+  }
 }
 
 function validateFormatOptions(options) {
@@ -349,7 +409,12 @@ function validateNewName(value) {
 }
 
 function validateCodeActionId(value) {
-  if (typeof value !== "string" || value.length < 16 || value.length > MAX_CODE_ACTION_ID_BYTES) {
+  if (
+    typeof value !== "string" ||
+    value.length < 16 ||
+    value.length > MAX_CODE_ACTION_ID_BYTES ||
+    !/^[0-9a-f]+$/.test(value)
+  ) {
     throw new LspEngineError("invalid_request", "codeActionId is invalid")
   }
   return value
@@ -454,7 +519,7 @@ function validateRequest(request) {
     case "format": {
       if (request.apply === true) {
         requireKeys("action", "apply", "applyToken")
-        if (typeof request.applyToken !== "string" || request.applyToken.length < 16) {
+        if (typeof request.applyToken !== "string" || !APPLY_TOKEN.test(request.applyToken)) {
           throw new LspEngineError("invalid_request", "applyToken is invalid")
         }
         return
@@ -467,13 +532,13 @@ function validateRequest(request) {
         throw new LspEngineError("invalid_request", "file must be an absolute native path")
       }
       validateFormatOptions(request.options)
-      if (request.range !== undefined) validateRange(request)
+      if (request.range !== undefined) validateRange(request.range)
       return
     }
     case "rename": {
       if (request.apply === true) {
         requireKeys("action", "apply", "applyToken")
-        if (typeof request.applyToken !== "string" || request.applyToken.length < 16) {
+        if (typeof request.applyToken !== "string" || !APPLY_TOKEN.test(request.applyToken)) {
           throw new LspEngineError("invalid_request", "applyToken is invalid")
         }
         return
@@ -492,7 +557,7 @@ function validateRequest(request) {
     case "rename_file": {
       if (request.apply === true) {
         requireKeys("action", "apply", "applyToken")
-        if (typeof request.applyToken !== "string" || request.applyToken.length < 16) {
+        if (typeof request.applyToken !== "string" || !APPLY_TOKEN.test(request.applyToken)) {
           throw new LspEngineError("invalid_request", "applyToken is invalid")
         }
         return
@@ -518,7 +583,7 @@ function validateRequest(request) {
     case "code_actions": {
       if (request.operation === "apply") {
         requireKeys("action", "operation", "applyToken")
-        if (typeof request.applyToken !== "string" || request.applyToken.length < 16) {
+        if (typeof request.applyToken !== "string" || !APPLY_TOKEN.test(request.applyToken)) {
           throw new LspEngineError("invalid_request", "applyToken is invalid")
         }
         return
@@ -528,12 +593,15 @@ function validateRequest(request) {
         if (!isAbsoluteFile(request.file)) {
           throw new LspEngineError("invalid_request", "file must be an absolute native path")
         }
-        validateRange(request)
+        validateRange(request.range)
         if (request.diagnostics !== undefined && !Array.isArray(request.diagnostics)) {
           throw new LspEngineError("invalid_request", "diagnostics must be an array")
         }
         if (Array.isArray(request.diagnostics) && request.diagnostics.length > 100) {
           throw new LspEngineError("invalid_request", "too many diagnostics were supplied")
+        }
+        if (Array.isArray(request.diagnostics)) {
+          for (const diagnostic of request.diagnostics) validateDiagnostic(diagnostic)
         }
         return
       }
@@ -542,7 +610,7 @@ function validateRequest(request) {
         if (!isAbsoluteFile(request.file)) {
           throw new LspEngineError("invalid_request", "file must be an absolute native path")
         }
-        validateRange(request)
+        validateRange(request.range)
         validateCodeActionId(request.codeActionId)
         return
       }
@@ -559,17 +627,26 @@ function validateRequest(request) {
             "recovery inspect requires exactly one of transactionId or applyToken"
           )
         }
-        if (hasTransaction && typeof request.transactionId !== "string") {
+        if (
+          hasTransaction &&
+          (typeof request.transactionId !== "string" || !TRANSACTION_ID.test(request.transactionId))
+        ) {
           throw new LspEngineError("invalid_request", "transactionId is invalid")
         }
-        if (hasToken && typeof request.applyToken !== "string") {
+        if (
+          hasToken &&
+          (typeof request.applyToken !== "string" || !APPLY_TOKEN.test(request.applyToken))
+        ) {
           throw new LspEngineError("invalid_request", "applyToken is invalid")
         }
         return
       }
       if (request.decision === "accept" || request.decision === "rollback") {
         requireKeys("action", "decision", "transactionId")
-        if (typeof request.transactionId !== "string" || request.transactionId.length === 0) {
+        if (
+          typeof request.transactionId !== "string" ||
+          !TRANSACTION_ID.test(request.transactionId)
+        ) {
           throw new LspEngineError("invalid_request", "transactionId is invalid")
         }
         return

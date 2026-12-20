@@ -489,7 +489,8 @@ test("hyperplan uses only the native Job Board for selected critics and terminal
 
   const cwd = await project(t)
   const composition = await nativeSubagentComposition(t)
-  const board = new JobBoard({ profileId: "default",
+  const board = new JobBoard({
+    profileId: "default",
     idGenerator: (() => {
       let id = 0
       return () => `critic-job-${++id}`

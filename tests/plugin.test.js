@@ -255,7 +255,7 @@ test("with GITHUB_TOKEN, plugin registers github (not grep_app)", () => {
 test("context7 always registers as local @upstash/context7-mcp", () => {
   const mcps = getRegisteredMcps({})
   assert.strictEqual(mcps.context7.type, "local", "context7 should be local")
-  assert.deepStrictEqual(mcps.context7.command, ["npx", "-y", "@upstash/context7-mcp"])
+  assert.deepStrictEqual(mcps.context7.command, ["npx", "-y", "@upstash/context7-mcp@4.9.15"])
 })
 
 test("CONTEXT7_API_KEY is passed through to the local context7 MCP", () => {

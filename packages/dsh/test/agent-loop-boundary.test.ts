@@ -31,7 +31,8 @@ const PARENT_SESSION_ID = "agent-loop-parent"
 
 function createBoard() {
   let nextId = 0
-  return new JobBoard({ profileId: "default",
+  return new JobBoard({
+    profileId: "default",
     clock: () => 1_000,
     idGenerator: () => `boundary-job-${++nextId}`,
   })

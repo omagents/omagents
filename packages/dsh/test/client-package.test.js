@@ -71,9 +71,7 @@ test("the bare root Loader row declares the Web Client and built public exports"
     default: "./bin/doctor.js",
   })
   const patch = yamlLoad(await readFile(resolve(packageDir, "cordis.patch.yml"), "utf8"))
-  assert.deepEqual(patch, [
-    { insert: [{ id: "omagents", name: "@omagents/omagents-dsh" }] },
-  ])
+  assert.deepEqual(patch, [{ insert: [{ id: "omagents", name: "@omagents/omagents-dsh" }] }])
   assert.deepEqual(pkg.files, ["dist/", "bin/", "cordis.patch.yml"])
   assert.deepEqual(pkg.bin, { "omagents-dsh-doctor": "bin/doctor.js" })
   assert.equal(pkg.scripts.prepare, undefined)

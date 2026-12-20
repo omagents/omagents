@@ -16,11 +16,11 @@ const OPENCODE_INDEX_URL = new URL("../../opencode/src/index.js", import.meta.ur
 const BASE_CATALOG = {
   agentmemory: {
     type: "local",
-    command: ["npx", "-y", "@agentmemory/mcp"],
+    command: ["npx", "-y", "@agentmemory/mcp@0.9.38"],
   },
   codegraph: {
     type: "local",
-    command: ["npx", "-y", "@colbymchenry/codegraph", "serve", "--mcp"],
+    command: ["npx", "-y", "@colbymchenry/codegraph@1.6.7", "serve", "--mcp"],
   },
   context7: {
     type: "remote",
@@ -51,6 +51,20 @@ function expectedWebsearch(exaApiKey) {
       : {}),
   }
 }
+
+test("runtime npx MCP servers resolve exact reviewed package versions", () => {
+  const servers = resolveMcpServers({ env: {} })
+
+  assert.deepEqual(servers.agentmemory.command, ["npx", "-y", "@agentmemory/mcp@0.9.38"])
+  assert.deepEqual(servers.codegraph.command, [
+    "npx",
+    "-y",
+    "@colbymchenry/codegraph@1.6.7",
+    "serve",
+    "--mcp",
+  ])
+  assert.deepEqual(servers.context7.command, ["npx", "-y", "@upstash/context7-mcp@4.9.15"])
+})
 
 test("Core exports the resolver and owns the unchanged base catalog", async () => {
   const resolverModule = await import("../src/mcp/resolve-servers.js")
@@ -305,7 +319,7 @@ test("Context7 is always local and omits environment without CONTEXT7_API_KEY", 
   const servers = resolveMcpServers({ env: { CONTEXT7_API_KEY: "" } })
   assert.deepEqual(servers.context7, {
     type: "local",
-    command: ["npx", "-y", "@upstash/context7-mcp"],
+    command: ["npx", "-y", "@upstash/context7-mcp@4.9.15"],
   })
 })
 
@@ -313,7 +327,7 @@ test("Context7 receives CONTEXT7_API_KEY when configured", () => {
   const servers = resolveMcpServers({ env: { CONTEXT7_API_KEY: "example-context7-secret" } })
   assert.deepEqual(servers.context7, {
     type: "local",
-    command: ["npx", "-y", "@upstash/context7-mcp"],
+    command: ["npx", "-y", "@upstash/context7-mcp@4.9.15"],
     environment: { CONTEXT7_API_KEY: "example-context7-secret" },
   })
 })

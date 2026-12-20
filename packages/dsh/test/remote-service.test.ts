@@ -47,7 +47,8 @@ function setup(t, { authorizeScope, cancel, query, authorizeHealthAccess } = {})
     health,
     authorizeScope:
       authorizeScope ??
-      ((_ctx, scope) => scope.parentSessionId === undefined || scope.parentSessionId === "parent-1"),
+      ((_ctx, scope) =>
+        scope.parentSessionId === undefined || scope.parentSessionId === "parent-1"),
     ...(authorizeHealthAccess === undefined ? {} : { authorizeHealthAccess }),
   })
   return { root, board, remote, tracker, health, cancellations, queries }
@@ -83,12 +84,19 @@ test("listJobs filters unscoped reads and returns only an authorized explicit sc
   const { remote, board, queries } = await setup(t)
   const own = board.registerLaunch(launch())
   const other = board.registerLaunch(
-    launch({ hostTaskId: "child-2", parentSessionId: "parent-2", description: "Secret other session" })
+    launch({
+      hostTaskId: "child-2",
+      parentSessionId: "parent-2",
+      description: "Secret other session",
+    })
   )
   const revision = board.revision
 
   const allVisible = await remote.listJobs({})
-  assert.deepEqual(allVisible.map((job) => job.id), [own.id])
+  assert.deepEqual(
+    allVisible.map((job) => job.id),
+    [own.id]
+  )
   assert.equal(JSON.stringify(allVisible).includes(other.description), false)
   assert.deepEqual(
     queries,
@@ -109,7 +117,11 @@ test("listJobs reconciles authorized active jobs before returning their current 
   })
   const own = board.registerLaunch(launch())
   const other = board.registerLaunch(
-    launch({ hostTaskId: "child-2", parentSessionId: "parent-2", description: "Secret other session" })
+    launch({
+      hostTaskId: "child-2",
+      parentSessionId: "parent-2",
+      description: "Secret other session",
+    })
   )
 
   const jobs = await remote.listJobs({ parentSessionId: "parent-1" })
@@ -122,16 +134,18 @@ test("listJobs reconciles authorized active jobs before returning their current 
 test("unauthorized list/watch scopes fail with structured Remote errors before exposing jobs", async (t) => {
   const { remote, board, queries } = await setup(t)
   board.registerLaunch(
-    launch({ hostTaskId: "child-2", parentSessionId: "parent-2", description: "Secret other session" })
+    launch({
+      hostTaskId: "child-2",
+      parentSessionId: "parent-2",
+      description: "Secret other session",
+    })
   )
 
-  await assert.rejects(
-    remote.listJobs({ parentSessionId: "parent-2" }),
-    (error) =>
-      assertRemoteError(error, "remote-access/denied", {
-        action: "omagents/listJobs",
-        reason: "session-scope-unauthorized",
-      })
+  await assert.rejects(remote.listJobs({ parentSessionId: "parent-2" }), (error) =>
+    assertRemoteError(error, "remote-access/denied", {
+      action: "omagents/listJobs",
+      reason: "session-scope-unauthorized",
+    })
   )
   const stream = remote.watchJobs({ parentSessionId: "parent-2" }, new AbortController().signal)
   await assert.rejects(stream[Symbol.asyncIterator]().next(), (error) =>
@@ -146,7 +160,11 @@ test("unauthorized list/watch scopes fail with structured Remote errors before e
 test("cancelJob authorizes the actual job owner and never interrupts another session", async (t) => {
   const { remote, board, cancellations } = await setup(t)
   const other = board.registerLaunch(
-    launch({ hostTaskId: "child-2", parentSessionId: "parent-2", description: "Secret other session" })
+    launch({
+      hostTaskId: "child-2",
+      parentSessionId: "parent-2",
+      description: "Secret other session",
+    })
   )
 
   // An invisible job and an unknown job share one not-found outcome.
@@ -220,7 +238,6 @@ test("Remote job DTOs are strict, bounded, and exclude internal handles", async 
   assert.equal(typeof dto.elapsedSeconds, "number")
 })
 
-
 test("getHealth returns an independent snapshot and invalid inputs use gateway/bad-request", async (t) => {
   const { remote, health } = await setup(t)
   const snapshot = await remote.getHealth()
@@ -275,7 +292,6 @@ test("remote-access adapter uses the invocation-derived Context and fails closed
   )
 })
 
-
 test("health is sanitized, bounded, and denied to an unapproved remote principal", async (t) => {
   const { remote, root, board } = await setup(t)
   const rawHealth = {
@@ -303,20 +319,19 @@ test("health is sanitized, bounded, and denied to an unapproved remote principal
   t.after(() => localRoot.fiber.dispose())
   const sanitizedRemote = new OmAgentsRemote(localRoot, {
     board,
-    tracker: { async query() { return { kind: "active" } }, async cancel() {} },
+    tracker: {
+      async query() {
+        return { kind: "active" }
+      },
+      async cancel() {},
+    },
     health: rawHealth,
     authorizeScope: () => true,
   })
   const sanitized = await sanitizedRemote.getHealth()
-  assert.deepEqual(Object.keys(sanitized.persistence.diagnostics[0]).sort(), [
-    "code",
-    "message",
-  ])
+  assert.deepEqual(Object.keys(sanitized.persistence.diagnostics[0]).sort(), ["code", "message"])
   assert.equal(sanitized.persistence.diagnostics[0].message.includes("/home/secret"), false)
-  assert.equal(
-    sanitized.persistence.diagnostics[0].message.includes("sup3r-s3cret-token"),
-    false
-  )
+  assert.equal(sanitized.persistence.diagnostics[0].message.includes("sup3r-s3cret-token"), false)
   assert.equal(sanitized.persistence.diagnostics[0].message.includes("api.example.com"), false)
   assert.equal(JSON.stringify(sanitized).includes("stack text"), false)
   assert.equal(JSON.stringify(sanitized).includes("raw"), false)
@@ -328,16 +343,23 @@ test("health is sanitized, bounded, and denied to an unapproved remote principal
   })
   const denied = new OmAgentsRemote(caller, {
     board,
-    tracker: { async query() { return { kind: "active" } }, async cancel() {} },
+    tracker: {
+      async query() {
+        return { kind: "active" }
+      },
+      async cancel() {},
+    },
     health: rawHealth,
     authorizeScope: () => true,
     authorizeHealthAccess: () => false,
   })
-  await assert.rejects(async () => denied.getHealth(), (error) =>
-    assertRemoteError(error, "remote-access/denied", {
-      action: "omagents/getHealth",
-      reason: "session-scope-unauthorized",
-    })
+  await assert.rejects(
+    async () => denied.getHealth(),
+    (error) =>
+      assertRemoteError(error, "remote-access/denied", {
+        action: "omagents/getHealth",
+        reason: "session-scope-unauthorized",
+      })
   )
 })
 
@@ -354,13 +376,11 @@ test("listJobs reasserts the explicit scope after its awaited reconciliation", a
   })
   board.registerLaunch(launch())
 
-  await assert.rejects(
-    remote.listJobs({ parentSessionId: "parent-1" }),
-    (error) =>
-      assertRemoteError(error, "remote-access/denied", {
-        action: "omagents/listJobs",
-        reason: "session-scope-unauthorized",
-      })
+  await assert.rejects(remote.listJobs({ parentSessionId: "parent-1" }), (error) =>
+    assertRemoteError(error, "remote-access/denied", {
+      action: "omagents/listJobs",
+      reason: "session-scope-unauthorized",
+    })
   )
   assert.deepEqual(queries.length, 1, "the native query ran before the recheck")
 })

@@ -85,7 +85,15 @@ const scopeJson = {
 const artifactRefJson = {
     type: "object",
     additionalProperties: false,
-    required: ["schemaVersion", "id", "mediaType", "sha256", "sourceBytes", "storedBytes", "complete"],
+    required: [
+        "schemaVersion",
+        "id",
+        "mediaType",
+        "sha256",
+        "sourceBytes",
+        "storedBytes",
+        "complete",
+    ],
     properties: {
         schemaVersion: { const: 1 },
         id: { type: "string" },
@@ -199,17 +207,13 @@ const frameJson = {
 const listJobs = {
     service: "omagentsRemote",
     invocation: { kind: "direct" },
-    parameters: [
-        parameter("scope", "JobScope", scopeSchema, strictScopeSchema, scopeJson),
-    ],
+    parameters: [parameter("scope", "JobScope", scopeSchema, strictScopeSchema, scopeJson)],
     result: codec("JobDto[]", z.array(jobSchema), { type: "array", items: jobJson }),
 };
 const cancelJob = {
     service: "omagentsRemote",
     invocation: { kind: "direct" },
-    parameters: [
-        parameter("jobId", "string", z.string(), z.string(), { type: "string" }),
-    ],
+    parameters: [parameter("jobId", "string", z.string(), z.string(), { type: "string" })],
     result: codec("JobDto", jobSchema, jobJson),
 };
 const getHealth = {
@@ -222,9 +226,7 @@ const watchJobs = {
     service: "omagentsRemote",
     invocation: { kind: "direct" },
     mode: "stream",
-    parameters: [
-        parameter("scope", "JobScope", scopeSchema, strictScopeSchema, scopeJson),
-    ],
+    parameters: [parameter("scope", "JobScope", scopeSchema, strictScopeSchema, scopeJson)],
     cancellation: { parameter: "signal" },
     result: codec("JobWatchFrame", frameSchema, frameJson),
 };

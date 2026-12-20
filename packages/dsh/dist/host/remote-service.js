@@ -336,8 +336,7 @@ let OmAgentsRemote = (() => {
         async reconcile(scope) {
             await this.board.reconcile({
                 query: async (job) => {
-                    if (scope.parentSessionId !== undefined &&
-                        job.parentSessionId !== scope.parentSessionId) {
+                    if (scope.parentSessionId !== undefined && job.parentSessionId !== scope.parentSessionId) {
                         return { kind: "active" };
                     }
                     if (!this.authorizeScope(this.ctx, { parentSessionId: job.parentSessionId })) {

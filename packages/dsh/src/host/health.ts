@@ -13,13 +13,7 @@ export interface HealthRecord {
 }
 
 export type DshCapability =
-  | "skills"
-  | "mcp"
-  | "python"
-  | "tracking"
-  | "tools"
-  | "commands"
-  | "context"
+  "skills" | "mcp" | "python" | "tracking" | "tools" | "commands" | "context"
 
 export interface DshHealth {
   readonly host: HealthRecord
@@ -60,7 +54,10 @@ function boundedText(value: unknown, maxBytes: number): string {
   const redacted = sanitizePublicText(value, { maxBytes })
   const bytes = Buffer.from(redacted, "utf8")
   if (bytes.length <= maxBytes) return redacted
-  return bytes.subarray(0, maxBytes).toString("utf8").replace(/\uFFFD$/, "")
+  return bytes
+    .subarray(0, maxBytes)
+    .toString("utf8")
+    .replace(/\uFFFD$/, "")
 }
 
 /**
@@ -108,10 +105,7 @@ export function appendDshCapabilityDiagnostic(
   capability: DshCapability,
   diagnostic: HealthDiagnostic
 ): void {
-  setDshCapabilityDiagnostics(health, capability, [
-    ...health[capability].diagnostics,
-    diagnostic,
-  ])
+  setDshCapabilityDiagnostics(health, capability, [...health[capability].diagnostics, diagnostic])
 }
 
 export function createHealthRecords(

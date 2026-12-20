@@ -38,7 +38,9 @@ function errorMessage(error: unknown): string {
 function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted !== true) return
   if (signal.reason instanceof Error) throw signal.reason
-  throw new Error(signal.reason === undefined ? "The skill lookup was aborted" : String(signal.reason))
+  throw new Error(
+    signal.reason === undefined ? "The skill lookup was aborted" : String(signal.reason)
+  )
 }
 
 function isCoreSkillDefinition(value: unknown, source: string): value is CoreSkillDefinition {
@@ -225,10 +227,7 @@ export function registerDshSkills(
         }
       }
     } catch (error) {
-      report(
-        "ERR_DSH_SKILLS_UNAVAILABLE",
-        `Unable to discover DSH skills: ${errorMessage(error)}`
-      )
+      report("ERR_DSH_SKILLS_UNAVAILABLE", `Unable to discover DSH skills: ${errorMessage(error)}`)
     }
     return cleanup
   }

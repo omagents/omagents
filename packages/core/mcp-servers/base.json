@@ -1,11 +1,11 @@
 {
   "agentmemory": {
     "type": "local",
-    "command": ["npx", "-y", "@agentmemory/mcp"]
+    "command": ["npx", "-y", "@agentmemory/mcp@0.9.38"]
   },
   "codegraph": {
     "type": "local",
-    "command": ["npx", "-y", "@colbymchenry/codegraph", "serve", "--mcp"]
+    "command": ["npx", "-y", "@colbymchenry/codegraph@1.6.7", "serve", "--mcp"]
   },
   "context7": {
     "type": "remote",

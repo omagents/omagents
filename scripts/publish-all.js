@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url"
 
 import { checkRelease } from "./check-release.js"
 import { ROOT, runNpm } from "./pack-all.js"
+import { acquireReleaseLease } from "./release-lease.js"
 import { inspectReleaseArtifacts, readReleasePlan } from "./release-utils.js"
 
 export async function getPublishedVersion(pkg, { runNpm: run = runNpm } = {}) {
@@ -84,38 +85,43 @@ export async function publishAll({
     throw new Error(`Release tag ${releaseTag} does not match v${plan.version}`)
   }
 
-  await preflight({ root, allowDirty: false, echo })
-  const artifactManifest = await inspectArtifacts(plan)
-  const artifacts = new Map(artifactManifest.artifacts.map((artifact) => [artifact.id, artifact]))
-  for (const pkg of plan.packages) {
-    if (typeof artifacts.get(pkg.id)?.tarball !== "string") {
-      throw new Error(`No inspected tarball is available for ${pkg.name}@${pkg.version}`)
+  const lease = acquireReleaseLease(root, "publish-all --execute")
+  try {
+    await preflight({ root, allowDirty: false, echo, releaseLease: lease })
+    const artifactManifest = await inspectArtifacts(plan)
+    const artifacts = new Map(artifactManifest.artifacts.map((artifact) => [artifact.id, artifact]))
+    for (const pkg of plan.packages) {
+      if (typeof artifacts.get(pkg.id)?.tarball !== "string") {
+        throw new Error(`No inspected tarball is available for ${pkg.name}@${pkg.version}`)
+      }
     }
-  }
 
-  const registry = new Map()
-  for (const pkg of plan.packages) {
-    const published = await viewVersion(pkg)
-    if (published !== null && published !== pkg.version) {
-      throw new Error(`Registry confirmation failed for ${pkg.name}@${pkg.version}`)
+    const registry = new Map()
+    for (const pkg of plan.packages) {
+      const published = await viewVersion(pkg)
+      if (published !== null && published !== pkg.version) {
+        throw new Error(`Registry confirmation failed for ${pkg.name}@${pkg.version}`)
+      }
+      registry.set(pkg.id, published)
     }
-    registry.set(pkg.id, published)
-  }
 
-  const results = []
-  for (const pkg of plan.packages) {
-    if (registry.get(pkg.id) === pkg.version) {
-      if (echo) console.log(`Skipping already-published ${pkg.name}@${pkg.version}`)
-      results.push({ id: pkg.id, name: pkg.name, version: pkg.version, action: "skipped" })
-      continue
+    const results = []
+    for (const pkg of plan.packages) {
+      if (registry.get(pkg.id) === pkg.version) {
+        if (echo) console.log(`Skipping already-published ${pkg.name}@${pkg.version}`)
+        results.push({ id: pkg.id, name: pkg.name, version: pkg.version, action: "skipped" })
+        continue
+      }
+      if (echo) console.log(`Publishing ${pkg.name}@${pkg.version}`)
+      await publishPackage(pkg, artifacts.get(pkg.id), { root, echo })
+      await confirmRegistryVersion(pkg, { getPublishedVersion: viewVersion, delay, echo })
+      registry.set(pkg.id, pkg.version)
+      results.push({ id: pkg.id, name: pkg.name, version: pkg.version, action: "published" })
     }
-    if (echo) console.log(`Publishing ${pkg.name}@${pkg.version}`)
-    await publishPackage(pkg, artifacts.get(pkg.id), { root, echo })
-    await confirmRegistryVersion(pkg, { getPublishedVersion: viewVersion, delay, echo })
-    registry.set(pkg.id, pkg.version)
-    results.push({ id: pkg.id, name: pkg.name, version: pkg.version, action: "published" })
+    return results
+  } finally {
+    lease.release()
   }
-  return results
 }
 
 const isCli = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)

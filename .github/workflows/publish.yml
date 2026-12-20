@@ -5,6 +5,10 @@ on:
     tags:
       - "v*"
 
+concurrency:
+  group: omagents-publish-${{ github.ref_name }}
+  cancel-in-progress: false
+
 permissions:
   id-token: write
   contents: write

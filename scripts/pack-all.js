@@ -176,6 +176,7 @@ const PACKAGE_CONTENT_ENTRIES = [
  * separately in the offline seal so a stale resource fails fast.
  */
 export const EVIDENCE_FINGERPRINT_ENTRIES = Object.freeze([
+  ".nvmrc",
   "evals",
   "package.json",
   "packages/core/schemas",
@@ -185,6 +186,7 @@ export const EVIDENCE_FINGERPRINT_ENTRIES = Object.freeze([
   "scripts/packed-harness.js",
   "scripts/prepare-browser-clean-room.js",
   "scripts/publish-all.js",
+  "scripts/release-lease.js",
   "scripts/release-utils.js",
   "scripts/set-release-version.js",
   "scripts/test-browser.js",

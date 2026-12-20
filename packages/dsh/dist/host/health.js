@@ -21,7 +21,10 @@ function boundedText(value, maxBytes) {
     const bytes = Buffer.from(redacted, "utf8");
     if (bytes.length <= maxBytes)
         return redacted;
-    return bytes.subarray(0, maxBytes).toString("utf8").replace(/\uFFFD$/, "");
+    return bytes
+        .subarray(0, maxBytes)
+        .toString("utf8")
+        .replace(/\uFFFD$/, "");
 }
 /**
  * Public health is an allowlisted, bounded projection: only ready/degraded and
@@ -58,10 +61,7 @@ export function setDshCapabilityDiagnostics(health, capability, diagnostics) {
     update(capability, diagnostics);
 }
 export function appendDshCapabilityDiagnostic(health, capability, diagnostic) {
-    setDshCapabilityDiagnostics(health, capability, [
-        ...health[capability].diagnostics,
-        diagnostic,
-    ]);
+    setDshCapabilityDiagnostics(health, capability, [...health[capability].diagnostics, diagnostic]);
 }
 export function createHealthRecords(readPersistenceDiagnostics) {
     const host = { status: "ready", diagnostics: [] };

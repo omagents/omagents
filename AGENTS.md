@@ -271,14 +271,16 @@ Explicit `youcom` registers `youdotcom` with optional `YDC_API_KEY`: keyed `http
 
 | MCP | Type | Config |
 |-----|------|--------|
-| `agentmemory` | local | `npx -y @agentmemory/mcp` |
-| `codegraph` | local | `npx -y @colbymchenry/codegraph serve --mcp` |
-| `context7` | local | `npx -y @upstash/context7-mcp` (optional `CONTEXT7_API_KEY` for higher rate limits) |
+| `agentmemory` | local | `npx -y @agentmemory/mcp@0.9.38` |
+| `codegraph` | local | `npx -y @colbymchenry/codegraph@1.6.7 serve --mcp` |
+| `context7` | local | `npx -y @upstash/context7-mcp@4.9.15` (optional `CONTEXT7_API_KEY` for higher rate limits) |
 | `websearch` | local in `auto`; remote in explicit `exa` | Auto: `node <absolute search-proxy/index.mjs>` with only configured Exa/Keenable/You.com keys. Explicit Exa: `https://mcp.exa.ai/mcp` (anonymous; `x-api-key` when `EXA_API_KEY` is set) |
 | `keenable` | remote | Only with explicit `keenable`: `https://api.keenable.ai/mcp` with `X-API-Key` when `KEENABLE_API_KEY` is set, otherwise keyless `https://api.keenable.ai/mcp-public` |
 | `youdotcom` | remote | Only with explicit `youcom`: keyed `https://api.you.com/mcp` with `Authorization: Bearer <YDC_API_KEY>`, otherwise keyless `https://api.you.com/mcp/free` with no Authorization header |
 | `github` | remote | `https://api.githubcopilot.com/mcp/` (requires `GITHUB_TOKEN`) |
 | `grep_app` | remote | `https://mcp.grep.app` (fallback when no `GITHUB_TOKEN`) |
+
+Core dependency maintainers own the three exact runtime `npx` pins. A pin update requires read-only `npm view` evidence, real local initialize/`tools/list` handshakes, an offline repeat from the seeded cache, full unit/format gates, and offline packed verification; update every host expectation in the same change. Do not float or remove a pin without an explicit documented risk acceptance and owner.
 
 On the V2 path, local servers are registered with `timeout: { startup: 180s }` (`toV2McpConfig` in `packages/opencode/src/index.js`) because `npx -y <pkg>` must download the package before the server can answer the MCP initialize handshake on a cold npx cache. The local Search Proxy negotiates the initialize protocol revision itself — it echoes any requested revision it supports (2025-03-26, 2025-06-18, 2026-07-28) and otherwise answers with the legacy 2025-06-18 baseline — so no entry declares a `protocol` field and every server, the built-in Proxy included, keeps automatic host negotiation. OpenCode 2.x exposes MCP tools through Code Mode as `tools.<server>.<tool>` by default, so V2 skill rendering maps the V1 flat spellings (`websearch_search` → `tools.websearch.search`, `github_list_issues` → `tools.github.list_issues`, and so on) in `OPENCODE_V2_TOOL_MAPPING`; native tools such as `webfetch` and plugin-registered tools keep their direct names on both V1 and V2. Core's `packages/core/mcp-servers/base.json` and `resolveMcpServers()` stay host-neutral; the OpenCode V1 adapter adds `enabled`.
 

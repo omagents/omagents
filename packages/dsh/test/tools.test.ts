@@ -23,7 +23,8 @@ import { registerDshTools } from "../dist/host/register-tools.js"
 function createBoard() {
   let now = 1_000
   let nextId = 0
-  const board = new JobBoard({ profileId: "default",
+  const board = new JobBoard({
+    profileId: "default",
     clock: () => now,
     idGenerator: () => `dsh-job-${++nextId}`,
   })
@@ -116,12 +117,10 @@ test("parallel_status returns canonical read-only Core JSON alongside cancellati
   const health = healthyRecords()
   const dispose = registerDshTools({ tools: registry }, board, undefined, health)
 
-  assert.deepEqual([...registry.definitions.keys()], [
-    "parallel_status",
-    "read_artifact",
-    "cancel_task",
-    "research_dispatch",
-  ])
+  assert.deepEqual(
+    [...registry.definitions.keys()],
+    ["parallel_status", "read_artifact", "cancel_task", "research_dispatch"]
+  )
   const research = await registry.definitions
     .get("research_dispatch")
     .execute({ run_id: "run-1", dispatch_id: "dispatch-1" }, {})
@@ -277,7 +276,6 @@ test("tool and command registrars activate late services and compose repeat-safe
   assert.equal(health.host.status, "ready")
 })
 
-
 test("native read_artifact authorizes each read, bounds bytes, and accepts nullable sourceBytes", async (t) => {
   const { board } = createBoard()
   const parentJob = board.registerLaunch(launch({ parentSessionId: "parent-1" }))
@@ -320,9 +318,13 @@ test("native read_artifact authorizes each read, bounds bytes, and accepts nulla
   const foreign = await writer.finalize({ complete: false, sourceBytes: null })
   await store.markReferenced([first.id, foreign.id])
   const resultWriter = createTrustedResultWriter({ host: "dsh", profileId: "default" })
-  await board.recordResult(foreignJob.id, { summary: "partial", artifacts: [foreign] }, {
-    writer: resultWriter,
-  })
+  await board.recordResult(
+    foreignJob.id,
+    { summary: "partial", artifacts: [foreign] },
+    {
+      writer: resultWriter,
+    }
+  )
 
   const registry = createToolRegistry()
   const dispose = registerDshTools({ tools: registry }, board, undefined, healthyRecords(), store)
@@ -330,10 +332,7 @@ test("native read_artifact authorizes each read, bounds bytes, and accepts nulla
   const read = registry.definitions.get("read_artifact")
   const exec = { agent: { id: "parent-1", session: { header: {} } } }
 
-  const value = await read.execute(
-    { artifactId: first.id, offsetBytes: 2, maxBytes: 3 },
-    exec
-  )
+  const value = await read.execute({ artifactId: first.id, offsetBytes: 2, maxBytes: 3 }, exec)
   assert.equal(value.text, "234")
   assert.equal(value.offsetBytes, 2)
   assert.equal(value.nextOffsetBytes, 5)
@@ -357,7 +356,10 @@ test("native read_artifact authorizes each read, bounds bytes, and accepts nulla
     .execute({}, { agent: { id: "parent-2", session: { header: {} } } })
   const task = status.tasks.find((entry: any) => entry.id === foreignJob.id)
   assert.equal(task.artifacts[0].sourceBytes, null)
-  assert.deepEqual(validateJsonSchemaValue(registry.definitions.get("parallel_status").output.schema, status), [])
+  assert.deepEqual(
+    validateJsonSchemaValue(registry.definitions.get("parallel_status").output.schema, status),
+    []
+  )
 })
 
 test("a model-driven parallel_status call cannot widen its scope with session_id", async () => {
@@ -392,7 +394,10 @@ test("a model-driven parallel_status call cannot widen its scope with session_id
 
   // A subagent principal is bound to the child session it actually drives.
   const subagentExec = {
-    agent: { id: "child-9", session: { header: { origin: "subagent", parentSession: "parent-1" } } },
+    agent: {
+      id: "child-9",
+      session: { header: { origin: "subagent", parentSession: "parent-1" } },
+    },
   }
   const subagent = await definition.execute({}, subagentExec)
   assert.equal(subagent.total, 0)
@@ -404,7 +409,6 @@ test("a model-driven parallel_status call cannot widen its scope with session_id
     [foreign.id]
   )
 })
-
 
 test("native cancellation never falls back to a pre-side-effect DTO after the await", async () => {
   const { board } = createBoard()
