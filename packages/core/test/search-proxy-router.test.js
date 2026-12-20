@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import http from "node:http"
 
 import { createMcpHttpFixture } from "./fixtures/streamable-mcp-fixture.js"
 import { RemoteMcpClient } from "../mcp-servers/search-proxy/remote-client.mjs"
@@ -346,6 +347,12 @@ test("the router advertises only the bounded generic search and fetch schemas", 
   assert.equal(fetch.inputSchema.properties.url.type, "string")
   assert.equal(fetch.inputSchema.properties.maxCharacters.type, "integer")
   assert.equal(fetch.inputSchema.properties.maxCharacters.minimum, 1)
+  // The tool descriptions steer the model to prefer the OmAgents proxy and
+  // name the multi-provider fallback advantage and the local Markdown fetch.
+  assert.match(search.description, /prefer this for web search/i)
+  assert.match(search.description, /single provider failure never loses/i)
+  assert.match(fetch.description, /prefer this for reading a known URL/i)
+  assert.match(fetch.description, /Markdown body text/i)
 })
 
 test("a malformed non-text result falls back instead of returning success", async (t) => {
@@ -1027,24 +1034,6 @@ test("delayed A/S1 failure cannot invalidate C/S2 while initializing or ready", 
   }
 })
 
-test("tool/page 404 does not invalidate the session or fall back", async (t) => {
-  const { router, exa, keenable } = await setup(t, {
-    exa: {
-      callTool: () => ({
-        isError: true,
-        content: [{ type: "text", text: "HTTP 404: target page not found" }],
-      }),
-    },
-  })
-
-  const result = await router.callTool("fetch", { url: "https://example.com/missing" })
-
-  assert.equal(result.isError, true)
-  assert.match(textContent(result), /exa http_404 failure/)
-  assert.equal(requests(exa, "initialize").length, 1)
-  assert.equal(keenable.requests.length, 0)
-})
-
 test("three failures expose only bounded ordered provider/category summaries and redact all provider keys", async (t) => {
   const secrets = {
     EXA_API_KEY: "example-exa-private-router-key",
@@ -1056,10 +1045,7 @@ test("three failures expose only bounded ordered provider/category summaries and
   const targetUrl = "https://private.example.test/router?token=private"
   const raw = `raw backend body ${secrets.EXA_API_KEY} ${secrets.KEENABLE_API_KEY} ${secrets.YDC_API_KEY} ${query} ${objective} ${targetUrl}`
 
-  for (const [name, args] of [
-    ["search", { query, objective }],
-    ["fetch", { url: targetUrl }],
-  ]) {
+  for (const [name, args] of [["search", { query, objective }]]) {
     await t.test(name, async (t) => {
       const { router, exa, keenable, youcom } = await setup(t, {
         env: secrets,
@@ -1138,7 +1124,7 @@ test("Exa search mapping honors required, optional, and absent objective schemas
   }
 })
 
-test("fallback search and fetch mappings use Keenable's exact argument names", async (t) => {
+test("fallback search mappings use Keenable's exact argument names", async (t) => {
   const { router, keenable, youcom } = await setup(t, {
     exa: {
       callTool: () => ({
@@ -1153,7 +1139,6 @@ test("fallback search and fetch mappings use Keenable's exact argument names", a
     objective: "rank primary sources",
     maxResults: 7,
   })
-  await router.callTool("fetch", { url: "https://example.com/article", maxCharacters: 12_000 })
 
   assert.deepEqual(
     toolCalls(keenable).map((request) => request.body.params),
@@ -1166,17 +1151,13 @@ test("fallback search and fetch mappings use Keenable's exact argument names", a
           max_results: 7,
         },
       },
-      {
-        name: "fetch_page_content",
-        arguments: { urls: ["https://example.com/article"], max_chars: 12_000 },
-      },
     ]
   )
   assert.equal("mode" in toolCalls(keenable)[0].body.params.arguments, false)
   assert.equal(youcom.requests.length, 0)
 })
 
-test("third fallback search and fetch mappings use You.com's exact argument names", async (t) => {
+test("third fallback search mappings use You.com's exact argument names", async (t) => {
   const temporaryFailure = () => ({
     isError: true,
     content: [{ type: "text", text: "temporary backend failure" }],
@@ -1191,7 +1172,6 @@ test("third fallback search and fetch mappings use You.com's exact argument name
     objective: "must not be sent",
     maxResults: 9,
   })
-  await router.callTool("fetch", { url: "https://example.com/youcom", maxCharacters: 15_000 })
 
   assert.deepEqual(
     toolCalls(youcom).map((request) => request.body.params),
@@ -1200,27 +1180,10 @@ test("third fallback search and fetch mappings use You.com's exact argument name
         name: "you-search",
         arguments: { query: "mapped third fallback", count: 9 },
       },
-      {
-        name: "you-extract",
-        arguments: { url: "https://example.com/youcom" },
-      },
     ]
   )
   assert.equal(toolCalls(exa).length, 1)
-  assert.equal(toolCalls(keenable).length, 2)
-})
-
-test("direct Exa fetch mapping uses one URL and maxCharacters", async (t) => {
-  const { router, exa, keenable, youcom } = await setup(t)
-
-  await router.callTool("fetch", { url: "https://example.com/direct", maxCharacters: 500 })
-
-  assert.deepEqual(toolCalls(exa)[0].body.params, {
-    name: "web_fetch_exa",
-    arguments: { urls: ["https://example.com/direct"], maxCharacters: 500 },
-  })
-  assert.equal(keenable.requests.length, 0)
-  assert.equal(youcom.requests.length, 0)
+  assert.equal(toolCalls(keenable).length, 1)
 })
 
 test("a missing required backend tool is a protocol failure and falls back", async (t) => {
@@ -1396,4 +1359,25 @@ test("close at attempt settlement suppresses every result path", async (t) => {
       await closing
     })
   }
+})
+
+test("fetch is served locally and never calls a search backend", async (t) => {
+  const htmlServer = http.createServer((req, res) => {
+    res.setHeader("content-type", "text/html; charset=utf-8")
+    res.end("<html><body><main><h1>Local</h1><p>content here</p></main></body></html>")
+  })
+  await new Promise((resolve) => htmlServer.listen(0, "127.0.0.1", resolve))
+  t.after(() => htmlServer.close())
+  const base = `http://127.0.0.1:${htmlServer.address().port}`
+
+  const { router, exa, keenable, youcom } = await setup(t)
+  const result = await router.callTool("fetch", { url: `${base}/doc` })
+
+  assert.equal(result.isError, false)
+  assert.match(result.content[0].text, /# Local/)
+  assert.match(result.content[0].text, /content here/)
+  assert.equal(result._meta.omagents.provider, "local")
+  assert.equal(exa.requests.length, 0, "fetch must not call the Exa backend")
+  assert.equal(keenable.requests.length, 0, "fetch must not call the Keenable backend")
+  assert.equal(youcom.requests.length, 0, "fetch must not call the You.com backend")
 })

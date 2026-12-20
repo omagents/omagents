@@ -199,7 +199,7 @@ test("search provider guidance stays synchronized across READMEs and credential 
       "caller cancellation",
       "30 seconds per backend attempt",
       "exactly one `http` or `https` URL",
-      "same search query or URL to Keenable",
+      "same search query to Keenable",
       "Select explicit `exa`",
       "native host web tools",
       "user-defined `websearch`",
@@ -214,7 +214,7 @@ test("search provider guidance stays synchronized across READMEs and credential 
       "调用方取消",
       "每个后端尝试 30 秒",
       "恰好一个 `http` 或 `https` URL",
-      "相同的搜索查询或 URL 发送给 Keenable",
+      "相同的搜索查询发送给 Keenable",
       "显式选择 `exa`",
       "宿主原生 Web 工具",
       "用户自定义的 `websearch`",
@@ -229,7 +229,7 @@ test("search provider guidance stays synchronized across READMEs and credential 
       "呼び出し元のキャンセル",
       "バックエンド試行ごとに30秒",
       "厳密に1つの`http`または`https` URL",
-      "同じ検索クエリまたはURLをKeenableに送信",
+      "同じ検索クエリをKeenableに送信",
       "明示的に`exa`を選択",
       "ホストネイティブのWebツール",
       "ユーザー定義の`websearch`",
@@ -244,7 +244,7 @@ test("search provider guidance stays synchronized across READMEs and credential 
       "호출자 취소",
       "백엔드 시도당 30초",
       "정확히 하나의 `http` 또는 `https` URL",
-      "동일한 검색 쿼리 또는 URL을 Keenable로 전송",
+      "동일한 검색 쿼리를 Keenable로 전송",
       "명시적으로 `exa`를 선택",
       "호스트 네이티브 Web 도구",
       "사용자 정의 `websearch`",
@@ -259,7 +259,7 @@ test("search provider guidance stays synchronized across READMEs and credential 
       "çağıran iptalleri",
       "arka uç denemesi başına 30 saniyelik",
       "tam olarak bir adet `http` veya `https` URL'si",
-      "aynı arama sorgusunu veya URL'yi Keenable'a",
+      "aynı arama sorgusunu Keenable'a",
       "açıkça `exa` seçin",
       "yerel ortam web araçları",
       "kullanıcı tanımlı bir `websearch`",
@@ -346,7 +346,7 @@ const README_YOUCOM_CONTRACT = {
     existingMetadata: "Exa and Keenable success metadata remains unchanged.",
     firstFallback: "retains `fallback` for the first failure",
     orderedFallbacks: "adds ordered `fallbacks` metadata",
-    privacy: "same search query, optional objective, or target URL to Exa, Keenable, and You.com",
+    privacy: "same search query or optional objective to Exa, Keenable, and You.com",
     optOut: "explicit `keenable` and `youcom` are also single-provider opt-outs",
     codexOwner:
       '`github` uses `bearer_token_env_var = "GITHUB_TOKEN"`, while direct `youdotcom` uses `bearer_token_env_var = "YDC_API_KEY"`',
@@ -371,7 +371,7 @@ const README_YOUCOM_CONTRACT = {
     existingMetadata: "Exa 和 Keenable 的成功元数据保持不变。",
     firstFallback: "保留描述首次失败的 `fallback`",
     orderedFallbacks: "添加有序的 `fallbacks` 元数据",
-    privacy: "相同的搜索查询、可选 `objective` 或目标 URL 披露给 Exa、Keenable 和 You.com",
+    privacy: "相同的搜索查询或可选 `objective` 披露给 Exa、Keenable 和 You.com",
     optOut: "显式 `keenable` 和 `youcom` 也是单 provider 退出选项",
     codexOwner:
       '`github` 使用 `bearer_token_env_var = "GITHUB_TOKEN"`，而直连 `youdotcom` 使用 `bearer_token_env_var = "YDC_API_KEY"`',
@@ -398,7 +398,7 @@ const README_YOUCOM_CONTRACT = {
     firstFallback: "最初の失敗を示す`fallback`を保持したまま",
     orderedFallbacks: "順序付き`fallbacks`メタデータ",
     privacy:
-      "同じ検索クエリ、オプションの`objective`、または対象URLがExa、Keenable、You.comに開示される可能性があります",
+      "同じ検索クエリまたはオプションの`objective`がExa、Keenable、You.comに開示される可能性があります",
     optOut: "明示的な`keenable`と`youcom`も単一providerへのオプトアウトです",
     codexOwner:
       '`github`は`bearer_token_env_var = "GITHUB_TOKEN"`、直接の`youdotcom`は`bearer_token_env_var = "YDC_API_KEY"`を使用するため',
@@ -425,7 +425,7 @@ const README_YOUCOM_CONTRACT = {
     firstFallback: "첫 번째 실패에 대한 `fallback`은 유지하면서",
     orderedFallbacks: "순서가 지정된 `fallbacks` 메타데이터",
     privacy:
-      "동일한 검색 쿼리, 선택적 `objective` 또는 대상 URL이 Exa, Keenable, You.com에 공개될 수 있습니다",
+      "동일한 검색 쿼리 또는 선택적 `objective`이 Exa, Keenable, You.com에 공개될 수 있습니다",
     optOut: "명시적 `keenable` 및 `youcom`도 단일 provider 옵트아웃입니다",
     codexOwner:
       '`github`는 `bearer_token_env_var = "GITHUB_TOKEN"`, 직접 `youdotcom`은 `bearer_token_env_var = "YDC_API_KEY"`를 사용하므로',
@@ -450,7 +450,7 @@ const README_YOUCOM_CONTRACT = {
     firstFallback: "ilk hata için `fallback` bilgisini korur",
     orderedFallbacks: "sıralı `fallbacks` meta verisinin yanı sıra",
     privacy:
-      "aynı arama sorgusunu, isteğe bağlı `objective` bilgisini veya hedef URL'yi Exa, Keenable ve You.com'a",
+      "aynı arama sorgusunu veya isteğe bağlı `objective` bilgisini Exa, Keenable ve You.com'a",
     optOut: "tek sağlayıcılı kapsam dışı bırakma seçenekleridir",
     codexOwner:
       '`github`, `bearer_token_env_var = "GITHUB_TOKEN"` kullanırken doğrudan `youdotcom`, Bearer gizli anahtarını serileştirmek yerine `bearer_token_env_var = "YDC_API_KEY"` kullanır',
@@ -641,7 +641,7 @@ function assertAgentGuideYouComGuidance(file, text) {
     YOUCOM_OFFICIAL_DOCS,
     "100 queries/day",
     "Exa → Keenable → You.com",
-    "same query or URL to Exa, Keenable, and You.com",
+    "same query to Exa, Keenable, and You.com",
     "explicit `exa`, `keenable`, or `youcom`",
   ]) {
     assert.ok(text.includes(required), `${file} omits common identifier ${required}`)

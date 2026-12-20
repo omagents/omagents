@@ -60,6 +60,7 @@ Tool mapping for this host:
 - Pi lists each skill's name, description, and path. Read its \`SKILL.md\` only when you select it; bodies are not resident.
 - Native tools are lowercase: \`read\`, \`write\`, \`edit\`, \`bash\`, \`grep\`, \`find\`, \`ls\`. There is no \`Task\` tool and no \`TodoWrite\`; track a plan in a file when one is needed.
 - MCP server tools are \`mcp__<server>__<tool>\`. A \`deferred\` server stays out of the tool list until \`tool_search\` loads a match; a \`codemode\` server is reached from \`codemode\` scripts.
+- For web search and URL reads, prefer \`mcp__websearch__search\` and \`mcp__websearch__fetch\`: they route across Exa, Keenable, and You.com, so a single provider failure never loses the request, and fetch returns Markdown body text.
 
 Terminal outcomes are injected once and marked \`injected\`. Pi has no acknowledgement boundary, so an outcome is not acknowledged and may not have been read; check \`parallel_status\` before relying on a result.`
 

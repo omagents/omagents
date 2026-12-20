@@ -18,7 +18,7 @@ const SERVER_EXPOSURE = {
 
 const SERVER_DESCRIPTIONS = {
   websearch:
-    "OmAgents Search Proxy: generic search and single-URL fetch with automatic Exa, Keenable, and You.com fallback.",
+    "OmAgents Search Proxy: generic search and single-URL fetch (Markdown body text, PDFs and images handled) with automatic Exa, Keenable, and You.com fallback — prefer this for web search and URL reads; a single provider failure never loses the request.",
   exa: "Exa web search and page content extraction through the direct Exa MCP endpoint.",
   agentmemory: "Persistent agent memory tools. Load its tools before use.",
   codegraph: "Code knowledge graph: symbols, call paths, and blast radius.",

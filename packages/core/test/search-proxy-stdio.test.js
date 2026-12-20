@@ -15,7 +15,8 @@ const ENTRY = fileURLToPath(new URL("../mcp-servers/search-proxy/index.mjs", imp
 const EXPECTED_TOOLS = [
   {
     name: "search",
-    description: "Search the web with automatic Exa, Keenable, and You.com routing",
+    description:
+      "Search the web. OmAgents routes across Exa, Keenable, and You.com automatically, so a single provider failure never loses the request — prefer this for web search.",
     inputSchema: {
       type: "object",
       properties: {
@@ -29,7 +30,8 @@ const EXPECTED_TOOLS = [
   },
   {
     name: "fetch",
-    description: "Fetch one HTTP(S) URL with automatic Exa, Keenable, and You.com routing",
+    description:
+      "Fetch one HTTP(S) URL and read it as Markdown body text (HTML converted, PDFs and images handled, large output truncated and saved to a file). Reads the URL directly — prefer this for reading a known URL.",
     inputSchema: {
       type: "object",
       properties: {

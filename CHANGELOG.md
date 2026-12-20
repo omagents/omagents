@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Local Markdown web fetch:** `mcp__websearch__fetch` now reads the known URL itself and converts HTML to Markdown body text (dependency-free converter, PDF text via `pdftotext` when installed, image attachments, saved temp files for other binaries, smart truncation with saved full text, GitHub `blob`→`raw` rewriting, and a browser-UA default with one honest-UA retry on a Cloudflare challenge) instead of forwarding the URL to Exa/Keenable/You.com. Fetching consumes no search-backend quota and its output format is consistent across providers. `mcp__websearch__search` keeps its Exa → Keenable → You.com fallback, so a single provider failure never loses the request. The proxy tool descriptions and Pi's routing contract now steer the model to prefer the OmAgents search proxy for web search and URL reads. OmAgents does not add a second native fetch tool on hosts that already have one (OpenCode `webfetch`, DSH `web_fetch`, Codex `web.run open`); the Proxy's fetch is their companion with equal-or-better Markdown body output.
+
 ## [0.22.0] - 2026-12-19
 
 ### Added

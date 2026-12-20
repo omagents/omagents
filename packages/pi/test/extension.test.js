@@ -152,6 +152,11 @@ test("the extension wires MCP, lazy skills, the contract, and first-session Pyth
   const { pi } = setupExtension(t)
 
   assert.ok(pi.registered.websearch, "the auto Proxy must be registered")
+  // The server description steers the model to the OmAgents proxy and names
+  // the multi-provider fallback advantage and the local Markdown fetch.
+  assert.match(pi.registered.websearch.description, /prefer this for web search/i)
+  assert.match(pi.registered.websearch.description, /single provider failure never loses/i)
+  assert.match(pi.registered.websearch.description, /Markdown body text/i)
   assert.equal(typeof pi.handlers.get("resources_discover"), "function")
   assert.equal(typeof pi.handlers.get("context"), "function")
   assert.equal(typeof pi.handlers.get("session_start"), "function")
@@ -165,6 +170,10 @@ test("the extension wires MCP, lazy skills, the contract, and first-session Pyth
   })
   assert.equal(injected.messages.length, 2)
   assert.match(injected.messages[0].content[0].text, /omagents:pi-routing-contract/)
+  // The compact contract routes web search and URL reads to the OmAgents proxy
+  // and names the multi-provider fallback advantage.
+  assert.match(injected.messages[0].content[0].text, /mcp__websearch__search/)
+  assert.match(injected.messages[0].content[0].text, /single provider failure never loses/i)
 })
 
 test("the base-tool policy rides in the system prompt, not the message history", async (t) => {
