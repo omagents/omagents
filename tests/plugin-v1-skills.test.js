@@ -23,6 +23,9 @@ const CORE_VERSION = JSON.parse(
 ).version
 const CAPABILITY_PREFERENCE_RULE =
   "When a capability skill names a tool for the requested file type or operation, prefer that tool over an ad-hoc library script. Explicit user tool choices and documented project pipelines remain valid; otherwise, before falling back, verify that the installed capability cannot perform the operation and state the concrete reason."
+// Complete dae4d4f lazy override content, including Core's documentation-path note.
+const BASE_LAZY_OVERRIDE_CONTENT_SHA256 =
+  "073abc66dc4c001d80efb16796d2992ddf1f464dc04d0b1487e2c049dfef840d"
 const BRAINSTORMING_DESCRIPTION =
   "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
 const EXPECTED_SKILLS = [
@@ -437,7 +440,11 @@ test("V1 materializes the guided override and preserves user paths and unrelated
   assert.equal(fs.readFileSync(cacheNote, "utf8"), "keep me too")
 
   const guided = fs.readFileSync(path.join(directory, "using-superpowers", "SKILL.md"), "utf8")
-  assert.match(guided, /Act directly on clear, bounded tasks/)
+  assert.equal(
+    crypto.createHash("sha256").update(guided, "utf8").digest("hex"),
+    BASE_LAZY_OVERRIDE_CONTENT_SHA256,
+    "the complete lazy override matches the fixed BASE content"
+  )
   assert.ok(
     !guided.includes(CAPABILITY_PREFERENCE_RULE),
     "the separately preserved lazy override remains unchanged"

@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import path from "node:path"
 
 import { Context } from "@deepseek-ai/cordis"
@@ -18,6 +19,9 @@ import { mountPromptStack, sessionWithEvents } from "./session-fixtures.js"
 
 const CAPABILITY_PREFERENCE_RULE =
   "When a capability skill names a tool for the requested file type or operation, prefer that tool over an ad-hoc library script. Explicit user tool choices and documented project pipelines remain valid; otherwise, before falling back, verify that the installed capability cannot perform the operation and state the concrete reason."
+// Complete dae4d4f lazy override body, including Core's documentation-path note.
+const BASE_LAZY_OVERRIDE_BODY_SHA256 =
+  "9a53bfddbc10ba0215dfcd84aa587c1f89699633d29f2051378f34988a33a898"
 const BRAINSTORMING_DESCRIPTION =
   "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
 
@@ -183,7 +187,11 @@ test("clean DSH composition routes the exact React request through real native t
   const controller = await root.skills.get("using-superpowers")
   assert.ok(controller, "the guided using-superpowers override must remain lazily loadable")
   assert.equal(controller.description, USING_SUPERPOWERS_DESCRIPTION)
-  assert.match(controller.content, /Act directly on clear, bounded tasks/)
+  assert.equal(
+    createHash("sha256").update(controller.content, "utf8").digest("hex"),
+    BASE_LAZY_OVERRIDE_BODY_SHA256,
+    "the complete lazy override matches the fixed BASE body"
+  )
   assert.ok(
     !controller.content.includes(CAPABILITY_PREFERENCE_RULE),
     "the separately preserved lazy override remains unchanged"
