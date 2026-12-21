@@ -117,6 +117,22 @@ export function readGitStatus(root = ROOT) {
   return result.stdout
 }
 
+// Committed build output that a fresh checkout can run tests against, but that
+// only ever changes when the sources or the compiler change. `git status` for
+// these paths is the drift signal: a merge that edits sources without the
+// rebuild leaves the repository testing stale code.
+export const TRACKED_BUILD_OUTPUT = ["packages/dsh/dist/"]
+
+export function staleBuildOutput(
+  root = ROOT,
+  gitStatus = readGitStatus,
+  paths = TRACKED_BUILD_OUTPUT
+) {
+  return gitStatus(root)
+    .split("\n")
+    .filter((line) => line.trim() && paths.some((prefix) => line.includes(prefix)))
+}
+
 export function assertCleanWorkingTree(root = ROOT, gitStatus = readGitStatus) {
   const status = gitStatus(root)
   // packages/dsh/dist is git-tracked build output (kept so a fresh checkout can

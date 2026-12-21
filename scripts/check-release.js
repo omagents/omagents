@@ -8,6 +8,7 @@ import {
   inspectReleaseArtifacts,
   readGitStatus,
   readReleasePlan,
+  staleBuildOutput,
 } from "./release-utils.js"
 
 export async function checkRelease({
@@ -37,6 +38,19 @@ export async function checkRelease({
     // must fail the gate before any build or test time is spent.
     await runStep(["run", "format:check"])
     await runStep(["run", "build", "--workspace", "@omagents/omagents-dsh"])
+    // The clean-tree check runs before this build, and it deliberately ignores
+    // the tracked dist output. After the build the same paths must be
+    // unchanged: if they moved, the committed artifacts were produced from
+    // different sources (or a different compiler), so a fresh checkout would
+    // test code that no longer exists.
+    if (!allowDirty) {
+      const drift = staleBuildOutput(root, gitStatus)
+      if (drift.length > 0) {
+        throw new Error(
+          `Tracked build output is stale after the build. Rebuild and commit it:\n${drift.join("\n")}`
+        )
+      }
+    }
     await runStep(["test"])
     // The full lifecycle evidence runs before packing so unproven suites can
     // never be hidden behind a successful pack or install step.
