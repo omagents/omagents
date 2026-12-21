@@ -57,6 +57,44 @@ test("skill-routing corpus is versioned by concrete cases with valid live skill 
   }
 })
 
+test("skill-routing corpus separates multilingual Office edits from explicit Python workflows", () => {
+  const byId = new Map(cases.map((testCase) => [testCase.id, testCase]))
+
+  assert.deepEqual(
+    {
+      prompt: byId.get("zh-office-surgical-edit")?.prompt,
+      required_now: byId.get("zh-office-surgical-edit")?.required_now,
+      forbidden: byId.get("zh-office-surgical-edit")?.forbidden,
+    },
+    {
+      prompt:
+        "把这个 docx 表格里第一行的红色文字改成新的费用说明，保留蓝色段落和其余格式，不要重建文档。",
+      required_now: ["officecli"],
+      forbidden: ["markitdown-converter", "agents-python-tools"],
+    }
+  )
+  assert.deepEqual(
+    {
+      prompt: byId.get("zh-office-add-row")?.prompt,
+      required_now: byId.get("zh-office-add-row")?.required_now,
+      forbidden: byId.get("zh-office-add-row")?.forbidden,
+    },
+    {
+      prompt: "在 xlsx 的第 3 行后插入一行，保留现有公式引用和格式，并校验工作簿结构。",
+      required_now: ["officecli"],
+      forbidden: ["markitdown-converter", "agents-python-tools"],
+    }
+  )
+  assert.deepEqual(byId.get("python-structured-spreadsheet"), {
+    id: "python-structured-spreadsheet",
+    prompt:
+      "Use Python/openpyxl to write these formulas into the workbook. Keep project dependencies separate from agent tools.",
+    required_now: ["agents-python-tools"],
+    required_later: [],
+    forbidden: ["markitdown-converter"],
+  })
+})
+
 test("skill-routing corpus balances positive, negative and phase-transition cases", () => {
   assert.ok(cases.some((testCase) => (testCase.required_now ?? []).length > 0))
   assert.ok(cases.some((testCase) => (testCase.forbidden ?? []).length > 0))

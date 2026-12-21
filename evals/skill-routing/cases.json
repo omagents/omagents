@@ -58,6 +58,20 @@
     "forbidden": ["markitdown-converter"]
   },
   {
+    "id": "zh-office-surgical-edit",
+    "prompt": "把这个 docx 表格里第一行的红色文字改成新的费用说明，保留蓝色段落和其余格式，不要重建文档。",
+    "required_now": ["officecli"],
+    "required_later": [],
+    "forbidden": ["markitdown-converter", "agents-python-tools"]
+  },
+  {
+    "id": "zh-office-add-row",
+    "prompt": "在 xlsx 的第 3 行后插入一行，保留现有公式引用和格式，并校验工作簿结构。",
+    "required_now": ["officecli"],
+    "required_later": [],
+    "forbidden": ["markitdown-converter", "agents-python-tools"]
+  },
+  {
     "id": "python-structured-spreadsheet",
     "prompt": "Use Python/openpyxl to write these formulas into the workbook. Keep project dependencies separate from agent tools.",
     "required_now": ["agents-python-tools"],
@@ -189,7 +203,9 @@
   {
     "id": "mid-task-document-discovery",
     "prompt": "Fix the report exporter.",
-    "observations": ["Repository inspection reveals that the exporter reads DOCX templates and edits XLSX dashboards."],
+    "observations": [
+      "Repository inspection reveals that the exporter reads DOCX templates and edits XLSX dashboards."
+    ],
     "required_now": ["systematic-debugging"],
     "required_later": ["officecli", "verification-before-completion"],
     "forbidden": ["playwright-web-scraping"]
