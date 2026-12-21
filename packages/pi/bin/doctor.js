@@ -124,7 +124,7 @@ function declaredSkillName(filePath) {
   }
 }
 
-function collectSkillNames(root, names, visited) {
+function collectSkillNames(root, names, visited, source) {
   try {
     if (!fs.statSync(root).isDirectory()) return
   } catch {
@@ -163,7 +163,10 @@ function collectSkillNames(root, names, visited) {
       if (!stats.isFile()) continue
       if (entry.name !== "SKILL.md" && !(topLevel && entry.name.endsWith(".md"))) continue
       const name = declaredSkillName(fullPath)
-      if (name) names.add(name)
+      if (name) {
+        if (!names.has(name)) names.set(name, new Set())
+        names.get(name).add(source)
+      }
     }
   }
 }
@@ -196,15 +199,34 @@ function createPiInstalledSkillProbe({
   })
   return () => {
     const cached = cachedProbe().skills
-    const names = new Set()
+    const names = new Map()
     const visited = new Set()
-    const roots = [path.join(configDir, "skills"), path.join(home, ".agents", "skills")]
-    if (isProjectTrusted === true) roots.push(...projectSkillRoots(cwd))
-    for (const root of roots) collectSkillNames(root, names, visited)
+    const roots = [
+      { directory: path.join(configDir, "skills"), source: "config-skills" },
+      { directory: path.join(home, ".agents", "skills"), source: "user-agents" },
+    ]
+    if (isProjectTrusted === true) {
+      const [projectPi, ...projectAgents] = projectSkillRoots(cwd)
+      roots.push(
+        { directory: projectPi, source: "project-pi" },
+        ...projectAgents.map((directory) => ({ directory, source: "project-agents" }))
+      )
+    }
+    for (const { directory, source } of roots) {
+      collectSkillNames(directory, names, visited, source)
+    }
     const overriddenIds = expected
       .filter((skill) => names.has(skill.id) || names.has(skill.name))
       .map((skill) => skill.id)
       .sort()
+    const shadowedSkills = expected
+      .flatMap((skill) => {
+        const sources = new Set([...(names.get(skill.id) ?? []), ...(names.get(skill.name) ?? [])])
+        return [...sources].map((source) => ({ id: skill.id, source }))
+      })
+      .sort(
+        (left, right) => left.id.localeCompare(right.id) || left.source.localeCompare(right.source)
+      )
     if (typeof isProjectTrusted !== "boolean") {
       return {
         status: "not_checked",
@@ -213,14 +235,19 @@ function createPiInstalledSkillProbe({
           expectedCount: expected.length,
           cachedCount: cached.length,
           overriddenIds,
+          shadowedSkills,
         },
         remediation: "Determine Pi project trust before assessing trusted-project skill overrides.",
       }
     }
     return {
-      status: "pass",
+      status: shadowedSkills.length > 0 ? "warn" : "pass",
       skills: [...new Set([...cached, ...overriddenIds])].sort(),
-      evidence: { cachedCount: cached.length, overriddenIds },
+      evidence: { cachedCount: cached.length, overriddenIds, shadowedSkills },
+      remediation:
+        shadowedSkills.length > 0
+          ? "Higher-priority skill definitions shadow the listed bundled skills, so each Core copy is inactive. Compare the active and bundled definitions before making changes; diagnosis never modifies skill files."
+          : null,
     }
   }
 }

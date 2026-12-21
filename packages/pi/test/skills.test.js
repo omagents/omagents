@@ -5,7 +5,9 @@ import path from "node:path"
 import { test } from "node:test"
 
 import * as core from "@omagents/core"
+import { runDoctor } from "@omagents/core/hooks/doctor.js"
 
+import { createPiDoctorAdapter } from "../bin/doctor.js"
 import { discoverPiSkillNames, materializePiSkills, piSkillDirectory } from "../src/skills.js"
 
 const ROOT = path.resolve(import.meta.dirname, "..", "..", "..")
@@ -29,6 +31,32 @@ function writeSkill(skillsRoot, directoryName, { name = directoryName, descripti
     { mode: 0o600 }
   )
   return directory
+}
+
+function snapshotTree(root) {
+  const snapshot = []
+  const visit = (directory) => {
+    const entries = fs.readdirSync(directory, { withFileTypes: true })
+    entries.sort((left, right) => left.name.localeCompare(right.name))
+    for (const entry of entries) {
+      const filePath = path.join(directory, entry.name)
+      const stats = fs.lstatSync(filePath)
+      const relative = path.relative(root, filePath)
+      if (stats.isDirectory()) {
+        snapshot.push({ path: relative, type: "directory", mtimeMs: stats.mtimeMs })
+        visit(filePath)
+      } else {
+        snapshot.push({
+          path: relative,
+          type: "file",
+          mtimeMs: stats.mtimeMs,
+          content: fs.readFileSync(filePath).toString("base64"),
+        })
+      }
+    }
+  }
+  visit(root)
+  return snapshot
 }
 
 test("materializes all 31 rendered Pi skills into a versioned cache", (t) => {
@@ -200,6 +228,7 @@ test("discovers user and trusted-project skills that outrank the materialized ca
   writeSkill(path.join(repo, ".agents", "skills"), "repo-agents")
   writeSkill(path.join(root, ".agents", "skills"), "outside-repo")
   writeSkill(path.join(project, ".pi", "skills"), "no-description", { description: null })
+  writeSkill(path.join(home, ".agents", "skills"), "invalid-name", { name: "Invalid_Name" })
 
   const untrusted = discoverPiSkillNames({
     configDir,
@@ -224,6 +253,50 @@ test("discovers user and trusted-project skills that outrank the materialized ca
     ["agent-local", "custom-name", "officecli", "project-agents", "project-pi", "repo-agents"],
     "trusted discovery stops at the repository root and ignores skills without descriptions"
   )
+})
+
+test("doctor diagnoses a real override without synchronizing or deleting skill files", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-doctor-readonly-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const configDir = path.join(root, "config")
+  const home = path.join(root, "home")
+  const version = "9.9.9"
+  fs.mkdirSync(configDir, { recursive: true })
+  fs.writeFileSync(
+    path.join(configDir, "settings.json"),
+    JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
+  )
+  materializePiSkills({ configDir, core, version })
+  const override = writeSkill(path.join(home, ".agents", "skills"), "officecli")
+  const before = snapshotTree(root)
+
+  const report = await runDoctor(
+    createPiDoctorAdapter({
+      configDir,
+      home,
+      env: {},
+      hostVersion: "fixture-version",
+      coreVersion: version,
+      isProjectTrusted: false,
+      expectedSkills: { skills: core.listSkillDefinitions({ host: "pi" }) },
+      mcpServers: {},
+      probes: { python: () => ({ status: "pass" }) },
+    })
+  )
+
+  assert.deepEqual(snapshotTree(root), before)
+  assert.equal(fs.existsSync(path.join(override, "SKILL.md")), true)
+  assert.equal(
+    fs.existsSync(path.join(piSkillDirectory(configDir, version), "officecli", "SKILL.md")),
+    true
+  )
+  const skills = report.checks.find((check) => check.id === "skills")
+  assert.equal(skills.status, "warn")
+  assert.equal(skills.evidence.cachedCount, 31)
+  assert.deepEqual(skills.evidence.missing, [])
+  assert.deepEqual(skills.evidence.overriddenIds, ["officecli"])
+  assert.deepEqual(skills.evidence.shadowedSkills, [{ id: "officecli", source: "user-agents" }])
+  assert.equal(JSON.stringify(skills).includes(root), false)
 })
 
 test("skips overridden skills, removes stale copies, and restores them when no longer overridden", (t) => {

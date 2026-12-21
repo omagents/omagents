@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 
-import { runDoctor } from "@omagents/core/hooks/doctor.js"
+import { runDoctor, runDoctorCli } from "@omagents/core/hooks/doctor.js"
 import { createPiDoctorAdapter } from "../bin/doctor.js"
 
 const cliPath = path.resolve(import.meta.dirname, "../bin/doctor.js")
@@ -39,6 +39,13 @@ process.stdin.on("data", (chunk) => {
 `
   )
   return { methodsPath, command: [process.execPath, serverPath, methodsPath] }
+}
+
+function writeDoctorSkill(root, directory, frontmatter) {
+  const filePath = path.join(root, directory, "SKILL.md")
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  fs.writeFileSync(filePath, `---\n${frontmatter}\n---\n`)
+  return filePath
 }
 
 test("Pi doctor reads registration and versioned skill cache without starting Pi", async (t) => {
@@ -121,6 +128,121 @@ test("Pi registration reads packages and rejects package-name and source lookali
   }
 })
 
+test("Pi doctor warns with sanitized shadow sources and preserves the installed-ID union", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-shadow-sources-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const configDir = path.join(root, "config")
+  const home = path.join(root, "home")
+  const repository = path.join(root, "repository")
+  const project = path.join(repository, "project")
+  fs.mkdirSync(configDir, { recursive: true })
+  fs.mkdirSync(project, { recursive: true })
+  fs.mkdirSync(path.join(repository, ".git"))
+  fs.writeFileSync(
+    path.join(configDir, "settings.json"),
+    JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
+  )
+  const cache = path.join(configDir, "omagents", "skills", "fixture-core")
+  writeDoctorSkill(cache, "cached-only", "name: cached-only\ndescription: cached")
+  writeDoctorSkill(
+    path.join(configDir, "skills"),
+    "config-copy",
+    "name: config-copy\ndescription: config override"
+  )
+  writeDoctorSkill(
+    path.join(home, ".agents", "skills"),
+    "user-copy",
+    "name: user-copy\ndescription: user override"
+  )
+  writeDoctorSkill(
+    path.join(project, ".pi", "skills"),
+    "project-copy",
+    "name: project-copy\ndescription: project override"
+  )
+  writeDoctorSkill(
+    path.join(repository, ".agents", "skills"),
+    "ancestor-copy",
+    "name: ancestor-copy\ndescription: ancestor override"
+  )
+  const options = {
+    configDir,
+    home,
+    cwd: project,
+    env: {},
+    hostVersion: "fixture-version",
+    coreVersion: "fixture-core",
+    isProjectTrusted: true,
+    expectedSkills: {
+      skills: ["cached-only", "config-copy", "user-copy", "project-copy", "ancestor-copy"].map(
+        (id) => ({ id, name: id })
+      ),
+    },
+    mcpServers: {},
+    probes: { python: () => ({ status: "pass" }) },
+  }
+
+  const native = createPiDoctorAdapter(options).probes.skills()
+  assert.equal(native.status, "warn")
+  assert.deepEqual(native.skills, [
+    "ancestor-copy",
+    "cached-only",
+    "config-copy",
+    "project-copy",
+    "user-copy",
+  ])
+
+  const report = await runDoctor(createPiDoctorAdapter(options))
+  const skills = report.checks.find((check) => check.id === "skills")
+  assert.equal(skills.status, "warn")
+  assert.equal(skills.evidence.cachedCount, 1)
+  assert.equal(skills.evidence.installedCount, 5)
+  assert.deepEqual(skills.evidence.missing, [])
+  assert.deepEqual(skills.evidence.unexpected, [])
+  assert.deepEqual(skills.evidence.overriddenIds, [
+    "ancestor-copy",
+    "config-copy",
+    "project-copy",
+    "user-copy",
+  ])
+  assert.deepEqual(skills.evidence.shadowedSkills, [
+    { id: "ancestor-copy", source: "project-agents" },
+    { id: "config-copy", source: "config-skills" },
+    { id: "project-copy", source: "project-pi" },
+    { id: "user-copy", source: "user-agents" },
+  ])
+  assert.match(skills.remediation, /Core copy is inactive/)
+  assert.match(skills.remediation, /Compare/)
+  assert.doesNotMatch(skills.remediation, /stale/i)
+  assert.equal(JSON.stringify(skills).includes(root), false)
+  assert.equal(report.health.skills.status, "degraded")
+  assert.match(report.health.skills.diagnostics[0].remediation, /Compare/)
+
+  for (const argv of [[], ["--json"]]) {
+    let stdout = ""
+    let stderr = ""
+    const exitCode = await runDoctorCli({
+      argv,
+      packageVersion: "1.0.0",
+      createAdapter: () => createPiDoctorAdapter(options),
+      stdout: (text) => {
+        stdout += text
+      },
+      stderr: (text) => {
+        stderr += text
+      },
+      handleSignals: false,
+    })
+    assert.equal(exitCode, 0)
+    assert.equal(stderr, "")
+    const output = JSON.parse(stdout)
+    const presented = output.checks.find((check) => check.id === "skills")
+    assert.equal(presented.status, "warn")
+    assert.deepEqual(presented.evidence.shadowedSkills, skills.evidence.shadowedSkills)
+    assert.match(presented.remediation, /Compare/)
+    assert.equal(JSON.stringify(presented).includes(root), false)
+  }
+})
+
 test("Pi installed skills include higher-priority user overrides and record their IDs", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-user-skills-"))
   t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
@@ -145,9 +267,13 @@ test("Pi installed skills include higher-priority user overrides and record thei
     })
   )
   const skills = report.checks.find((check) => check.id === "skills")
-  assert.equal(skills.status, "pass")
+  assert.equal(skills.status, "warn")
   assert.deepEqual(skills.evidence.missing, [])
   assert.deepEqual(skills.evidence.overriddenIds, ["fixture"])
+  assert.deepEqual(skills.evidence.shadowedSkills, [{ id: "fixture", source: "config-skills" }])
+  assert.match(skills.remediation, /Core copy is inactive/)
+  assert.match(skills.remediation, /Compare/)
+  assert.doesNotMatch(skills.remediation, /stale/i)
 })
 
 test("Pi trusted-project overrides count as installed and unknown trust is not_checked", async (t) => {
@@ -174,16 +300,61 @@ test("Pi trusted-project overrides count as installed and unknown trust is not_c
   }
 
   const trusted = await runDoctor(createPiDoctorAdapter({ ...options, isProjectTrusted: true }))
-  assert.equal(trusted.checks.find((check) => check.id === "skills").status, "pass")
-  assert.deepEqual(trusted.checks.find((check) => check.id === "skills").evidence.overriddenIds, [
-    "fixture",
-  ])
+  const trustedSkills = trusted.checks.find((check) => check.id === "skills")
+  assert.equal(trustedSkills.status, "warn")
+  assert.deepEqual(trustedSkills.evidence.overriddenIds, ["fixture"])
+  assert.deepEqual(trustedSkills.evidence.shadowedSkills, [{ id: "fixture", source: "project-pi" }])
 
   const unknown = await runDoctor(createPiDoctorAdapter({ ...options, mcpServers: undefined }))
   const skills = unknown.checks.find((check) => check.id === "skills")
   assert.equal(skills.status, "not_checked")
   assert.equal(skills.evidence.reason, "project_trust_unknown")
+  assert.deepEqual(skills.evidence.shadowedSkills, [])
   assert.equal(unknown.checks.find((check) => check.id === "mcp.route").status, "not_checked")
+})
+
+test("Pi doctor excludes untrusted project roots and invalid skill definitions", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-invalid-shadows-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  fs.writeFileSync(
+    path.join(configDir, "settings.json"),
+    JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
+  )
+  const project = path.join(configDir, "project")
+  fs.mkdirSync(project, { recursive: true })
+  writeDoctorSkill(
+    path.join(configDir, "omagents", "skills", "fixture-core"),
+    "fixture",
+    "name: fixture\ndescription: cached"
+  )
+  writeDoctorSkill(path.join(configDir, "skills"), "fixture", "name: fixture")
+  writeDoctorSkill(
+    path.join(project, ".pi", "skills"),
+    "fixture",
+    "name: fixture\ndescription: trusted project override"
+  )
+  const options = {
+    configDir,
+    home: configDir,
+    cwd: project,
+    env: {},
+    hostVersion: "fixture-version",
+    coreVersion: "fixture-core",
+    expectedSkills: { skills: [{ id: "fixture", name: "fixture" }] },
+    mcpServers: {},
+  }
+
+  const untrusted = await runDoctor(createPiDoctorAdapter({ ...options, isProjectTrusted: false }))
+  const untrustedSkills = untrusted.checks.find((check) => check.id === "skills")
+  assert.equal(untrustedSkills.status, "pass")
+  assert.deepEqual(untrustedSkills.evidence.missing, [])
+  assert.deepEqual(untrustedSkills.evidence.overriddenIds, [])
+  assert.deepEqual(untrustedSkills.evidence.shadowedSkills, [])
+
+  const trusted = await runDoctor(createPiDoctorAdapter({ ...options, isProjectTrusted: true }))
+  const trustedSkills = trusted.checks.find((check) => check.id === "skills")
+  assert.equal(trustedSkills.status, "warn")
+  assert.deepEqual(trustedSkills.evidence.shadowedSkills, [{ id: "fixture", source: "project-pi" }])
 })
 
 test("Pi MCP evidence applies global user configuration over resolved registrations", async (t) => {
