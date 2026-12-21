@@ -137,7 +137,7 @@ Verification history: the released 0.21.3 candidate passed local **Linux x64** f
 pack, packed-install, and browser gates, and the tag-triggered publish workflow reruns the complete
 release gate including browser verification with the default pinned **`chromium_headless_shell-1259`**
 on Ubuntu. The current Unreleased integrated delivery also passed every local gate on **Linux x64
-with Node v24.22.3 and the pinned `chromium_headless_shell-1259`**, including the real browser/Web UI
+with Node v24.22.3 and the pinned `chromium_headless_shell-1260`**, including the real browser/Web UI
 composition (`1 test / 1 pass / 0 fail`, all Host capability health records `ready`). Earlier blocked
 attempts on Node v24.14.0/Chromium 1255 are historical only; this result does not claim macOS or
 Windows browser verification.

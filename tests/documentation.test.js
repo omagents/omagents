@@ -1621,7 +1621,7 @@ test("current verification lists the eval/seal sequence and records the passing 
     const text = read(file)
     for (const marker of [
       "Node v24.22.3",
-      "chromium_headless_shell-1259",
+      "chromium_headless_shell-1260",
       "1 test / 1 pass / 0 fail",
     ]) {
       assert.ok(text.includes(marker), `${file} omits current browser evidence: ${marker}`)
