@@ -12,6 +12,13 @@
  */
 
 import {
+  boardEvidence,
+  evaluateEvidence,
+  normalizeBoardStatus,
+  normalizeOwnership,
+  normalizeTrust,
+} from "./evidence.js"
+import {
   CAPABILITY_OPERATIONS,
   DEFAULT_HOST_CAPABILITY_HOSTS,
   DEFAULT_HOST_MANIFEST_REGISTRY,
@@ -19,33 +26,12 @@ import {
   HOST_CAPABILITY_SCHEMA_VERSION,
 } from "./hosts/host-manifest.js"
 
-export { CAPABILITY_OPERATIONS, HOST_CAPABILITY_SCHEMA_VERSION }
+export { CAPABILITY_OPERATIONS, evaluateEvidence, HOST_CAPABILITY_SCHEMA_VERSION }
 
 export const CAPABILITY_STATUSES = Object.freeze(["supported", "unsupported", "unknown"])
 
 const OPERATION_SET = new Set(CAPABILITY_OPERATIONS)
 const MAX_HOST_VERSION_BYTES = 64
-
-/**
- * Requirement descriptors are static strings so evidence, reasons, and
- * diagnostics never contain paths, secrets, or caller-provided text.
- */
-const REQUIREMENT_REASONS = Object.freeze({
-  "hook:session.interrupt": "the host interrupt hook is not proven",
-  "hook:subagents.interrupt": "the native subagent interrupt is not proven",
-  "hook:session.followup": "native session continuation is not proven",
-  "hook:session.input": "native input delivery is not proven",
-  "os:process-group": "a verifiable process group is not proven",
-  "os:process-direct": "a verifiable direct process handle is not proven",
-  "os:secure-mutation": "a secure conditional mutation primitive is not proven",
-  "activation:tools": "the tool capability is not active yet",
-  "lsp:engine": "no LSP engine is active",
-  "trust:trusted": "the project is not proven trusted",
-  "ownership:owned": "this runtime is not the profile owner",
-  "board:durable": "the Job Board is not durable",
-  "board:writable": "the Job Board is not writable",
-  "board:artifacts": "profile-scoped artifact writes are not proven",
-})
 
 export class UnsupportedCapabilityError extends Error {
   constructor(
@@ -95,7 +81,6 @@ export function resolveHostCapabilities({
   const trust = normalizeTrust(evidence?.trust)
   const ownership = normalizeOwnership(evidence?.ownership)
   const board = normalizeBoard(evidence?.board)
-  const boardState = boardEvidence(evidence?.board, board.status)
   const proofs = evidence?.proofs ?? {}
 
   const capabilities = {}
@@ -106,9 +91,6 @@ export function resolveHostCapabilities({
       versionSupported: version.supported,
       evidence,
       proofs,
-      boardState,
-      trust,
-      ownership,
     })
   }
 
@@ -212,39 +194,6 @@ function parseHostVersion(hostVersion, versionSupport) {
   return { version: normalized, supported }
 }
 
-function normalizeTrust(value) {
-  return value === "trusted" || value === "untrusted" ? value : "unknown"
-}
-
-function normalizeOwnership(value) {
-  return value === "owned" || value === "not-owner" || value === "recovery-required"
-    ? value
-    : "unknown"
-}
-
-function normalizeBoardStatus(board) {
-  return board?.status === "durable" ||
-    board?.status === "inline" ||
-    board?.status === "unsupported"
-    ? board.status
-    : "unknown"
-}
-
-/**
- * Board evidence is tri-state: explicit `true` is proven, explicit `false` is
- * refuted, and a missing value is unknown. The public projection reports
- * booleans (so it stays JSON-stable and frozen), while requirement evaluation
- * uses this tri-state — a missing writability/artifact proof is never permission.
- */
-function boardEvidence(board, status) {
-  const durable = status === "durable"
-  return {
-    durable: status === "unknown" ? undefined : durable,
-    writable: durable ? tri(board?.writable) : status === "unknown" ? undefined : false,
-    artifacts: durable ? tri(board?.artifacts) : status === "unknown" ? undefined : false,
-  }
-}
-
 function normalizeBoard(board) {
   const status = normalizeBoardStatus(board)
   const evidence = boardEvidence(board, status)
@@ -256,101 +205,19 @@ function normalizeBoard(board) {
   })
 }
 
-function tri(value) {
-  if (value === true) return true
-  if (value === false) return false
-  return undefined
-}
-
-function requirementState(descriptor, { evidence, boardState, trust, ownership }) {
-  const separator = descriptor.indexOf(":")
-  const scope = descriptor.slice(0, separator)
-  const key = descriptor.slice(separator + 1)
-  switch (scope) {
-    case "hook":
-      return tri(evidence?.hooks?.[key])
-    case "activation":
-      return tri(evidence?.activation?.[key])
-    case "lsp":
-      return tri(evidence?.lsp?.[key])
-    case "os":
-      return tri(evidence?.os?.[key])
-    case "trust":
-      return trust === "trusted" ? true : trust === "untrusted" ? false : undefined
-    case "ownership":
-      return ownership === "owned" ? true : ownership === "unknown" ? undefined : false
-    case "board":
-      if (key === "durable" || key === "writable" || key === "artifacts") {
-        return boardState[key]
-      }
-      return undefined
-    default:
-      return undefined
-  }
-}
-
-function evaluateRequirements(requirements, context) {
-  if (!requirements) return { state: true }
-  if (Array.isArray(requirements.allOf)) {
-    let unknown
-    for (const descriptor of requirements.allOf) {
-      const state = requirementState(descriptor, context)
-      if (state === false) {
-        return { state: false, descriptor }
-      }
-      if (state === undefined) unknown ??= descriptor
-    }
-    return unknown === undefined ? { state: true } : { state: undefined, descriptor: unknown }
-  }
-  if (Array.isArray(requirements.anyOf)) {
-    let unknown
-    let refuted
-    for (const descriptor of requirements.anyOf) {
-      const state = requirementState(descriptor, context)
-      if (state === true) return { state: true }
-      if (state === undefined) unknown ??= descriptor
-      else refuted ??= descriptor
-    }
-    return unknown === undefined
-      ? { state: false, descriptor: refuted }
-      : { state: undefined, descriptor: unknown }
-  }
-  return { state: true }
-}
-
-function evaluateOperation({
-  metadata,
-  operationId,
-  versionSupported,
-  evidence,
-  proofs,
-  boardState,
-  trust,
-  ownership,
-}) {
+function evaluateOperation({ metadata, operationId, versionSupported, evidence, proofs }) {
   const spec = metadata.operations[operationId]
   if (!spec.host) return Object.freeze({ status: "unsupported", reason: spec.reason })
 
-  const requirement = evaluateRequirements(spec.requirements, {
-    evidence,
-    boardState,
-    trust,
-    ownership,
-  })
-  if (requirement.state === false) {
-    return Object.freeze({
-      status: "unsupported",
-      reason: REQUIREMENT_REASONS[requirement.descriptor] ?? "a required capability is unavailable",
-    })
+  const requirement = evaluateEvidence(spec.requirements, evidence)
+  if (requirement.status === "unsupported") {
+    return Object.freeze({ status: "unsupported", reason: requirement.reason })
   }
 
   // Trust, OS, ownership, Board durability, hooks, and delayed activation are
   // never replaced by a caller proof: an unproven prerequisite stays unknown.
-  if (requirement.state !== true) {
-    return Object.freeze({
-      status: "unknown",
-      reason: REQUIREMENT_REASONS[requirement.descriptor] ?? "required runtime evidence is missing",
-    })
+  if (requirement.status !== "supported") {
+    return Object.freeze({ status: "unknown", reason: requirement.reason })
   }
 
   const proof = proofs?.[operationId]

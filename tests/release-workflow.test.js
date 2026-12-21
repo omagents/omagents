@@ -755,6 +755,124 @@ test("release workflow creates an idempotent GitHub Release after npm publicatio
   assert.match(releaseStep, /--verify-tag/)
 })
 
+test("dist comparison identifies stable, unstable, and non-common artifacts by SHA-256", async (t) => {
+  const { compareDistArtifacts } = await import("../scripts/reproducible-dist.js")
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-dist-compare-"))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const first = path.join(directory, "first")
+  const second = path.join(directory, "second")
+  for (const root of [first, second]) fs.mkdirSync(root, { recursive: true })
+  fs.writeFileSync(path.join(first, "stable.js"), "same\n")
+  fs.writeFileSync(path.join(second, "stable.js"), "same\n")
+  fs.writeFileSync(path.join(first, "unstable.js"), "first\n")
+  fs.writeFileSync(path.join(second, "unstable.js"), "second\n")
+  fs.writeFileSync(path.join(first, "first-only.js"), "first only\n")
+  fs.writeFileSync(path.join(second, "second-only.js"), "second only\n")
+
+  const comparison = compareDistArtifacts(first, second)
+  assert.deepEqual(comparison.summary, {
+    total: 4,
+    stable: 1,
+    unstable: 1,
+    onlyInFirst: 1,
+    onlyInSecond: 1,
+    reproducible: false,
+  })
+  assert.deepEqual(
+    comparison.artifacts.map(({ path, status }) => [path, status]),
+    [
+      ["first-only.js", "only-in-first"],
+      ["second-only.js", "only-in-second"],
+      ["stable.js", "stable"],
+      ["unstable.js", "unstable"],
+    ]
+  )
+  const artifacts = Object.fromEntries(
+    comparison.artifacts.map((artifact) => [artifact.path, artifact])
+  )
+  assert.match(artifacts["stable.js"].firstSha256, /^[a-f0-9]{64}$/)
+  assert.equal(artifacts["stable.js"].firstSha256, artifacts["stable.js"].secondSha256)
+  assert.notEqual(artifacts["unstable.js"].firstSha256, artifacts["unstable.js"].secondSha256)
+  assert.equal(artifacts["first-only.js"].secondSha256, null)
+  assert.equal(artifacts["second-only.js"].firstSha256, null)
+})
+
+test("reproducible dist verification builds two isolated copies without touching source or dist", async (t) => {
+  const { verifyReproducibleDist } = await import("../scripts/reproducible-dist.js")
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-dist-verifier-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  writeJson(path.join(root, "package.json"), {
+    name: "reproducible-dist-fixture",
+    private: true,
+    workspaces: ["packages/*"],
+  })
+  writeJson(path.join(root, "package-lock.json"), { lockfileVersion: 3, packages: {} })
+  writeJson(path.join(root, "packages/core/package.json"), {
+    name: "@omagents/core",
+    version: "0.0.0",
+  })
+  fs.mkdirSync(path.join(root, "packages/core/src"), { recursive: true })
+  fs.writeFileSync(path.join(root, "packages/core/src/index.js"), "export {}\n")
+  writeJson(path.join(root, "packages/dsh/package.json"), {
+    name: "@omagents/omagents-dsh",
+    version: "0.0.0",
+  })
+  const sourcePath = path.join(root, "packages/dsh/src/host/index.ts")
+  fs.mkdirSync(path.dirname(sourcePath), { recursive: true })
+  fs.writeFileSync(sourcePath, "export const fixture = true\n")
+  fs.writeFileSync(path.join(root, "packages/dsh/tsconfig.json"), "{}\n")
+  fs.writeFileSync(path.join(root, "packages/dsh/tsdown.client.config.ts"), "export default {}\n")
+  writeJson(path.join(root, "packages/dsh/node_modules/@types/react/package.json"), {
+    name: "@types/react",
+    version: "0.0.0",
+  })
+  const trackedDistPath = path.join(root, "packages/dsh/dist/client.js")
+  fs.mkdirSync(path.dirname(trackedDistPath), { recursive: true })
+  fs.writeFileSync(trackedDistPath, "tracked output must remain unchanged\n")
+  fs.mkdirSync(path.join(root, "node_modules"))
+  const tempBase = path.join(root, "temp")
+  const builds = []
+
+  const report = await verifyReproducibleDist({
+    root,
+    tempBase,
+    runNpm: async (args, { cwd }) => {
+      builds.push({ args, cwd })
+      assert.deepEqual(args, ["run", "build", "--workspace", "@omagents/omagents-dsh"])
+      assert.notEqual(cwd, root)
+      assert.equal(fs.existsSync(path.join(cwd, "packages/dsh/dist")), false)
+      assert.equal(
+        fs.readFileSync(path.join(cwd, "packages/dsh/src/host/index.ts"), "utf8"),
+        "export const fixture = true\n"
+      )
+      assert.equal(
+        readJson(path.join(cwd, "packages/dsh/node_modules/@types/react/package.json")).name,
+        "@types/react",
+        "workspace-local dependencies must be visible inside each isolated copy"
+      )
+      fs.mkdirSync(path.join(cwd, "packages/dsh/dist/host"), { recursive: true })
+      fs.writeFileSync(path.join(cwd, "packages/dsh/dist/host/index.js"), "export {}\n")
+      fs.writeFileSync(path.join(cwd, "packages/dsh/dist/client.js"), "client\n")
+      return { stdout: "built\n", stderr: "" }
+    },
+  })
+
+  assert.equal(builds.length, 2)
+  assert.notEqual(builds[0].cwd, builds[1].cwd)
+  assert.deepEqual(report.summary, {
+    total: 2,
+    stable: 2,
+    unstable: 0,
+    onlyInFirst: 0,
+    onlyInSecond: 0,
+    reproducible: true,
+  })
+  assert.equal(report.trackedDist.unchanged, true)
+  assert.equal(fs.readFileSync(sourcePath, "utf8"), "export const fixture = true\n")
+  assert.equal(fs.readFileSync(trackedDistPath, "utf8"), "tracked output must remain unchanged\n")
+  assert.deepEqual(fs.readdirSync(tempBase), [], "both temporary build copies must be removed")
+})
+
 // --- offline cache seal and browser fail-fast -------------------------------
 
 function fakeCacheIndex(cacheDir, { resolved, integrity }) {

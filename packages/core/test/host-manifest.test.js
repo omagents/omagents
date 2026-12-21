@@ -113,6 +113,27 @@ test("a manifest cannot assert a host operation without evidence requirements", 
   )
 })
 
+test("manifest operations evaluate every declared evidence composition group", () => {
+  const manifest = structuredClone(REFERENCE_HOST_MANIFEST)
+  manifest.capabilities.operations.cancel.requirements = {
+    allOf: ["hook:reference.interrupt"],
+    anyOf: ["os:process-group", "os:process-direct"],
+  }
+  const registry = core.createHostManifestRegistry([manifest])
+  const resolved = core.resolveHostCapabilities({
+    host: manifest.host,
+    hostVersion: "1.0.0",
+    registry,
+    evidence: { hooks: { "reference.interrupt": true } },
+  })
+  assert.equal(
+    resolved.capabilities.cancel.status,
+    "unknown",
+    "the anyOf group is not discarded when allOf is also present"
+  )
+  assert.throws(() => core.assertCapability(resolved, "cancel"), core.UnsupportedCapabilityError)
+})
+
 test("registry immutability does not depend on the input root being unfrozen", () => {
   const input = Object.freeze(structuredClone(REFERENCE_HOST_MANIFEST))
   const registry = core.createHostManifestRegistry([input])

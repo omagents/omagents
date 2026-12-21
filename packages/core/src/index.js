@@ -181,6 +181,7 @@ export {
   CAPABILITY_OPERATIONS,
   CAPABILITY_STATUSES,
   capabilityDiagnostics,
+  evaluateEvidence,
   getHostCapabilities,
   isJobBoardPersistenceDegraded,
   HOST_CAPABILITY_HOSTS,
@@ -267,6 +268,7 @@ export {
   validateResearchCompletionManifest,
 } from "./research-result.js"
 export { createPythonResearchEngine, researchEnginePaths } from "./research-engine.js"
+export { createSecureIoBackend, SECURE_IO_ERROR_CODES, SecureIoError } from "./secure-io.js"
 export {
   createAuthoritativeTerminalRetryGrant,
   isAuthoritativeTerminalRetryGrant,

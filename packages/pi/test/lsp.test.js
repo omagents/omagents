@@ -16,6 +16,7 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { test } from "node:test"
 
+import * as core from "@omagents/core"
 import { isSecureFileReadSupported } from "@omagents/core"
 import {
   assertError,
@@ -181,6 +182,38 @@ test("the Pi lsp tool derives authority from the host context, not the request",
     }
   )
   assertError(noWorkspace, "unauthorized")
+})
+
+test("a missing Pi host grant is evaluated as unknown evidence, never synthesized", async (t) => {
+  const root = makeTempDir(t, "omagents-lsp-pi-grant-evidence-")
+  const home = path.join(root, "home")
+  const control = createControl(root, { mode: "basic", capabilities: { textDocumentSync: 1 } })
+  userConfig(home, { fake: fakeEntry(control) })
+
+  const evaluations = []
+  const evaluatingCore = {
+    ...core,
+    evaluateEvidence(requirements, evidence) {
+      const result = core.evaluateEvidence(requirements, evidence)
+      if (requirements.anyOf?.includes("lsp:mutation-grant")) {
+        evaluations.push({ requirements, evidence, result })
+      }
+      return result
+    },
+  }
+  const pi = createFakePi()
+  const lsp = setupPiLsp(pi, { home, env: {}, profileId: "profile-pi", core: evaluatingCore })
+  t.after(() => lsp.dispose())
+  const ctx = piContext({ cwd: root })
+  assert.equal(await lsp.sessionStart(ctx), true)
+  assertOk(await runTool(pi.tools.lsp, { action: "status" }, ctx))
+
+  assert.equal(evaluations.length, 1, "the adapter routes its grant through the evaluator")
+  assert.deepEqual(evaluations[0].requirements, {
+    anyOf: ["lsp:mutation-grant", "lsp:recovery-grant"],
+  })
+  assert.deepEqual(evaluations[0].evidence, { lsp: {} })
+  assert.equal(evaluations[0].result.status, "unknown")
 })
 
 test("a project Pi server registers only after the session proves trust", async (t) => {

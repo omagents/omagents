@@ -32,6 +32,7 @@
     "build:pack": "npm pack --workspace @omagents/omagents",
     "pack:all": "node scripts/pack-all.js",
     "test:packed": "node --test scripts/test-packed-installs.js",
+    "test:reproducible-dist": "node scripts/reproducible-dist.js",
     "test:browser": "node scripts/test-browser.js",
     "test:eval": "node evals/lifecycle/runner.js",
     "cache:seed": "node scripts/packed-harness.js --seed",

@@ -1,11 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { constants as fsConstants } from "node:fs"
-import fsSync from "node:fs"
 import fs from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
 import { isInvocationContext } from "./authorization.js"
 import { canonicalJson } from "./job-board/event-payload.js"
+import { createSecureIoBackend, SECURE_IO_ERROR_CODES, SecureIoError } from "./secure-io.js"
 
 /**
  * Trusted Deep Research run registration.
@@ -305,60 +304,42 @@ async function defaultRunId(workspace) {
   return `${slugSource || "research"}-${randomBytes(16).toString("hex")}`
 }
 
-const PINNED_READS_SUPPORTED =
-  process.platform === "linux" &&
-  (() => {
-    try {
-      return fsConstants.O_DIRECTORY !== undefined && requireExists("/proc/self/fd")
-    } catch {
-      return false
-    }
-  })()
-
-function requireExists(target) {
-  try {
-    return fsSync.statSync(target).isDirectory()
-  } catch {
-    return false
-  }
-}
+const secureIo = createSecureIoBackend()
+const PINNED_READS_SUPPORTED = secureIo.pinnedReadsSupported
 
 /** True when this platform can pin every path component with descriptor-relative opens. */
 export function supportsPinnedResearchReads() {
   return PINNED_READS_SUPPORTED
 }
 
-function assertPinnedReads(label) {
-  if (!PINNED_READS_SUPPORTED) {
-    throw unsupported(
-      `${label} requires descriptor-relative ancestor-pinned reads, which this platform cannot provide`
-    )
-  }
+function pinnedReadUnsupported(label) {
+  return unsupported(
+    `${label} requires descriptor-relative ancestor-pinned reads, which this platform cannot provide`
+  )
 }
 
-async function openPinnedDirectory(fsImpl, directoryPath, label) {
-  const flags =
-    fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0) | (fsConstants.O_NOFOLLOW ?? 0)
-  const absolute = resolve(directoryPath)
-  const parts = absolute.split(sep).filter((part) => part !== "")
-  let handle
-  try {
-    handle = await fsImpl.open(sep, flags)
-  } catch (error) {
-    throw invalidState(`${label} could not pin the filesystem root: ${error.message}`)
+function assertPinnedReads(label) {
+  if (!PINNED_READS_SUPPORTED) throw pinnedReadUnsupported(label)
+}
+
+function pinnedDirectoryError(error, label) {
+  if (!(error instanceof SecureIoError)) return error
+  if (error.code === SECURE_IO_ERROR_CODES.UNSUPPORTED) return pinnedReadUnsupported(label)
+  if (error.reason === "root-open") {
+    return invalidState(`${label} could not pin the filesystem root: ${error.cause.message}`)
   }
-  for (const part of parts) {
-    let next
-    try {
-      next = await fsImpl.open(`/proc/self/fd/${handle.fd}/${part}`, flags)
-    } catch (error) {
-      await handle.close().catch(() => {})
-      throw invalidState(`${label} is not a secure directory chain: ${error.message}`)
-    }
-    await handle.close().catch(() => {})
-    handle = next
+  if (error.reason === "chain-open") {
+    return invalidState(`${label} is not a secure directory chain: ${error.cause.message}`)
   }
-  return handle
+  return error
+}
+
+function pinnedFileError(error, label) {
+  if (!(error instanceof SecureIoError)) return error
+  if (error.code === SECURE_IO_ERROR_CODES.UNSUPPORTED) return pinnedReadUnsupported(label)
+  if (error.reason !== "file-open") return error
+  if (error.cause.code === "ENOENT") return invalidState(`${label} is missing`)
+  return invalidState(`${label} is not a secure regular file: ${error.cause.message}`)
 }
 
 /**
@@ -375,14 +356,17 @@ export async function readPinnedFile(filePath, { fsImpl = fs, maxBytes, label = 
   if (!isNonEmptyString(name) || name === "." || name === "..") {
     throw invalidState(`${label} must name a file`)
   }
-  const directory = await openPinnedDirectory(fsImpl, parent, label)
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
+  let directory
+  try {
+    directory = await secureIo.openPinnedDirectory(parent, { fsImpl })
+  } catch (error) {
+    throw pinnedDirectoryError(error, label)
+  }
   let handle
   try {
-    handle = await fsImpl.open(`/proc/self/fd/${directory.fd}/${name}`, flags)
+    handle = await secureIo.openPinnedFile(directory.fd, name, { fsImpl })
   } catch (error) {
-    if (error.code === "ENOENT") throw invalidState(`${label} is missing`)
-    throw invalidState(`${label} is not a secure regular file: ${error.message}`)
+    throw pinnedFileError(error, label)
   } finally {
     await directory.close().catch(() => {})
   }

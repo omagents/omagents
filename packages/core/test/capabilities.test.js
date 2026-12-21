@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import * as capabilityModule from "../src/capabilities.js"
 import {
   assertCapability,
   CAPABILITY_OPERATIONS,
@@ -41,6 +42,15 @@ function capture(fn) {
   assert.fail("expected the call to throw")
 }
 
+function evaluateEvidence(...args) {
+  assert.equal(
+    typeof capabilityModule.evaluateEvidence,
+    "function",
+    "the shared composable evidence evaluator exists"
+  )
+  return capabilityModule.evaluateEvidence(...args)
+}
+
 test("static metadata is host-neutral, frozen, and carries no runtime claims", () => {
   assert.deepEqual([...CAPABILITY_OPERATIONS], ALL_OPERATIONS)
   assert.deepEqual([...CAPABILITY_STATUSES], ["supported", "unsupported", "unknown"])
@@ -68,6 +78,187 @@ test("static metadata is host-neutral, frozen, and carries no runtime claims", (
   assert.throws(() => getHostCapabilities(undefined), {
     code: "ERR_HOST_CAPABILITY_UNKNOWN_HOST",
   })
+})
+
+test("evidence evaluation is tri-state across every manifest scope", () => {
+  const cases = [
+    ["hook:session.interrupt", { hooks: { "session.interrupt": true } }, "supported"],
+    ["hook:session.interrupt", { hooks: { "session.interrupt": false } }, "unsupported"],
+    ["hook:session.interrupt", {}, "unknown"],
+    ["activation:tools", { activation: { tools: true } }, "supported"],
+    ["activation:tools", { activation: { tools: false } }, "unsupported"],
+    ["activation:tools", {}, "unknown"],
+    ["lsp:engine", { lsp: { engine: true } }, "supported"],
+    ["lsp:engine", { lsp: { engine: false } }, "unsupported"],
+    ["lsp:engine", {}, "unknown"],
+    ["os:process-group", { os: { "process-group": true } }, "supported"],
+    ["os:process-group", { os: { "process-group": false } }, "unsupported"],
+    ["os:process-group", {}, "unknown"],
+    ["trust:trusted", { trust: "trusted" }, "supported"],
+    ["trust:trusted", { trust: "untrusted" }, "unsupported"],
+    ["trust:trusted", {}, "unknown"],
+    ["ownership:owned", { ownership: "owned" }, "supported"],
+    ["ownership:owned", { ownership: "not-owner" }, "unsupported"],
+    ["ownership:owned", {}, "unknown"],
+    ["board:durable", { board: { status: "durable" } }, "supported"],
+    ["board:durable", { board: { status: "inline" } }, "unsupported"],
+    ["board:durable", {}, "unknown"],
+    ["board:writable", { board: { status: "durable", writable: true } }, "supported"],
+    ["board:writable", { board: { status: "durable", writable: false } }, "unsupported"],
+    ["board:writable", { board: { status: "durable" } }, "unknown"],
+    ["board:artifacts", { board: { status: "durable", artifacts: true } }, "supported"],
+    ["board:artifacts", { board: { status: "durable", artifacts: false } }, "unsupported"],
+    ["board:artifacts", { board: { status: "durable" } }, "unknown"],
+  ]
+
+  for (const [descriptor, evidence, expected] of cases) {
+    const result = evaluateEvidence({ allOf: [descriptor] }, evidence)
+    assert.equal(result.status, expected, `${descriptor}: ${JSON.stringify(evidence)}`)
+    assert.ok(Object.isFrozen(result))
+  }
+})
+
+test("allOf and anyOf compose without promoting unknown or dropping a group", () => {
+  const hook = { hooks: { "session.interrupt": true } }
+  const cases = [
+    [{ allOf: ["hook:session.interrupt", "trust:trusted"] }, hook, "unknown", "trust:trusted"],
+    [
+      { allOf: ["hook:session.interrupt", "trust:trusted"] },
+      { trust: "untrusted" },
+      "unsupported",
+      "trust:trusted",
+    ],
+    [
+      { anyOf: ["os:process-group", "os:process-direct"] },
+      { os: { "process-group": true, "process-direct": false } },
+      "supported",
+      undefined,
+    ],
+    [
+      { anyOf: ["os:process-group", "os:process-direct"] },
+      { os: { "process-group": false } },
+      "unknown",
+      "os:process-direct",
+    ],
+    [
+      { anyOf: ["os:process-group", "os:process-direct"] },
+      { os: { "process-group": false, "process-direct": false } },
+      "unsupported",
+      "os:process-group",
+    ],
+    [
+      {
+        allOf: ["hook:session.interrupt"],
+        anyOf: ["os:process-group", "os:process-direct"],
+      },
+      hook,
+      "unknown",
+      "os:process-group",
+    ],
+    [
+      {
+        allOf: ["hook:session.interrupt"],
+        anyOf: ["os:process-group", "os:process-direct"],
+      },
+      { ...hook, os: { "process-group": false, "process-direct": false } },
+      "unsupported",
+      "os:process-group",
+    ],
+  ]
+
+  for (const [requirements, evidence, expected, descriptor] of cases) {
+    const result = evaluateEvidence(requirements, evidence)
+    assert.equal(result.status, expected)
+    assert.equal(result.descriptor, descriptor)
+  }
+})
+
+test("missing or malformed evidence requirements fail closed", () => {
+  const invalid = [
+    undefined,
+    null,
+    {},
+    { allOf: [] },
+    { anyOf: [] },
+    { allOf: "trust:trusted" },
+    { anyOf: [null] },
+  ]
+  for (const requirements of invalid) {
+    assert.equal(
+      evaluateEvidence(requirements, { trust: "trusted" }).status,
+      "unknown",
+      String(JSON.stringify(requirements))
+    )
+  }
+})
+
+test("Codex, DSH, and Pi LSP evidence shapes use the same fail-closed evaluator", () => {
+  const codexRequirements = {
+    allOf: [
+      "lsp:connection-attestation",
+      "lsp:session-binding",
+      "lsp:session-role",
+      "lsp:workspace-root",
+    ],
+  }
+  const codexEvidence = {
+    lsp: {
+      "connection-attestation": true,
+      "session-binding": true,
+      "session-role": true,
+      "workspace-root": true,
+    },
+  }
+  assert.equal(evaluateEvidence(codexRequirements, codexEvidence).status, "supported")
+  assert.equal(
+    evaluateEvidence(codexRequirements, {
+      lsp: { ...codexEvidence.lsp, "connection-attestation": undefined },
+    }).status,
+    "unknown",
+    "a missing Codex attestation is not a self-attested proof"
+  )
+  assert.equal(
+    evaluateEvidence(codexRequirements, {
+      lsp: { ...codexEvidence.lsp, "connection-attestation": false },
+    }).status,
+    "unsupported"
+  )
+
+  assert.equal(evaluateEvidence({ allOf: ["trust:trusted"] }, {}).status, "unknown")
+  assert.equal(
+    evaluateEvidence({ allOf: ["trust:trusted"] }, { trust: "untrusted" }).status,
+    "unsupported"
+  )
+  assert.equal(
+    evaluateEvidence({ allOf: ["trust:trusted"] }, { trust: "trusted" }).status,
+    "supported"
+  )
+
+  const grantRequirements = { anyOf: ["lsp:mutation-grant", "lsp:recovery-grant"] }
+  assert.equal(evaluateEvidence(grantRequirements, {}).status, "unknown")
+  assert.equal(
+    evaluateEvidence(grantRequirements, {
+      lsp: { "mutation-grant": false, "recovery-grant": false },
+    }).status,
+    "unsupported",
+    "an unbranded object is not a host grant"
+  )
+  assert.equal(
+    evaluateEvidence(grantRequirements, {
+      lsp: { "mutation-grant": true, "recovery-grant": false },
+    }).status,
+    "supported"
+  )
+
+  const staticOperation = getHostCapabilities("pi").operations["secure-mutation"]
+  assert.equal(staticOperation.host, true)
+  assert.equal(
+    evaluateEvidence(staticOperation.requirements, {
+      proofs: { "secure-mutation": true },
+    }).status,
+    "unknown",
+    "static metadata and operation proofs never replace concrete prerequisites"
+  )
 })
 
 test("unknown or unproven host versions keep every operation unknown", () => {

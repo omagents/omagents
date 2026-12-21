@@ -12,7 +12,7 @@
  * ordinary relative imports and nothing is rewritten at install time:
  *
  *   <cache>/mcp-servers/lsp/index.mjs
- *   <cache>/src/lsp/*.js, <cache>/src/{authorization,env}.js
+ *   <cache>/src/lsp/*.js, <cache>/src/{authorization,env,evidence,secure-io}.js
  *   <cache>/schemas/lsp-*.json
  *   <cache>/node_modules/<production closure>
  */
@@ -25,6 +25,8 @@ import { createRequire } from "node:module"
 export const LSP_RUNTIME_MODULES = Object.freeze([
   "src/authorization.js",
   "src/env.js",
+  "src/evidence.js",
+  "src/secure-io.js",
   "src/lsp/config.js",
   "src/lsp/documents.js",
   "src/lsp/edits.js",

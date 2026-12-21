@@ -200,7 +200,13 @@ test("session and root strings alone never expose a functional tool", async (t) 
     assertError(failure, "unsupported")
     assert.equal(failure.error.details.reason, "connection-isolation-unproven")
     assert.equal(control.records().length, 0, "no language server process is started")
-    assert.equal(readLspHostEvidence(env, { home }).proven, false)
+    const snapshot = readLspHostEvidence(env, { home })
+    assert.equal(snapshot.proven, false)
+    assert.equal(
+      snapshot.evaluation?.status,
+      attestation === null ? "unknown" : "unsupported",
+      "the shared evaluator distinguishes a missing attestation from a refuted one"
+    )
   }
 })
 
@@ -243,6 +249,7 @@ test("the evidence snapshot keeps the host-proven session role", (t) => {
   ]) {
     const evidence = readLspHostEvidence(binding({ root, home, role }), { home })
     assert.equal(evidence.proven, true)
+    assert.equal(evidence.evaluation?.status, "supported")
     assert.equal(evidence.role, role)
     const invocation = hostInvocation(evidence)
     assert.equal(invocation.principal.kind, kind)

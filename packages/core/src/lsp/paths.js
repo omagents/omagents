@@ -17,6 +17,9 @@ import fs from "node:fs"
 import path from "node:path"
 
 import { isInvocationContext } from "../authorization.js"
+import { createSecureIoBackend } from "../secure-io.js"
+
+const secureIo = createSecureIoBackend()
 
 export const LSP_PATH_ERROR_CODES = Object.freeze({
   UNAUTHORIZED: "ERR_LSP_UNAUTHORIZED",
@@ -142,26 +145,18 @@ function unsupported(reason) {
   )
 }
 
-const PROC_FD_ROOT = "/proc/self/fd"
-
 /**
- * A descriptor-relative/beneath open is only available where the OS exposes a
- * file-descriptor path namespace. On Linux `/proc/self/fd/<dirfd>/<name>` gives
- * an openat-style lookup anchored to the already-verified directory
- * descriptor; Windows and macOS expose no equivalent primitive, so reads there
- * must fail closed as `unsupported` instead of falling back to pathname checks.
+ * The backend owns the platform proof and descriptor namespace. No consumer
+ * may substitute a pathname-only read when that proof is unavailable.
  */
 export function isSecureFileReadSupported({ platform = process.platform } = {}) {
-  return platform === "linux" && typeof NOFOLLOW === "number" && fs.existsSync(PROC_FD_ROOT)
-}
-
-function procChildPath(parentFd, base) {
-  return path.join(PROC_FD_ROOT, String(parentFd), base)
+  if (platform === process.platform) return secureIo.supported
+  return createSecureIoBackend({ platform }).supported
 }
 
 function parentDescriptorPath(parentFd) {
   try {
-    return fs.readlinkSync(path.join(PROC_FD_ROOT, String(parentFd)))
+    return secureIo.readDescriptorLink(parentFd)
   } catch {
     throw unsupported("parent-unresolved")
   }
@@ -194,7 +189,7 @@ export function openAuthorizedFile(filePath, invocation, { readRoots, maxBytes, 
   let parentFd
   let fileFd
   try {
-    parentFd = fs.openSync(parent, READ_ONLY | (DIRECTORY ?? 0))
+    parentFd = secureIo.openDirectory(parent)
     const openedParent = fs.fstatSync(parentFd)
     // The descriptor path proves which directory object the syscall opened. A
     // path that was repointed between authorization and open cannot match the
@@ -203,10 +198,9 @@ export function openAuthorizedFile(filePath, invocation, { readRoots, maxBytes, 
     if (openedParentPath !== parent) throw unsupported("parent-changed")
     runInterpose("after-parent")
 
-    const childPath = procChildPath(parentFd, base)
     let linkStats
     try {
-      linkStats = fs.lstatSync(childPath)
+      linkStats = secureIo.lstatBeneath(parentFd, base)
     } catch {
       throw new LspPathError(LSP_PATH_ERROR_CODES.NOT_FOUND, "the file does not exist")
     }
@@ -216,7 +210,7 @@ export function openAuthorizedFile(filePath, invocation, { readRoots, maxBytes, 
     const expectedIdentity = identityOf(linkStats)
     runInterpose("after-lstat")
 
-    fileFd = fs.openSync(childPath, READ_ONLY | NOFOLLOW)
+    fileFd = secureIo.openBeneath(parentFd, base, READ_ONLY)
     const opened = fs.fstatSync(fileFd)
     if (!opened.isFile()) {
       throw new LspPathError(LSP_PATH_ERROR_CODES.UNSUPPORTED, "only a regular file can be read")
@@ -233,7 +227,7 @@ export function openAuthorizedFile(filePath, invocation, { readRoots, maxBytes, 
     // check also catches a swap after the open.
     let afterStats
     try {
-      afterStats = fs.lstatSync(childPath)
+      afterStats = secureIo.lstatBeneath(parentFd, base)
     } catch {
       throw unsupported("file-changed")
     }
@@ -479,12 +473,12 @@ export function openAuthorizedParentDirectory(filePath, invocation, { readRoots 
   const authorized = authorizeLspMutationPath(filePath, invocation, { readRoots })
   let parentFd
   try {
-    parentFd = fs.openSync(authorized.parentReal, READ_ONLY | (DIRECTORY ?? 0))
+    parentFd = secureIo.openDirectory(authorized.parentReal)
     const stats = fs.fstatSync(parentFd)
     if (!stats.isDirectory()) throw mutationUnsupported("parent-not-directory")
     let descriptorPath
     try {
-      descriptorPath = fs.readlinkSync(path.join(PROC_FD_ROOT, String(parentFd)))
+      descriptorPath = secureIo.readDescriptorLink(parentFd)
     } catch {
       throw mutationUnsupported("parent-unresolved")
     }
@@ -497,18 +491,18 @@ export function openAuthorizedParentDirectory(filePath, invocation, { readRoots 
       name: authorized.name,
       parentIdentity: identityOf(stats),
       childPath() {
-        return procChildPath(parentFd, authorized.name)
+        return secureIo.childPath(parentFd, authorized.name)
       },
       lstat() {
         try {
-          return fs.lstatSync(handle.childPath())
+          return secureIo.lstatBeneath(parentFd, authorized.name)
         } catch (error) {
           if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined
           throw error
         }
       },
       open(flags, mode) {
-        return fs.openSync(handle.childPath(), flags | NOFOLLOW, mode)
+        return secureIo.openBeneath(parentFd, authorized.name, flags, mode)
       },
       fsyncDirectory() {
         fs.fsyncSync(parentFd)
@@ -523,7 +517,7 @@ export function openAuthorizedParentDirectory(filePath, invocation, { readRoots 
         }
         let currentPath
         try {
-          currentPath = fs.readlinkSync(path.join(PROC_FD_ROOT, String(parentFd)))
+          currentPath = secureIo.readDescriptorLink(parentFd)
         } catch {
           throw mutationUnsupported("parent-unresolved")
         }

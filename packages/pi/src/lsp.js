@@ -83,6 +83,10 @@ const LSP_TOOL_PARAMETERS = Type.Object(
   }
 )
 
+const LSP_GRANT_REQUIREMENTS = Object.freeze({
+  anyOf: Object.freeze(["lsp:mutation-grant", "lsp:recovery-grant"]),
+})
+
 export const LSP_TOOL_DESCRIPTION = [
   "Semantic code intelligence from a real language server: diagnostics, definition,",
   "type definition, implementation, references, hover, and document or workspace symbols,",
@@ -320,10 +324,22 @@ export function setupPiLsp(pi, options = {}) {
               grant = undefined
             }
           }
+          const grantEvidence =
+            grant === undefined
+              ? { lsp: {} }
+              : {
+                  lsp: {
+                    "mutation-grant": coreModule.isLspMutationGrant(grant),
+                    "recovery-grant": coreModule.isLspRecoveryGrant(grant),
+                  },
+                }
+          const grantEvaluation = coreModule.evaluateEvidence(LSP_GRANT_REQUIREMENTS, grantEvidence)
           const result = await engine.execute(params ?? {}, {
             invocation,
             signal: signal instanceof AbortSignal ? signal : undefined,
-            grant,
+            // A missing grant stays unknown and an unbranded value is refuted;
+            // neither is promoted into authority before the engine revalidates it.
+            grant: grantEvaluation.status === "supported" ? grant : undefined,
           })
           return textResult(result)
         },

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import { createInvocationContext, createLspEngine, lspFailurePayload, resolveLspConfig, } from "@omagents/core";
+import { createInvocationContext, createLspEngine, evaluateEvidence, lspFailurePayload, resolveLspConfig, } from "@omagents/core";
 import { setDshCapabilityDiagnostics } from "./health.js";
 // Core is plain JavaScript; keep the call boundary structurally typed here.
 const makeInvocation = createInvocationContext;
@@ -11,6 +11,7 @@ const failure = lspFailurePayload;
 export const DSH_LSP_TOOL_NAME = "lsp";
 /** Diagnostics owned by this registrar inside the shared `tools` health slot. */
 const LSP_DIAGNOSTIC_PREFIX = "ERR_DSH_LSP_";
+const TRUST_REQUIREMENTS = Object.freeze({ allOf: Object.freeze(["trust:trusted"]) });
 const DESCRIPTION = [
     "Semantic code intelligence from a real language server: diagnostics, definition,",
     "type definition, implementation, references, hover, and document or workspace symbols,",
@@ -127,7 +128,14 @@ function requestAction(args) {
 export function registerDshLsp(ctx, health, options = {}) {
     const env = options.env ?? process.env;
     const home = options.home ?? (process.env.HOME || process.env.USERPROFILE || "");
-    const trust = options.trust ?? "untrusted";
+    const trustEvaluation = evaluateEvidence(TRUST_REQUIREMENTS, { trust: options.trust });
+    // Missing DSH trust stays unknown. Only explicit host evidence may enable the
+    // project layer; an absent option is never converted into trusted proof.
+    const trust = trustEvaluation.status === "supported"
+        ? "trusted"
+        : trustEvaluation.status === "unsupported"
+            ? "untrusted"
+            : undefined;
     const profileId = options.profileId ?? "dsh";
     const probeRoot = canonicalWorkspaceRoot(options.cwd) ?? canonicalWorkspaceRoot(process.cwd());
     const evidenceFor = () => ({

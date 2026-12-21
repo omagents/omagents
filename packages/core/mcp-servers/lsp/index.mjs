@@ -41,6 +41,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { createInvocationContext } from "../../src/authorization.js"
+import { evaluateEvidence } from "../../src/evidence.js"
 import { lspToolInputSchema, resolveLspConfig } from "../../src/lsp/config.js"
 import { createLspEngine, lspFailurePayload } from "../../src/lsp/engine.js"
 
@@ -64,6 +65,15 @@ export const LSP_EVIDENCE_ENV = Object.freeze([
   "OMAGENTS_LSP_HOME",
 ])
 export const LSP_SESSION_ROLES = Object.freeze(["primary", "subagent"])
+
+const LSP_BINDING_REQUIREMENTS = Object.freeze({
+  allOf: Object.freeze([
+    "lsp:connection-attestation",
+    "lsp:session-binding",
+    "lsp:session-role",
+    "lsp:workspace-root",
+  ]),
+})
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2025-06-18", "2026-07-28"])
 const DEFAULT_PROTOCOL_VERSION = "2025-06-18"
@@ -140,13 +150,26 @@ export function readLspHostEvidence(env = process.env, { home } = {}) {
     typeof env?.OMAGENTS_LSP_HOST === "string" && env.OMAGENTS_LSP_HOST.length > 0
       ? env.OMAGENTS_LSP_HOST.slice(0, 32)
       : "codex"
-  const attested = env?.OMAGENTS_LSP_ATTEST === LSP_CONNECTION_ATTESTATION
-  const sessionId = boundedSessionId(env?.OMAGENTS_LSP_SESSION_ID)
-  const role = sessionRole(env?.OMAGENTS_LSP_SESSION_ROLE)
-  const root = canonicalRoot(env?.OMAGENTS_LSP_WORKSPACE_ROOT)
+  const attestation = env?.OMAGENTS_LSP_ATTEST
+  const attested = attestation === LSP_CONNECTION_ATTESTATION
+  const rawSessionId = env?.OMAGENTS_LSP_SESSION_ID
+  const sessionId = boundedSessionId(rawSessionId)
+  const rawRole = env?.OMAGENTS_LSP_SESSION_ROLE
+  const role = sessionRole(rawRole)
+  const rawRoot = env?.OMAGENTS_LSP_WORKSPACE_ROOT
+  const root = canonicalRoot(rawRoot)
   const trust = env?.OMAGENTS_LSP_TRUST === "trusted" ? "trusted" : "untrusted"
   const commandAllowlist = commandAllowlistFor(env?.OMAGENTS_LSP_COMMAND_ALLOWLIST)
   const resolvedHome = homeFor(home ?? env?.OMAGENTS_LSP_HOME)
+  const evaluation = evaluateEvidence(LSP_BINDING_REQUIREMENTS, {
+    lsp: {
+      "connection-attestation": attestation === undefined ? undefined : attested,
+      "session-binding":
+        sessionId !== undefined ? true : rawSessionId === undefined ? undefined : false,
+      "session-role": role !== undefined ? true : rawRole === undefined ? undefined : false,
+      "workspace-root": root !== undefined ? true : rawRoot === undefined ? undefined : false,
+    },
+  })
   // Order matters: the cheapest and most fundamental proof is reported first so
   // a host sees exactly which part of the binding contract is missing.
   const reason = !attested
@@ -159,8 +182,9 @@ export function readLspHostEvidence(env = process.env, { home } = {}) {
           ? "workspace-root-unproven"
           : undefined
   return Object.freeze({
-    proven: reason === undefined,
+    proven: evaluation.status === "supported",
     ...(reason === undefined ? {} : { reason }),
+    evaluation,
     attested,
     host,
     sessionId,
