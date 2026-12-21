@@ -19,6 +19,11 @@ export interface DshLspOptions {
         invocation: unknown;
         engine: unknown;
     }) => unknown | Promise<unknown>;
+    /** Test/embedded-host pool bounds; production defaults come from Core. */
+    enginePoolLimits?: {
+        maxEngines?: number;
+        idleMs?: number;
+    };
 }
 /**
  * A real, absolute, existing directory. Never a lexical alias: symlinks and `..`

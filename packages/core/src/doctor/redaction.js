@@ -1,3 +1,5 @@
+import { sanitizePublicText } from "../public-error.js"
+
 const REDACTED = "[REDACTED]"
 const SENSITIVE_KEYS = new Set([
   "apikey",
@@ -107,7 +109,7 @@ export function redactText(value, secrets = []) {
     if (assigned === REDACTED || !sensitiveKey(normalizedKey(assignmentKey(key)))) return match
     return `${boundary}${key}${separator}${REDACTED}`
   })
-  return output
+  return sanitizePublicText(output)
 }
 
 /** Redact inline --key=value and separated --key value command arguments. */

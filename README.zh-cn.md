@@ -177,7 +177,7 @@ Pi 还将受信任的研究路径暴露为原生工具：`research_create_run` �
 
 `deep-research`、`privilege-escalation`、`agents-python-tools`、`markitdown-converter`、`officecli`、`playwright-web-scraping`、`init-deep`、`remove-ai-slops`、`remove-deadcode`、`github-triage`、`tech-debt-audit`、`ast-grep`、`work-with-pr`、`pre-publish-review`、`hyperplan` 和 `refactor`。
 
-诊断使用确定性的独立 doctor/health CLI：OpenCode 用 `omagents-doctor`，Codex 用 `omagents-codex-doctor`，DSH 用 `omagents-dsh-doctor`，Pi 用 `omagents-pi-doctor`。它们默认只读且离线，`--json` 输出结构化健康信息，DSH 还支持通过 `--runtime-health <path>` 读取导出的原生健康记录；无需模型可调用的诊断 skill。原生后台执行、`/ps`、`parallel_status`、`cancel_task`、共享的 `lsp` 工具，以及通过 MCP 提供的 codegraph 仍可直接使用，无需专门的路由 skill。
+诊断使用确定性的独立 doctor/health CLI：OpenCode 用 `omagents-doctor`，Codex 用 `omagents-codex-doctor`，DSH 用 `omagents-dsh-doctor`，Pi 用 `omagents-pi-doctor`。它们默认只读且离线，`--json` 输出结构化健康信息，DSH 还支持通过 `--runtime-health <path>` 读取导出的原生健康记录。每份报告的 `health` 映射统一使用 `ready`/`degraded`/`unknown`，诊断只包含有界的 `code`/`reason`/`remediation`；未证实的能力保持 `unknown`，health/doctor 文本会移除物理路径、URI 和凭据值。Pi 通过 `parallel_status` 暴露同一映射，DSH 也在 `parallel_status` 和 `/ps` 中提供；无需模型可调用的诊断 skill。原生后台执行、`/ps`、`parallel_status`、`cancel_task`、共享的 `lsp` 工具，以及通过 MCP 提供的 codegraph 仍可直接使用，无需专门的路由 skill。
 
 Superpowers 另外提供 15 个流程 skills。Core 为 `opencode-v1`、`opencode-v2`、`codex`、`dsh` 和 `pi` 渲染共享 skills；控制流程不同时使用完整的宿主专用覆盖版本。对于 Superpowers skills，所有以 `docs/superpowers` 为根目录的文档路径都会渲染为以 `docs` 为根目录，并保留后续目录（例如 `docs/specs/` 和 `docs/plans/`）。每个渲染后的 Superpowers skill 还附带一条文档路径注记：项目中扁平化之前的遗留目录树是只读历史，新文档一律写入扁平化后的 `docs/` 路径。现有文档永远不会被自动迁移、移动或删除。OpenCode V2、DSH 和 Pi 使用原生 `subagent` 语义，均不带 `background` 参数。
 

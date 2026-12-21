@@ -56,7 +56,9 @@ export function sanitizePublicText(value, { maxBytes = PUBLIC_MESSAGE_MAX_BYTES 
     .replace(QUERY_PATTERN, "[query]")
     .replace(BEARER_PATTERN, (_match, scheme) => `${scheme} [redacted]`)
     .replace(CREDENTIAL_PATTERN, (match, name, separator, assigned) =>
-      assigned === undefined ? match : `${name}${separator}[redacted]`
+      assigned === undefined || assigned === "[redacted]" || assigned === "[REDACTED]"
+        ? match
+        : `${name}${separator}[redacted]`
     )
     .replace(PATH_PATTERN, "[path]")
   return truncatePublicText(redacted, maxBytes).value

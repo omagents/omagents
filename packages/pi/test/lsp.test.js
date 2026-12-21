@@ -459,3 +459,34 @@ test("disposing the Pi lsp registration shuts the engine down", async (t) => {
   await lsp.dispose()
   assertError(await runTool(tool, { action: "status" }, ctx), "server_error")
 })
+
+test("the Pi engine registry evicts and shuts down the LRU root at its explicit bound", async (t) => {
+  const firstRoot = makeTempDir(t, "omagents-lsp-pi-pool-first-")
+  const secondRoot = makeTempDir(t, "omagents-lsp-pi-pool-second-")
+  const home = path.join(firstRoot, "home")
+  const first = createControl(firstRoot, {
+    mode: "basic",
+    capabilities: { textDocumentSync: 1 },
+  })
+  const second = createControl(secondRoot, {
+    mode: "basic",
+    capabilities: { textDocumentSync: 1 },
+  })
+  userConfig(home, { fake: fakeEntry(first) })
+  const pi = createFakePi()
+  const lsp = setupPiLsp(pi, {
+    home,
+    env: {},
+    profileId: "profile-pi",
+    enginePoolLimits: { maxEngines: 1, idleMs: 0 },
+  })
+  t.after(() => lsp.dispose())
+  await lsp.sessionStart(piContext({ cwd: firstRoot }))
+  assertOk(await runTool(pi.tools.lsp, { action: "capabilities" }, piContext({ cwd: firstRoot })))
+  assert.deepEqual(recordCounts(first), { startups: 1, shutdowns: 0 })
+
+  userConfig(home, { fake: fakeEntry(second) })
+  assertOk(await runTool(pi.tools.lsp, { action: "capabilities" }, piContext({ cwd: secondRoot })))
+  assert.deepEqual(recordCounts(first), { startups: 1, shutdowns: 1 })
+  assert.deepEqual(recordCounts(second), { startups: 1, shutdowns: 0 })
+})

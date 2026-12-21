@@ -258,11 +258,13 @@ test("a project DSH server needs explicit trust evidence and preserves other too
   assert.equal(control.records().length, 0, "status must not spawn the server")
 
   // The independent failure survives the successful LSP registration.
-  assert.deepEqual(health.tools.diagnostics, [foreign])
+  assert.equal(health.tools.diagnostics.length, 1)
+  assert.equal(health.tools.diagnostics[0].message, foreign.message)
   assert.equal(health.tools.status, "degraded")
 
   dispose()
-  assert.deepEqual(health.tools.diagnostics, [foreign], "disposal only removes LSP-owned evidence")
+  assert.equal(health.tools.diagnostics.length, 1, "disposal only removes LSP-owned evidence")
+  assert.equal(health.tools.diagnostics[0].message, foreign.message)
 })
 
 test("a DSH subagent is a weaker principal and apply is never supported", async (t) => {
@@ -431,4 +433,36 @@ test("disposing the DSH lsp registration unregisters the tool and closes the eng
     await definition.execute({ action: "status" }, execFor({ cwd: root })),
     "server_error"
   )
+})
+
+test("the DSH engine registry evicts and shuts down the LRU root at its explicit bound", async (t) => {
+  const firstRoot = makeTempDir(t, "omagents-lsp-dsh-pool-first-")
+  const secondRoot = makeTempDir(t, "omagents-lsp-dsh-pool-second-")
+  const home = path.join(firstRoot, "home")
+  const first = createControl(firstRoot, {
+    mode: "basic",
+    capabilities: { textDocumentSync: 1 },
+  })
+  const second = createControl(secondRoot, {
+    mode: "basic",
+    capabilities: { textDocumentSync: 1 },
+  })
+  userConfig(home, { fake: fakeEntry(first) })
+  const registry = createToolRegistry()
+  const dispose = registerDshLsp({ tools: registry }, undefined, {
+    cwd: firstRoot,
+    home,
+    env: {},
+    profileId: "profile-dsh",
+    enginePoolLimits: { maxEngines: 1, idleMs: 0 },
+  })
+  t.after(dispose)
+  const definition = registry.definitions.get("lsp")
+  assertOk(await definition.execute({ action: "capabilities" }, execFor({ cwd: firstRoot })))
+  assert.deepEqual(recordCounts(first), { startups: 1, shutdowns: 0 })
+
+  userConfig(home, { fake: fakeEntry(second) })
+  assertOk(await definition.execute({ action: "capabilities" }, execFor({ cwd: secondRoot })))
+  assert.deepEqual(recordCounts(first), { startups: 1, shutdowns: 1 })
+  assert.deepEqual(recordCounts(second), { startups: 1, shutdowns: 0 })
 })

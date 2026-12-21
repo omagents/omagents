@@ -103,6 +103,16 @@ export {
   truncatePublicText,
 } from "./public-error.js"
 export {
+  defaultHealthRemediation,
+  healthFromDoctorChecks,
+  HEALTH_LIMITS,
+  HEALTH_STATUSES,
+  normalizeHealthDiagnostic,
+  normalizeHealthRecord,
+  normalizeHealthRecords,
+  resolveDoctorHealth,
+} from "./health.js"
+export {
   ARTIFACT_CODES,
   ARTIFACT_LIMITS,
   ARTIFACT_READ_MAX_BYTES,
@@ -176,6 +186,14 @@ export {
   SUPPORTED_JOB_SNAPSHOT_VERSIONS,
   UnsupportedJobSnapshotVersionError,
 } from "./storage/schema.js"
+export {
+  AUTHORIZATION_SEMANTICS_REQUIREMENTS,
+  DURABLE_PRE_START_BARRIER_REQUIREMENTS,
+  ECOSYSTEM_EVIDENCE_PROVIDER_SCHEMA_VERSION,
+  ECOSYSTEM_ONBOARDING_GATES,
+  ECOSYSTEM_ONBOARDING_SCHEMA_VERSION,
+  evaluateEcosystemOnboarding,
+} from "./ecosystem-onboarding.js"
 export {
   assertCapability,
   CAPABILITY_OPERATIONS,
@@ -282,6 +300,7 @@ export {
   LspEngineError,
   LspUnavailableError,
 } from "./lsp/engine.js"
+export { createLspEnginePool, LSP_ENGINE_POOL_LIMITS } from "./lsp/engine-pool.js"
 export {
   detectTypeScriptServer,
   loadLspRequestSchema,

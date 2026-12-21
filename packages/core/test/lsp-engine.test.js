@@ -1675,3 +1675,142 @@ test("repeated cursor invalidation keeps page-bearing records and tombstones bou
     await engine.dispose()
   }
 })
+
+test("the LSP engine pool enforces its bound with LRU disposal", async (t) => {
+  const { createLspEnginePool } = await import("../src/lsp/engine-pool.js").catch(() => ({}))
+  assert.equal(typeof createLspEnginePool, "function")
+  const root = makeTempDir(t, "omagents-lsp-pool-bound-")
+  const pool = createLspEnginePool({ maxEngines: 2, idleMs: 0 })
+  const created = []
+  const disposed = []
+  const factory = (id) => async () => {
+    created.push(id)
+    return {
+      async dispose() {
+        disposed.push(id)
+      },
+    }
+  }
+  const acquire = (name, generation = "generation-1") =>
+    pool.acquire({
+      root: path.join(root, name),
+      generation,
+      createEngine: factory(`${name}:${generation}`),
+    })
+
+  const first = await acquire("first")
+  await first.release()
+  const second = await acquire("second")
+  await second.release()
+  const firstAgain = await acquire("first")
+  await firstAgain.release()
+  const third = await acquire("third")
+  await third.release()
+
+  assert.deepEqual(disposed, ["second:generation-1"])
+  assert.deepEqual(created, ["first:generation-1", "second:generation-1", "third:generation-1"])
+  assert.deepEqual(pool.statistics(), {
+    size: 2,
+    retiring: 0,
+    maxEngines: 2,
+    created: 3,
+    disposed: 1,
+    evictions: 1,
+    idleDisposals: 0,
+    capacityRefusals: 0,
+    peakEngines: 2,
+  })
+
+  await pool.dispose()
+  assert.deepEqual(
+    new Set(disposed),
+    new Set(["first:generation-1", "second:generation-1", "third:generation-1"])
+  )
+  await assert.rejects(acquire("after-dispose"), /disposed/)
+  assert.equal(created.includes("after-dispose:generation-1"), false)
+})
+
+test("the LSP engine pool refuses to exceed its bound while every engine is leased", async (t) => {
+  const { createLspEnginePool } = await import("../src/lsp/engine-pool.js").catch(() => ({}))
+  assert.equal(typeof createLspEnginePool, "function")
+  const root = makeTempDir(t, "omagents-lsp-pool-active-")
+  const pool = createLspEnginePool({ maxEngines: 1, idleMs: 0 })
+  const first = await pool.acquire({
+    root: path.join(root, "first"),
+    generation: "generation-1",
+    createEngine: async () => ({ dispose: async () => {} }),
+  })
+  await assert.rejects(
+    pool.acquire({
+      root: path.join(root, "second"),
+      generation: "generation-1",
+      createEngine: async () => ({ dispose: async () => {} }),
+    }),
+    (error) => error.code === "capacity"
+  )
+  assert.equal(pool.statistics().peakEngines, 1)
+  assert.equal(pool.statistics().capacityRefusals, 1)
+  await first.release()
+  await pool.dispose()
+})
+
+test("the LSP engine pool disposes idle engines and never resurrects a disposed creation", async (t) => {
+  const { createLspEnginePool } = await import("../src/lsp/engine-pool.js").catch(() => ({}))
+  assert.equal(typeof createLspEnginePool, "function")
+  const root = makeTempDir(t, "omagents-lsp-pool-idle-")
+  const idlePool = createLspEnginePool({ maxEngines: 1, idleMs: 5 })
+  let idleDisposals = 0
+  const idle = await idlePool.acquire({
+    root: path.join(root, "idle"),
+    generation: "generation-1",
+    createEngine: async () => ({
+      async dispose() {
+        idleDisposals += 1
+      },
+    }),
+  })
+  await idle.release()
+  await waitUntil(() => idleDisposals === 1, { message: "idle engine disposal" })
+  assert.equal(idlePool.statistics().idleDisposals, 1)
+  assert.equal(idlePool.statistics().size, 0)
+  await idlePool.dispose()
+
+  const racingPool = createLspEnginePool({ maxEngines: 1, idleMs: 0 })
+  let finishCreation
+  let creationStarted
+  const started = new Promise((resolve) => {
+    creationStarted = resolve
+  })
+  const creationGate = new Promise((resolve) => {
+    finishCreation = resolve
+  })
+  let racingDisposals = 0
+  const racing = racingPool.acquire({
+    root: path.join(root, "racing"),
+    generation: "generation-1",
+    createEngine: async () => {
+      creationStarted()
+      await creationGate
+      return {
+        async dispose() {
+          racingDisposals += 1
+        },
+      }
+    },
+  })
+  await started
+  const disposing = racingPool.dispose()
+  finishCreation()
+  await assert.rejects(racing, /disposed/)
+  await disposing
+  assert.equal(racingDisposals, 1)
+  assert.equal(racingPool.statistics().size, 0)
+  await assert.rejects(
+    racingPool.acquire({
+      root: path.join(root, "after-dispose"),
+      generation: "generation-1",
+      createEngine: async () => ({ dispose: async () => {} }),
+    }),
+    /disposed/
+  )
+})

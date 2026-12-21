@@ -1388,4 +1388,8 @@ test("parallel_status carries the Board's persistence mode", async (t) => {
   assert.equal(status.persistence.mode, "isolated")
   assert.equal(status.persistence.owner.pid, 424242)
   assert.match(status.persistence.reason, /another Pi process/)
+  assert.equal(status.health.persistence.status, "degraded")
+  assert.equal(status.health.persistence.diagnostics[0].code, "ERR_PI_BOARD_IN_MEMORY")
+  assert.equal(status.health.persistence.diagnostics[0].remediation.length > 0, true)
+  assert.equal(JSON.stringify(status.health).includes(configDir), false)
 })

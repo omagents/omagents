@@ -163,7 +163,7 @@ test("OpenCode MCP evidence uses host-effective user overrides and marks disable
   assert.equal(route.evidence.source, "host_effective_config")
   assert.equal(route.evidence.effectiveConfigKnown, true)
   const websearch = route.evidence.servers.find((server) => server.name === "websearch")
-  assert.equal(websearch.url, "https://example.test/override")
+  assert.equal(websearch.url, "[url]")
   assert.equal(websearch.source, "user_config")
   assert.equal(route.evidence.servers.find((server) => server.name === "custom").enabled, false)
   assert.equal(JSON.stringify(report).includes(secret), false)

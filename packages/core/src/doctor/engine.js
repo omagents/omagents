@@ -3,6 +3,7 @@ import { expectedSkillList, inspectConfigLocations, installedSkillIds } from "./
 import { sanitizeMcpServers } from "./mcp.js"
 import { cancellationError, timeoutError } from "./process.js"
 import { redact } from "./redaction.js"
+import { resolveDoctorHealth } from "../health.js"
 
 export const DOCTOR_SCHEMA_VERSION = 1
 export const DOCTOR_STATUSES = Object.freeze(["pass", "warn", "fail", "unavailable", "not_checked"])
@@ -492,6 +493,13 @@ export async function runDoctor(adapter, options = {}) {
     checks: outcomes.map((outcome) => outcome.check),
     diagnostics: orderedDiagnostics(outcomes, adapter.diagnostics),
   }
+  report.health = resolveDoctorHealth({
+    checks: report.checks,
+    diagnostics: report.diagnostics,
+    runtimeHealth: adapter.health,
+    healthCheckIds: adapter.healthCheckIds,
+    secrets: adapter.secrets,
+  })
   return redact(report, { secrets: adapter.secrets })
 }
 
@@ -515,16 +523,19 @@ export async function repairDoctor(adapter, options = {}) {
           },
     "No repair was performed."
   )
-  return redact(
-    {
-      schemaVersion: DOCTOR_SCHEMA_VERSION,
-      host: adapter.host,
-      hostVersion: adapter.hostVersion ?? null,
-      coreVersion: adapter.coreVersion,
-      action: "repair",
-      checks: [outcome.check],
-      diagnostics: outcome.diagnostics,
-    },
-    { secrets: adapter.secrets }
-  )
+  const report = {
+    schemaVersion: DOCTOR_SCHEMA_VERSION,
+    host: adapter.host,
+    hostVersion: adapter.hostVersion ?? null,
+    coreVersion: adapter.coreVersion,
+    action: "repair",
+    checks: [outcome.check],
+    diagnostics: outcome.diagnostics,
+  }
+  report.health = resolveDoctorHealth({
+    checks: report.checks,
+    diagnostics: report.diagnostics,
+    secrets: adapter.secrets,
+  })
+  return redact(report, { secrets: adapter.secrets })
 }

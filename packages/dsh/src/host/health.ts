@@ -1,15 +1,27 @@
-import { sanitizePublicText } from "@omagents/core"
+import { normalizeHealthRecord, normalizeHealthRecords } from "@omagents/core"
 
-export type HealthStatus = "ready" | "degraded"
+export type HealthStatus = "ready" | "degraded" | "unknown"
 
+/** Accepted native evidence; `message` is the legacy input spelling for `reason`. */
 export interface HealthDiagnostic {
   code: string
-  message: string
+  reason?: string
+  remediation?: string
+  message?: string
+  cause?: unknown
+}
+
+export interface PublicHealthDiagnostic {
+  code: string
+  reason: string
+  remediation: string
+  /** Non-enumerable compatibility alias on native records; never part of the DTO. */
+  message?: string
 }
 
 export interface HealthRecord {
   status: HealthStatus
-  diagnostics: readonly HealthDiagnostic[]
+  diagnostics: readonly PublicHealthDiagnostic[]
 }
 
 export type DshCapability =
@@ -28,6 +40,16 @@ export interface DshHealth {
 }
 
 type CapabilityDiagnostics = Record<DshCapability, readonly HealthDiagnostic[]>
+type HealthCapability = keyof DshHealth
+
+const coreHealthRecord = normalizeHealthRecord as unknown as (
+  record: unknown,
+  options: { capability: HealthCapability; remediation: string }
+) => HealthRecord
+const coreHealthRecords = normalizeHealthRecords as unknown as (
+  records: unknown,
+  options: { secrets?: string[] | undefined; remediation: (capability: string) => string }
+) => DshHealth
 
 const capabilityUpdaters = new WeakMap<
   DshHealth,
@@ -45,49 +67,60 @@ const HEALTH_RECORD_KEYS = [
   "commands",
   "context",
 ] as const
-const MAX_HEALTH_DIAGNOSTICS = 20
-const MAX_HEALTH_MESSAGE_BYTES = 512
-const MAX_HEALTH_CODE_BYTES = 128
-function boundedText(value: unknown, maxBytes: number): string {
-  // One shared public-text boundary: bounded and free of URLs, credentials,
-  // query strings, stacks, and physical paths.
-  const redacted = sanitizePublicText(value, { maxBytes })
-  const bytes = Buffer.from(redacted, "utf8")
-  if (bytes.length <= maxBytes) return redacted
-  return bytes
-    .subarray(0, maxBytes)
-    .toString("utf8")
-    .replace(/\uFFFD$/, "")
+
+const REMEDIATION: Record<HealthCapability, string> = {
+  host: "Reload the OmAgents Host through DSH's explicit Loader flow, then inspect native health again.",
+  persistence:
+    "Stop the other writer or repair profile storage during an approved maintenance window, then restart DSH; confirm with /ps or omagents-dsh-doctor.",
+  skills:
+    "Reinstall OmAgents through the explicit DSH installer, reload the skill providers, and retry native skill discovery.",
+  mcp: "Correct the DSH MCP configuration, reload MCP registration, and confirm with omagents-dsh-doctor.",
+  python:
+    "Install Python 3.11+ and retry the Python-dependent skill; confirm the base with omagents-dsh-doctor.",
+  tracking:
+    "Reload native subagent tracking and inspect parallel_status before relying on child outcomes.",
+  tools:
+    "Reload DSH's native tool registry and verify parallel_status and cancellation registration.",
+  commands: "Reload DSH's native command registry and verify /ps directly.",
+  context:
+    "Reload native systemPrompt registration and start a fresh DSH session before relying on Board context.",
 }
 
-/**
- * Public health is an allowlisted, bounded projection: only ready/degraded and
- * code/message diagnostics survive. Raw messages, paths, stacks, and any extra
- * diagnostic fields are dropped.
- */
-export function sanitizeHealthDto(health: DshHealth): DshHealth {
-  const output = {} as Record<string, HealthRecord>
-  for (const key of HEALTH_RECORD_KEYS) {
-    const record = health?.[key]
-    const diagnostics = Array.isArray(record?.diagnostics)
-      ? record.diagnostics.slice(0, MAX_HEALTH_DIAGNOSTICS).map((diagnostic) => ({
-          code: boundedText(diagnostic?.code, MAX_HEALTH_CODE_BYTES),
-          message: boundedText(diagnostic?.message, MAX_HEALTH_MESSAGE_BYTES),
-        }))
-      : []
-    output[key] = {
-      status: record?.status === "degraded" || diagnostics.length > 0 ? "degraded" : "ready",
+function remediationFor(capability: HealthCapability): string {
+  return REMEDIATION[capability]
+}
+
+/** Public health is an allowlisted, bounded projection of the shared Core model. */
+export function sanitizeHealthDto(
+  health: DshHealth,
+  { secrets }: { secrets?: readonly string[] } = {}
+): DshHealth {
+  const records = Object.fromEntries(HEALTH_RECORD_KEYS.map((key) => [key, health?.[key]]))
+  return coreHealthRecords(records, {
+    secrets: secrets === undefined ? undefined : [...secrets],
+    remediation: (capability: string) =>
+      REMEDIATION[capability as HealthCapability] ?? REMEDIATION.host,
+  }) as DshHealth
+}
+
+function healthRecord(
+  capability: HealthCapability,
+  diagnostics: readonly HealthDiagnostic[]
+): HealthRecord {
+  const projected = coreHealthRecord(
+    {
+      status: diagnostics.length === 0 ? "ready" : "degraded",
       diagnostics,
-    }
+    },
+    { capability, remediation: remediationFor(capability) }
+  )
+  for (const diagnostic of projected.diagnostics) {
+    Object.defineProperty(diagnostic, "message", {
+      value: diagnostic.reason,
+      enumerable: false,
+    })
   }
-  return output as unknown as DshHealth
-}
-
-function healthRecord(diagnostics: readonly HealthDiagnostic[]): HealthRecord {
-  return {
-    status: diagnostics.length === 0 ? "ready" : "degraded",
-    diagnostics,
-  }
+  return projected
 }
 
 export function setDshCapabilityDiagnostics(
@@ -111,7 +144,7 @@ export function appendDshCapabilityDiagnostic(
 export function createHealthRecords(
   readPersistenceDiagnostics: () => readonly HealthDiagnostic[]
 ): DshHealth {
-  const host: HealthRecord = { status: "ready", diagnostics: [] }
+  const host = healthRecord("host", [])
   const diagnostics: CapabilityDiagnostics = {
     skills: [],
     mcp: [],
@@ -124,28 +157,28 @@ export function createHealthRecords(
   const health: DshHealth = {
     host,
     get persistence(): HealthRecord {
-      return healthRecord(readPersistenceDiagnostics())
+      return healthRecord("persistence", readPersistenceDiagnostics())
     },
     get skills(): HealthRecord {
-      return healthRecord(diagnostics.skills)
+      return healthRecord("skills", diagnostics.skills)
     },
     get mcp(): HealthRecord {
-      return healthRecord(diagnostics.mcp)
+      return healthRecord("mcp", diagnostics.mcp)
     },
     get python(): HealthRecord {
-      return healthRecord(diagnostics.python)
+      return healthRecord("python", diagnostics.python)
     },
     get tracking(): HealthRecord {
-      return healthRecord(diagnostics.tracking)
+      return healthRecord("tracking", diagnostics.tracking)
     },
     get tools(): HealthRecord {
-      return healthRecord(diagnostics.tools)
+      return healthRecord("tools", diagnostics.tools)
     },
     get commands(): HealthRecord {
-      return healthRecord(diagnostics.commands)
+      return healthRecord("commands", diagnostics.commands)
     },
     get context(): HealthRecord {
-      return healthRecord(diagnostics.context)
+      return healthRecord("context", diagnostics.context)
     },
   }
 

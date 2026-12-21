@@ -474,6 +474,53 @@ for (const injected of [false, true]) {
   })
 }
 
+test("Pi doctor preserves the host's canonical degraded evidence", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-runtime-health-"))
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  fs.writeFileSync(
+    path.join(configDir, "settings.json"),
+    JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
+  )
+  const runtimeHealth = {
+    persistence: {
+      status: "degraded",
+      diagnostics: [
+        {
+          code: "ERR_PI_BOARD_UNWRITABLE",
+          reason: "The profile Board lock could not be opened; jobs remain in memory.",
+          remediation: "Repair configuration permissions and restart Pi.",
+        },
+      ],
+    },
+  }
+  const report = await runDoctor(
+    createPiDoctorAdapter({
+      configDir,
+      home: configDir,
+      env: {},
+      runtimeHealth,
+      hostVersion: "fixture-version",
+      coreVersion: "fixture-core",
+      isProjectTrusted: false,
+      expectedSkills: { skills: [] },
+      mcpServers: {},
+      probes: {
+        skills: () => ({ skills: [] }),
+        python: () => ({ status: "pass" }),
+      },
+    })
+  )
+
+  assert.deepEqual(report.health.persistence, runtimeHealth.persistence)
+  assert.ok(
+    report.diagnostics.some(
+      (entry) =>
+        entry.code === "ERR_PI_BOARD_UNWRITABLE" &&
+        entry.message === runtimeHealth.persistence.diagnostics[0].reason
+    )
+  )
+})
+
 test("Pi inactive injected empty MCP configuration remains informational", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-inactive-empty-mcp-"))
   t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))

@@ -1,4 +1,6 @@
-import { sanitizePublicText } from "@omagents/core";
+import { normalizeHealthRecord, normalizeHealthRecords } from "@omagents/core";
+const coreHealthRecord = normalizeHealthRecord;
+const coreHealthRecords = normalizeHealthRecords;
 const capabilityUpdaters = new WeakMap();
 const HEALTH_RECORD_KEYS = [
     "host",
@@ -11,48 +13,40 @@ const HEALTH_RECORD_KEYS = [
     "commands",
     "context",
 ];
-const MAX_HEALTH_DIAGNOSTICS = 20;
-const MAX_HEALTH_MESSAGE_BYTES = 512;
-const MAX_HEALTH_CODE_BYTES = 128;
-function boundedText(value, maxBytes) {
-    // One shared public-text boundary: bounded and free of URLs, credentials,
-    // query strings, stacks, and physical paths.
-    const redacted = sanitizePublicText(value, { maxBytes });
-    const bytes = Buffer.from(redacted, "utf8");
-    if (bytes.length <= maxBytes)
-        return redacted;
-    return bytes
-        .subarray(0, maxBytes)
-        .toString("utf8")
-        .replace(/\uFFFD$/, "");
+const REMEDIATION = {
+    host: "Reload the OmAgents Host through DSH's explicit Loader flow, then inspect native health again.",
+    persistence: "Stop the other writer or repair profile storage during an approved maintenance window, then restart DSH; confirm with /ps or omagents-dsh-doctor.",
+    skills: "Reinstall OmAgents through the explicit DSH installer, reload the skill providers, and retry native skill discovery.",
+    mcp: "Correct the DSH MCP configuration, reload MCP registration, and confirm with omagents-dsh-doctor.",
+    python: "Install Python 3.11+ and retry the Python-dependent skill; confirm the base with omagents-dsh-doctor.",
+    tracking: "Reload native subagent tracking and inspect parallel_status before relying on child outcomes.",
+    tools: "Reload DSH's native tool registry and verify parallel_status and cancellation registration.",
+    commands: "Reload DSH's native command registry and verify /ps directly.",
+    context: "Reload native systemPrompt registration and start a fresh DSH session before relying on Board context.",
+};
+function remediationFor(capability) {
+    return REMEDIATION[capability];
 }
-/**
- * Public health is an allowlisted, bounded projection: only ready/degraded and
- * code/message diagnostics survive. Raw messages, paths, stacks, and any extra
- * diagnostic fields are dropped.
- */
-export function sanitizeHealthDto(health) {
-    const output = {};
-    for (const key of HEALTH_RECORD_KEYS) {
-        const record = health?.[key];
-        const diagnostics = Array.isArray(record?.diagnostics)
-            ? record.diagnostics.slice(0, MAX_HEALTH_DIAGNOSTICS).map((diagnostic) => ({
-                code: boundedText(diagnostic?.code, MAX_HEALTH_CODE_BYTES),
-                message: boundedText(diagnostic?.message, MAX_HEALTH_MESSAGE_BYTES),
-            }))
-            : [];
-        output[key] = {
-            status: record?.status === "degraded" || diagnostics.length > 0 ? "degraded" : "ready",
-            diagnostics,
-        };
-    }
-    return output;
+/** Public health is an allowlisted, bounded projection of the shared Core model. */
+export function sanitizeHealthDto(health, { secrets } = {}) {
+    const records = Object.fromEntries(HEALTH_RECORD_KEYS.map((key) => [key, health?.[key]]));
+    return coreHealthRecords(records, {
+        secrets: secrets === undefined ? undefined : [...secrets],
+        remediation: (capability) => REMEDIATION[capability] ?? REMEDIATION.host,
+    });
 }
-function healthRecord(diagnostics) {
-    return {
+function healthRecord(capability, diagnostics) {
+    const projected = coreHealthRecord({
         status: diagnostics.length === 0 ? "ready" : "degraded",
         diagnostics,
-    };
+    }, { capability, remediation: remediationFor(capability) });
+    for (const diagnostic of projected.diagnostics) {
+        Object.defineProperty(diagnostic, "message", {
+            value: diagnostic.reason,
+            enumerable: false,
+        });
+    }
+    return projected;
 }
 export function setDshCapabilityDiagnostics(health, capability, diagnostics) {
     const update = capabilityUpdaters.get(health);
@@ -64,7 +58,7 @@ export function appendDshCapabilityDiagnostic(health, capability, diagnostic) {
     setDshCapabilityDiagnostics(health, capability, [...health[capability].diagnostics, diagnostic]);
 }
 export function createHealthRecords(readPersistenceDiagnostics) {
-    const host = { status: "ready", diagnostics: [] };
+    const host = healthRecord("host", []);
     const diagnostics = {
         skills: [],
         mcp: [],
@@ -77,28 +71,28 @@ export function createHealthRecords(readPersistenceDiagnostics) {
     const health = {
         host,
         get persistence() {
-            return healthRecord(readPersistenceDiagnostics());
+            return healthRecord("persistence", readPersistenceDiagnostics());
         },
         get skills() {
-            return healthRecord(diagnostics.skills);
+            return healthRecord("skills", diagnostics.skills);
         },
         get mcp() {
-            return healthRecord(diagnostics.mcp);
+            return healthRecord("mcp", diagnostics.mcp);
         },
         get python() {
-            return healthRecord(diagnostics.python);
+            return healthRecord("python", diagnostics.python);
         },
         get tracking() {
-            return healthRecord(diagnostics.tracking);
+            return healthRecord("tracking", diagnostics.tracking);
         },
         get tools() {
-            return healthRecord(diagnostics.tools);
+            return healthRecord("tools", diagnostics.tools);
         },
         get commands() {
-            return healthRecord(diagnostics.commands);
+            return healthRecord("commands", diagnostics.commands);
         },
         get context() {
-            return healthRecord(diagnostics.context);
+            return healthRecord("context", diagnostics.context);
         },
     };
     capabilityUpdaters.set(health, (capability, nextDiagnostics) => {

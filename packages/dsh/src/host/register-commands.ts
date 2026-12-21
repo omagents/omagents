@@ -4,6 +4,7 @@ import { buildPsText, createInvocationContext } from "@omagents/core"
 
 import {
   appendDshCapabilityDiagnostic,
+  sanitizeHealthDto,
   setDshCapabilityDiagnostics,
   type DshHealth,
 } from "./health.js"
@@ -15,6 +16,20 @@ const makeInvocation = createInvocationContext as unknown as (
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function healthDescription(health?: DshHealth): string {
+  if (!health) return ""
+  const projected = sanitizeHealthDto(health)
+  const lines = Object.entries(projected).flatMap(([capability, record]) =>
+    record.diagnostics.flatMap(
+      (diagnostic: { code: string; reason: string; remediation: string }) => [
+        `- ${capability} ${diagnostic.code}: ${diagnostic.reason}`,
+        `  Remediation: ${diagnostic.remediation}`,
+      ]
+    )
+  )
+  return lines.length === 0 ? "" : `\n\nOmAgents capability health:\n${lines.join("\n")}`
 }
 
 /** Register a direct human command; its handler never creates a model prompt or message. */
@@ -79,7 +94,7 @@ export function registerDshCommands(
               })
               return {
                 kind: "success",
-                text: buildPsText(board, scoped, { now: board.now() }),
+                text: `${buildPsText(board, scoped, { now: board.now() })}${healthDescription(health)}`,
               }
             } catch (error) {
               const message = `Unable to read the DSH Job Board: ${errorMessage(error)}`

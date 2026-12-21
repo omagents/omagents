@@ -111,6 +111,9 @@ test("doctor emits the versioned schema and leaves optional probes off by defaul
   assert.equal(check(report, "mcp.deep").status, "not_checked")
   assert.equal(check(report, "online").status, "not_checked")
   assert.equal(check(report, "subagents").status, "not_checked")
+  assert.equal(report.health.skills.status, "ready")
+  assert.equal(report.health.online.status, "unknown")
+  assert.equal(report.health.subagents.status, "unknown")
 
   for (const item of report.checks) {
     assert.deepEqual(Object.keys(item), ["id", "status", "evidence", "remediation"])
@@ -312,6 +315,42 @@ test("deep, online, and subagent probes require their independent options", asyn
   assert.deepEqual(calls, ["subagents"])
 })
 
+test("doctor health and output never leak diagnostic paths, URIs, or secrets", async () => {
+  const secret = "doctor-output-secret"
+  const report = await runDoctor(
+    adapterFixture({
+      secrets: [secret],
+      probes: {
+        registration: () => ({
+          status: "fail",
+          evidence: {
+            reason: "registration_failed",
+            message: `Could not read /home/alice/.config/settings.json from https://example.test/mcp?token=${secret}`,
+          },
+          remediation: `Repair token=${secret} in C:\\private\\settings.json and retry registration.`,
+          diagnostics: [
+            {
+              code: "ERR_REGISTRATION_READ",
+              message: `Bearer ${secret} was rejected for /home/alice/.config/settings.json`,
+            },
+          ],
+        }),
+        skills: () => ({ skills: ["alpha", "beta"] }),
+      },
+    })
+  )
+
+  assert.equal(report.health.registration.status, "degraded")
+  assert.equal(
+    report.health.registration.diagnostics[0].remediation.includes("retry registration"),
+    true
+  )
+  const serialized = JSON.stringify(report)
+  for (const sensitive of [secret, "/home/alice", "https://", "example.test", "C:\\private"]) {
+    assert.equal(serialized.includes(sensitive), false, serialized)
+  }
+})
+
 test("repair is a separately confirmed native action", async () => {
   let calls = 0
   const adapter = adapterFixture({
@@ -341,7 +380,7 @@ test("MCP route sanitization does not require a server connection", () => {
     {
       name: "remote",
       type: "remote",
-      url: "https://example.test/mcp",
+      url: "[url]",
       headers: { "X-API-Key": true },
     },
   ])

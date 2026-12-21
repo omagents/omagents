@@ -42,7 +42,8 @@ function validHealthDiagnostics(record) {
         typeof entry === "object" &&
         !Array.isArray(entry) &&
         typeof entry.code === "string" &&
-        typeof entry.message === "string"
+        typeof (entry.reason ?? entry.message) === "string" &&
+        (entry.remediation === undefined || typeof entry.remediation === "string")
     )
   )
 }
@@ -61,7 +62,7 @@ function healthEvidence(record) {
     diagnosticsValid: validHealthDiagnostics(record),
     diagnostics: (Array.isArray(record?.diagnostics) ? record.diagnostics : []).map((entry) => ({
       code: entry?.code ?? "DSH_HEALTH_DIAGNOSTIC",
-      message: entry?.message ?? String(entry),
+      message: entry?.reason ?? entry?.message ?? String(entry),
     })),
   }
 }
@@ -167,7 +168,7 @@ function runtimeDiagnostics(runtimeHealth) {
     (Array.isArray(record?.diagnostics) ? record.diagnostics : []).map((entry) => ({
       checkId: HEALTH_CHECK_IDS[capability] ?? null,
       code: entry?.code ?? "DSH_HEALTH_DIAGNOSTIC",
-      message: entry?.message ?? String(entry),
+      message: entry?.reason ?? entry?.message ?? String(entry),
     }))
   )
 }
@@ -301,6 +302,8 @@ export function createDshDoctorAdapter(options = {}) {
     mcpSource: usesResolvedMcp ? "resolved_defaults" : "injected_config",
     mcpEffectiveKnown: !usesResolvedMcp,
     probes,
+    health: runtimeHealth ?? undefined,
+    healthCheckIds: HEALTH_CHECK_IDS,
     diagnostics: [...runtimeDiagnostics(runtimeHealth), ...(options.diagnostics ?? [])],
     ...(options.repair ? { repair: options.repair } : {}),
   }

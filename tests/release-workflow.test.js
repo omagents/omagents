@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -755,6 +756,32 @@ test("release workflow creates an idempotent GitHub Release after npm publicatio
   assert.match(releaseStep, /--verify-tag/)
 })
 
+test("pack manifest readback rejects a missing or tampered tarball", async (t) => {
+  const { readPackManifest } = await import("../scripts/pack-all.js")
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pack-readback-"))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const manifestPath = path.join(directory, "pack-manifest.json")
+  const artifacts = PACKAGE_DEFINITIONS.map(({ id, name }) => {
+    const tarball = path.join(directory, `${id}.tgz`)
+    const bytes = Buffer.from(`inspected ${id} tarball bytes\n`)
+    fs.writeFileSync(tarball, bytes)
+    return {
+      id,
+      name,
+      version: "0.0.0",
+      tarball,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    }
+  })
+  fs.writeFileSync(manifestPath, JSON.stringify({ artifacts }))
+
+  assert.equal(readPackManifest(manifestPath).artifacts.length, 5)
+  fs.appendFileSync(artifacts[1].tarball, "tampered\n")
+  assert.throws(() => readPackManifest(manifestPath), /Packed tarball checksum changed/)
+  fs.rmSync(artifacts[1].tarball)
+  assert.throws(() => readPackManifest(manifestPath), /Missing packed tarball/)
+})
+
 test("dist comparison identifies stable, unstable, and non-common artifacts by SHA-256", async (t) => {
   const { compareDistArtifacts } = await import("../scripts/reproducible-dist.js")
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-dist-compare-"))
@@ -1160,6 +1187,9 @@ test("every release and verification gate entry point is in the deterministic so
     "scripts/test-browser.js",
     "scripts/test-packed-installs.js",
     "scripts/opencode-v2-board/run.js",
+    "tests/architecture-governance-baseline.js",
+    "tests/architecture-governance-helpers.js",
+    "tests/architecture-governance.test.js",
     "packages/core/schemas",
     "evals",
   ]) {

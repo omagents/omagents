@@ -29,6 +29,13 @@ const REQUIREMENT_REASONS = Object.freeze({
   "board:durable": "the Job Board is not durable",
   "board:writable": "the Job Board is not writable",
   "board:artifacts": "profile-scoped artifact writes are not proven",
+  "barrier:durable-admission": "durable pre-start admission is not proven",
+  "barrier:attempt-binding": "pre-start admission is not bound to the exact attempt",
+  "barrier:crash-reconciliation": "crash-unknown reconciliation is not proven",
+  "authorization:principal-binding": "host-derived principal binding is not proven",
+  "authorization:scope-enforcement": "authorization scope enforcement is not proven",
+  "authorization:action-binding": "authorization is not bound to the exact action",
+  "authorization:denial-semantics": "fail-closed authorization denial is not proven",
 })
 
 /** Evaluate concrete evidence against manifest-compatible requirements. */
@@ -121,6 +128,10 @@ function requirementState(descriptor, { evidence, boardState, trust, ownership }
         return boardState[key]
       }
       return undefined
+    case "barrier":
+      return tri(evidence?.barrier?.[key])
+    case "authorization":
+      return tri(evidence?.authorization?.[key])
     default:
       return undefined
   }

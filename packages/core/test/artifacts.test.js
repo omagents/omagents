@@ -1091,3 +1091,259 @@ test("maintenance freezes and flushes the real Board and validates a final scan 
   assert.ok(scans >= 2)
   assert.equal((await fsp.readdir(path.join(root, "artifacts", "objects"))).length, 1)
 })
+
+test("legacy retention and artifact writes serialize on the one profile mutation queue", async (t) => {
+  let releaseRename
+  let markRenameStarted
+  const renameStarted = new Promise((resolve) => {
+    markRenameStarted = resolve
+  })
+  const renameGate = new Promise((resolve) => {
+    releaseRename = resolve
+  })
+  let blockFirstMetadataRename = true
+  const fsImpl = {
+    ...fs.promises,
+    async rename(from, to) {
+      if (
+        blockFirstMetadataRename &&
+        to.endsWith(`${path.sep}artifacts${path.sep}artifacts.json`)
+      ) {
+        blockFirstMetadataRename = false
+        markRenameStarted()
+        await renameGate
+      }
+      return fs.promises.rename(from, to)
+    },
+  }
+  const { store, root, mutationQueue } = await createOwnedSetup(t, { fsImpl })
+  const board = await JobBoard.open({
+    store: new MemoryStore(),
+    profileId: PROFILE,
+    mutationQueue,
+  })
+  const job = board.registerLaunch({
+    host: HOST,
+    hostTaskId: "child-retention",
+    parentSessionId: "parent-1",
+    agent: "explore",
+    description: "Retention queue proof",
+  })
+  board.markTerminal(job.id, { state: "completed" })
+  board.markInjected([job.id])
+  board.acknowledgeInjected("parent-1")
+
+  const writing = store.writeArtifact(
+    jobOwner(job.id),
+    { jobId: job.id, artifactKind: "stdout" },
+    { mediaType: "text/plain", bytes: "queued-artifact" }
+  )
+  await renameStarted
+  assert.strictEqual(board.mutationQueue, store.mutationQueue)
+
+  let pruneSettled = false
+  const pruning = Promise.resolve(board.prune({ maxAcknowledged: 0 })).then((removed) => {
+    pruneSettled = true
+    return removed
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  try {
+    assert.equal(pruneSettled, false, "prune must wait for the admitted artifact write")
+    assert.ok(board.get(job.id), "the Board cannot expose a torn pre-prune/post-prune state")
+    assert.equal(board.snapshot().tombstones.length, 0)
+  } finally {
+    releaseRename()
+  }
+
+  const [ref, removed] = await Promise.all([writing, pruning])
+  assert.equal(removed.length, 1)
+  assert.equal(board.get(job.id), undefined)
+  assert.equal(board.snapshot().tombstones.length, 1)
+  assert.equal((await artifactState(root)).artifacts[ref.id].state, "link_pending")
+})
+
+test("artifact GC refuses active jobs without aborting reservations or deleting objects", async (t) => {
+  const { createArtifactAbandonmentGrant } = await import("../src/artifacts.js")
+  const { store, root, ownership, mutationQueue } = await createOwnedSetup(t)
+  const board = emptyBoard(mutationQueue)
+  const job = board.registerLaunch({
+    host: HOST,
+    hostTaskId: "active-child",
+    parentSessionId: "parent-1",
+    agent: "explore",
+    description: "Active GC gate",
+  })
+  const ref = await store.writeArtifact(
+    jobOwner(job.id),
+    { jobId: job.id, artifactKind: "stdout" },
+    { mediaType: "text/plain", bytes: "active-artifact" }
+  )
+  await store.abandonArtifact(ref.id, {
+    confirmAbandonment: true,
+    grant: createArtifactAbandonmentGrant({
+      host: HOST,
+      profileId: PROFILE,
+      reason: "GC active-job fixture",
+    }),
+  })
+  const reservedWriter = store.createArtifactWriter(
+    jobOwner(job.id),
+    { jobId: job.id, artifactKind: "stderr" },
+    { mediaType: "text/plain" }
+  )
+  await reservedWriter.start()
+
+  const active = await store.reconcileMaintenance({ confirmQuiescent: true, board })
+  assert.equal(active.status, "aborted")
+  assert.equal(active.reason, "active-jobs")
+  assert.equal(active.activeJobs, 1)
+  assert.equal(active.abortedReservations, 0)
+  assert.equal(active.collected, 0)
+  assert.equal(fs.existsSync(path.join(root, "artifacts", "objects", ref.sha256)), true)
+  const duringActive = await artifactState(root)
+  assert.equal(duringActive.artifacts[reservedWriter.artifactId].state, "reserved")
+  await reservedWriter.abort()
+
+  board.markTerminal(job.id, { state: "completed" })
+  const quiescent = await store.reconcileMaintenance({ confirmQuiescent: true, board })
+  assert.equal(quiescent.status, "ok")
+  assert.equal(quiescent.collected, 1)
+  await ownership.close()
+})
+
+test("a runtime torn down during maintenance never reaches physical collection", async (t) => {
+  const { createArtifactAbandonmentGrant } = await import("../src/artifacts.js")
+  const { store, root, ownership, mutationQueue } = await createOwnedSetup(t)
+  const ref = await store.writeArtifact(
+    jobOwner(),
+    { jobId: "job-1", artifactKind: "stdout" },
+    { mediaType: "text/plain", bytes: "close-race" }
+  )
+  await store.abandonArtifact(ref.id, {
+    confirmAbandonment: true,
+    grant: createArtifactAbandonmentGrant({
+      host: HOST,
+      profileId: PROFILE,
+      reason: "GC close-race fixture",
+    }),
+  })
+  const board = emptyBoard(mutationQueue)
+  let releaseFlush
+  let markFlushStarted
+  const flushStarted = new Promise((resolve) => {
+    markFlushStarted = resolve
+  })
+  const flushGate = new Promise((resolve) => {
+    releaseFlush = resolve
+  })
+  board.flush = () => {
+    markFlushStarted()
+    return flushGate
+  }
+
+  const maintenance = store.reconcileMaintenance({ confirmQuiescent: true, board })
+  await flushStarted
+  const closing = store.close()
+  releaseFlush()
+  const outcome = await maintenance.then(
+    () => ({ status: "resolved" }),
+    (error) => error
+  )
+  await closing
+  assert.equal(outcome.code, ARTIFACT_CODES.UNSUPPORTED)
+  assert.equal(fs.existsSync(path.join(root, "artifacts", "objects", ref.sha256)), true)
+  await ownership.close()
+})
+
+test("a non-owner cannot collect even when an object is physically reclaimable", async (t) => {
+  const { createArtifactAbandonmentGrant } = await import("../src/artifacts.js")
+  const { store, root, ownership, mutationQueue } = await createOwnedSetup(t)
+  const ref = await store.writeArtifact(
+    jobOwner(),
+    { jobId: "job-1", artifactKind: "stdout" },
+    { mediaType: "text/plain", bytes: "non-owner-gc" }
+  )
+  await store.abandonArtifact(ref.id, {
+    confirmAbandonment: true,
+    grant: createArtifactAbandonmentGrant({
+      host: HOST,
+      profileId: PROFILE,
+      reason: "GC non-owner fixture",
+    }),
+  })
+  await ownership.close()
+  const contender = createArtifactStore({
+    root: path.join(root, "artifacts"),
+    ownership: {
+      status: "not_owner",
+      admissionOpen: false,
+      assertOwned() {
+        throw new ArtifactStoreError(ARTIFACT_CODES.UNSUPPORTED, "not owner")
+      },
+    },
+    mutationQueue,
+  })
+  await assert.rejects(
+    contender.reconcileMaintenance({
+      confirmQuiescent: true,
+      board: emptyBoard(mutationQueue),
+    }),
+    (error) => error.code === ARTIFACT_CODES.UNSUPPORTED
+  )
+  assert.equal(fs.existsSync(path.join(root, "artifacts", "objects", ref.sha256)), true)
+  await contender.close()
+})
+
+test("close during the final ownership verification still prevents physical GC", async (t) => {
+  const { createArtifactAbandonmentGrant } = await import("../src/artifacts.js")
+  const { store, root, ownership, mutationQueue } = await createOwnedSetup(t)
+  const ref = await store.writeArtifact(
+    jobOwner(),
+    { jobId: "job-1", artifactKind: "stdout" },
+    { mediaType: "text/plain", bytes: "verify-close-race" }
+  )
+  await store.abandonArtifact(ref.id, {
+    confirmAbandonment: true,
+    grant: createArtifactAbandonmentGrant({
+      host: HOST,
+      profileId: PROFILE,
+      reason: "GC verify-close race fixture",
+    }),
+  })
+
+  const originalVerify = ownership.verify.bind(ownership)
+  let verificationCalls = 0
+  let releaseFinalVerification
+  let markFinalVerification
+  const finalVerificationStarted = new Promise((resolve) => {
+    markFinalVerification = resolve
+  })
+  const finalVerificationGate = new Promise((resolve) => {
+    releaseFinalVerification = resolve
+  })
+  ownership.verify = async () => {
+    verificationCalls += 1
+    if (verificationCalls === 4) {
+      markFinalVerification()
+      await finalVerificationGate
+    }
+    return originalVerify()
+  }
+
+  const maintenance = store.reconcileMaintenance({
+    confirmQuiescent: true,
+    board: emptyBoard(mutationQueue),
+  })
+  await finalVerificationStarted
+  const closing = store.close()
+  releaseFinalVerification()
+  const outcome = await maintenance.then(
+    () => ({ status: "resolved" }),
+    (error) => error
+  )
+  await closing
+  assert.equal(verificationCalls, 4)
+  assert.equal(outcome.code, ARTIFACT_CODES.UNSUPPORTED)
+  assert.equal(fs.existsSync(path.join(root, "artifacts", "objects", ref.sha256)), true)
+  await ownership.close()
+})

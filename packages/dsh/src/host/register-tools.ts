@@ -33,6 +33,7 @@ const unsupportedResearchEntry = unsupportedResearchNativeEntry as unknown as (
 
 import {
   appendDshCapabilityDiagnostic,
+  sanitizeHealthDto,
   setDshCapabilityDiagnostics,
   type DshHealth,
 } from "./health.js"
@@ -181,6 +182,7 @@ export function registerDshTools(
               interrupted: { type: "integer", required: true },
               pendingOutcomes: { type: "integer", required: true },
               message: { type: "string" },
+              health: { type: "json", required: true },
               tasks: {
                 type: "array",
                 required: true,
@@ -256,11 +258,14 @@ export function registerDshTools(
           const modelDriven = Boolean((exec as { agent?: unknown } | undefined)?.agent)
           // A host-local dispatch may select a session; a model-driven call is
           // already scoped by its own Agent invocation.
-          return buildStatus(
-            board,
-            invocationFor(board, exec, args.session_id),
-            modelDriven ? {} : { parentSessionId: args.session_id }
-          )
+          return {
+            ...buildStatus(
+              board,
+              invocationFor(board, exec, args.session_id),
+              modelDriven ? {} : { parentSessionId: args.session_id }
+            ),
+            health: health ? sanitizeHealthDto(health) : {},
+          }
         },
       })
       disposers.push(registry.register(definition))

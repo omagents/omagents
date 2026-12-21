@@ -218,7 +218,10 @@ You.com as eligible attempts occur. Choose an explicit provider to opt out.
 ## Diagnostics
 
 Run `omagents-pi-doctor` for installation and MCP diagnostics, adding `--json` for
-structured health output. The standalone doctor/health CLI is read-only and offline by default;
+structured health output. Its `health` map uses `ready`/`degraded`/`unknown` and bounded
+`code`/`reason`/`remediation` diagnostics; unproven capabilities stay `unknown`, and raw
+paths, URIs, and credential values are removed. `parallel_status` exposes the same map.
+The standalone doctor/health CLI is read-only and offline by default;
 no model-invocable diagnostic skill is required. Native background execution, `/ps`,
 `parallel_status`, `cancel_task`, and codegraph through MCP remain directly available without a
 dedicated routing skill.

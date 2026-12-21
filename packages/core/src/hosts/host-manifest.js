@@ -643,7 +643,17 @@ export const HOST_MANIFESTS = Object.freeze(
   }))
 )
 
-const EVIDENCE_SCOPES = new Set(["hook", "activation", "lsp", "os", "trust", "ownership", "board"])
+const EVIDENCE_SCOPES = new Set([
+  "hook",
+  "activation",
+  "lsp",
+  "os",
+  "trust",
+  "ownership",
+  "board",
+  "barrier",
+  "authorization",
+])
 
 function invalid(host, message) {
   throw new HostManifestError(

@@ -1,3 +1,10 @@
+import {
+  defaultHealthRemediation,
+  normalizeHealthDiagnostic,
+  normalizeHealthRecords,
+  sanitizePublicText,
+} from "@omagents/core"
+
 /**
  * Adapter-owned diagnostics.
  *
@@ -14,9 +21,61 @@ const DEFAULT_LIMIT = 32
 /** Stable render order so the footer never flickers between two orders. */
 const SEVERITY_ORDER = Object.freeze({ error: 0, warning: 1, info: 2 })
 
+const CAPABILITY_PREFIXES = Object.freeze([
+  ["ERR_PI_BOARD", "persistence"],
+  ["ERR_PI_TYPED_RESULT", "persistence"],
+  ["ERR_PI_MCP", "mcp"],
+  ["ERR_PI_SKILL", "skills"],
+  ["ERR_PI_LSP", "lsp"],
+  ["ERR_PI_PYTHON", "python"],
+  ["ERR_PI_CHILD_ENV", "child-environment"],
+  ["ERR_PI_REAPING", "process"],
+  ["ERR_PI_RESEARCH", "research"],
+])
+
+const REMEDIATION = Object.freeze({
+  persistence:
+    "Run /ps or parallel_status, stop the other writer or repair configuration access, and then restart Pi.",
+  mcp: "Review Pi MCP configuration with omagents-pi-doctor, correct registration, and restart Pi.",
+  skills:
+    "Reinstall the package through the Pi installer, repeat native resource discovery, and retry the affected skill.",
+  lsp: "Review the workspace LSP configuration and restart the session; OmAgents never downloads a language server.",
+  python:
+    "Install Python 3.11+, retry a Python-dependent skill, and confirm the base with omagents-pi-doctor.",
+  "child-environment":
+    "Keep the restricted child environment; remove implicit loader hooks from the parent launch configuration if they are required explicitly.",
+  process:
+    "Inspect the child outcome with parallel_status and restart Pi before launching replacement work; do not infer descendant reaping.",
+  research:
+    "Inspect the registered run with research_status and reconcile its existing attempt before any retry.",
+})
+
+function capabilityFor(code, options) {
+  if (typeof options.capability === "string" && options.capability.length > 0) {
+    return options.capability
+  }
+  for (const [prefix, capability] of CAPABILITY_PREFIXES) {
+    if (code.startsWith(prefix)) return capability
+  }
+  return "host"
+}
+
+function remediationFor(capability) {
+  return REMEDIATION[capability] ?? defaultHealthRemediation(capability)
+}
+
+function publicMetadata(value, secrets, maxBytes) {
+  const sanitized = normalizeHealthDiagnostic(
+    { code: "HEALTH_METADATA", reason: value },
+    { capability: "host", secrets }
+  ).reason
+  return sanitizePublicText(sanitized, { maxBytes })
+}
+
 export function createDiagnostics({
   limit = DEFAULT_LIMIT,
   now = () => new Date().toISOString(),
+  secrets,
 } = {}) {
   const records = []
   const seen = new Set()
@@ -31,12 +90,28 @@ export function createDiagnostics({
     if (seen.has(code)) return false
     if (records.length >= limit) return false
     seen.add(code)
+    const capability = publicMetadata(capabilityFor(code, options), secrets, 64) || "host"
+    const diagnostic = normalizeHealthDiagnostic(
+      { code, reason: message, remediation: options.remediation },
+      { capability, remediation: remediationFor(capability), secrets }
+    )
+    const severity = ["error", "warning", "info"].includes(options.severity)
+      ? options.severity
+      : "warning"
+    const healthStatus = ["ready", "degraded", "unknown"].includes(options.healthStatus)
+      ? options.healthStatus
+      : severity === "info"
+        ? "unknown"
+        : "degraded"
     records.push({
-      code,
-      message: String(message ?? ""),
-      severity: options.severity ?? "warning",
-      status: options.status,
-      detail: options.detail,
+      ...diagnostic,
+      // Compatibility for adapter-internal readers; public health uses reason.
+      message: diagnostic.reason,
+      capability,
+      healthStatus,
+      severity,
+      status:
+        options.status === undefined ? undefined : publicMetadata(options.status, secrets, 128),
       at: now(),
     })
     return true
@@ -46,9 +121,50 @@ export function createDiagnostics({
     return records.map((entry) => ({ ...entry }))
   }
 
+  /** Canonical health shared with parallel_status and exported doctor evidence. */
+  function health() {
+    const recordsByCapability = {}
+    for (const entry of records) {
+      const current = recordsByCapability[entry.capability]
+      if (!current) {
+        recordsByCapability[entry.capability] = {
+          status: entry.healthStatus,
+          diagnostics: [
+            {
+              code: entry.code,
+              reason: entry.reason,
+              remediation: entry.remediation,
+            },
+          ],
+        }
+        continue
+      }
+      if (entry.healthStatus === "degraded") current.status = "degraded"
+      current.diagnostics.push({
+        code: entry.code,
+        reason: entry.reason,
+        remediation: entry.remediation,
+      })
+    }
+    return normalizeHealthRecords(recordsByCapability, {
+      secrets,
+      remediation: (capability) => remediationFor(capability),
+    })
+  }
+
   /** Compact footer chip; `undefined` means the footer stays clean. */
   function statusText() {
-    const chips = [...new Set(records.map((entry) => entry.status).filter(Boolean))]
+    const chips = [
+      ...new Set(
+        records
+          .map(
+            (entry) =>
+              entry.status ??
+              (entry.healthStatus === "degraded" ? `${entry.capability}: degraded` : undefined)
+          )
+          .filter(Boolean)
+      ),
+    ]
     return chips.length === 0 ? undefined : chips.join(" · ")
   }
 
@@ -60,13 +176,17 @@ export function createDiagnostics({
     )
     return [
       "OmAgents diagnostics for this session:",
-      ...ordered.map((entry) => `- ${entry.code}: ${entry.message}`),
+      ...ordered.map(
+        (entry) =>
+          `- ${entry.capability} ${entry.code}: ${entry.reason}\n  Remediation: ${entry.remediation}`
+      ),
     ].join("\n")
   }
 
   return {
     record,
     list,
+    health,
     statusText,
     describe,
     has: (code) => seen.has(code),

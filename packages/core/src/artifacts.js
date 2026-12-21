@@ -344,27 +344,75 @@ function truncateBytes(value, maxBytes) {
 export function createProfileMutationQueue() {
   const context = new AsyncLocalStorage()
   let tail = Promise.resolve()
+  let pending = 0
   let admissionOpen = true
   let maintenance = false
   const token = Symbol("omagents-profile-mutation-queue")
+
+  function enqueue(operation, { synchronousWhenIdle = false } = {}) {
+    if (context.getStore() === token) {
+      return synchronousWhenIdle ? operation() : Promise.resolve().then(operation)
+    }
+    if (!admissionOpen) {
+      return Promise.reject(
+        new ArtifactStoreError(
+          ARTIFACT_CODES.MAINTENANCE,
+          "The profile mutation queue has stopped admission for maintenance"
+        )
+      )
+    }
+
+    // Legacy Board pruning keeps its historical synchronous return only when
+    // no profile mutation is in flight. A busy queue returns the normal Promise
+    // and serializes the prune behind the admitted artifact/Board operation.
+    if (synchronousWhenIdle && pending === 0) {
+      pending += 1
+      let result
+      try {
+        result = context.run(token, operation)
+      } catch (error) {
+        pending -= 1
+        throw error
+      }
+      if (!result || typeof result.then !== "function") {
+        pending -= 1
+        return result
+      }
+      const run = Promise.resolve(result)
+      tail = run.then(
+        () => {
+          pending -= 1
+        },
+        () => {
+          pending -= 1
+        }
+      )
+      return run
+    }
+
+    pending += 1
+    const run = tail.then(() => context.run(token, operation))
+    tail = run.then(
+      () => {
+        pending -= 1
+      },
+      () => {
+        pending -= 1
+      }
+    )
+    return run
+  }
+
   return {
     run(operation) {
       if (typeof operation !== "function") throw new TypeError("run requires a function")
-      if (context.getStore() === token) return Promise.resolve().then(operation)
-      if (!admissionOpen) {
-        return Promise.reject(
-          new ArtifactStoreError(
-            ARTIFACT_CODES.MAINTENANCE,
-            "The profile mutation queue has stopped admission for maintenance"
-          )
-        )
+      return enqueue(operation)
+    },
+    runSyncWhenIdle(operation) {
+      if (typeof operation !== "function") {
+        throw new TypeError("runSyncWhenIdle requires a function")
       }
-      const run = tail.then(() => context.run(token, operation))
-      tail = run.then(
-        () => undefined,
-        () => undefined
-      )
-      return run
+      return enqueue(operation, { synchronousWhenIdle: true })
     },
     /**
      * Stop new admission, drain every admitted mutation, then run one exclusive
@@ -457,12 +505,16 @@ export function createArtifactStore({
     return queue.run(operation)
   }
 
-  async function assertWritable() {
+  function assertOpenOwner() {
     if (closed) throw unsupported("Artifact store is closed")
     if (ownership.status !== "owned" || ownership.admissionOpen !== true) {
       throw unsupported("This runtime is not the durable profile owner")
     }
     ownership.assertOwned()
+  }
+
+  async function assertWritable() {
+    assertOpenOwner()
     if (typeof ownership.verify === "function") {
       try {
         await ownership.verify()
@@ -470,6 +522,10 @@ export function createArtifactStore({
         throw unsupported("Profile ownership could not be verified", error)
       }
     }
+    // close() or an ownership transition may have completed during verify().
+    // Recheck without another await so the very next operation cannot run
+    // under a stale writable decision.
+    assertOpenOwner()
   }
 
   async function loadState() {
@@ -1283,6 +1339,7 @@ export function createArtifactStore({
             recordDiagnostic(aborted.code, `Artifact GC aborted: ${error.message}`)
             return aborted
           }
+          await assertWritable()
 
           let snapshot
           try {
@@ -1304,6 +1361,10 @@ export function createArtifactStore({
             return aborted
           }
 
+          const activeJobs = snapshot.jobs.filter(
+            (job) => job.executionState === "running" || job.executionState === "cancelling"
+          )
+
           const live = new Set()
           for (const job of snapshot.jobs) {
             for (const artifact of resultArtifacts(job)) live.add(artifact.id)
@@ -1318,11 +1379,6 @@ export function createArtifactStore({
           let rolledForward = 0
 
           for (const record of Object.values(next.artifacts)) {
-            if (record.state === "reserved") {
-              await abortRecord(next, record.artifactId)
-              abortedReservations += 1
-              continue
-            }
             if (record.state === "link_pending" && live.has(record.artifactId)) {
               record.state = "referenced"
               record.referencedAt = store.now()
@@ -1330,6 +1386,33 @@ export function createArtifactStore({
               record.revision = (record.revision ?? 1) + 1
               rolledForward += 1
             }
+          }
+
+          // Rolling a proven live Board reference forward is safe recovery, not
+          // reclamation. Active jobs defer every destructive action: reserved
+          // writers stay intact and no object is unlinked until a later window.
+          if (activeJobs.length > 0) {
+            await persist(next)
+            const aborted = {
+              status: "aborted",
+              code: ARTIFACT_CODES.GC_ABORTED,
+              reason: "active-jobs",
+              activeJobs: activeJobs.length,
+              abortedReservations: 0,
+              rolledForward,
+              collected: 0,
+            }
+            recordDiagnostic(
+              aborted.code,
+              "Artifact GC aborted because the Board still has active jobs"
+            )
+            return aborted
+          }
+
+          for (const record of Object.values(next.artifacts)) {
+            if (record.state !== "reserved") continue
+            await abortRecord(next, record.artifactId)
+            abortedReservations += 1
           }
 
           for (const record of Object.values(next.artifacts)) {
@@ -1374,6 +1457,9 @@ export function createArtifactStore({
             return aborted
           }
 
+          // A close or ownership loss after the scan must stop before metadata
+          // claims reclamation or any physical object is unlinked.
+          await assertWritable()
           await persist(next)
           const collectedObjects = new Set()
           for (const record of Object.values(next.artifacts)) {
@@ -1386,6 +1472,7 @@ export function createArtifactStore({
             )
             if (inUse) continue
             if (!collectedObjects.has(record.objectName)) {
+              await assertWritable()
               await fsImpl.rm(objectPathFor(record.objectName), { force: true })
               collectedObjects.add(record.objectName)
             }
@@ -1407,6 +1494,7 @@ export function createArtifactStore({
           )
           for (const name of names) {
             if (known.has(name)) continue
+            await assertWritable()
             await fsImpl.rm(join(objectsDirectory, name), { force: true })
             collected += 1
           }

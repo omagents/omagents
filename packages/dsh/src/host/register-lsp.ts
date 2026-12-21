@@ -6,6 +6,7 @@ import { defineTool } from "@deepseek-ai/dsh-tools"
 import {
   createInvocationContext,
   createLspEngine,
+  createLspEnginePool,
   evaluateEvidence,
   lspFailurePayload,
   resolveLspConfig,
@@ -18,6 +19,7 @@ const makeInvocation = createInvocationContext as unknown as (
   options: Record<string, unknown>
 ) => any
 const makeEngine = createLspEngine as unknown as (options: Record<string, unknown>) => any
+const makeEnginePool = createLspEnginePool as unknown as (options?: Record<string, unknown>) => any
 const resolveConfig = resolveLspConfig as unknown as (options: Record<string, unknown>) => any
 const failure = lspFailurePayload as unknown as (
   action: string,
@@ -134,6 +136,8 @@ export interface DshLspOptions {
     invocation: unknown
     engine: unknown
   }) => unknown | Promise<unknown>
+  /** Test/embedded-host pool bounds; production defaults come from Core. */
+  enginePoolLimits?: { maxEngines?: number; idleMs?: number }
 }
 
 function errorMessage(error: unknown): string {
@@ -222,8 +226,9 @@ export function registerDshLsp(
   // No resolvable server: no tool, no engine, no process.
   if (!probe || probe.servers.length === 0) return () => {}
 
-  const engines = new Map<string, { generation: string; engine: any }>()
-  const replacements = new Map<string, Promise<void>>()
+  // Core owns the bounded per-root registry, per-generation replacement, and
+  // every language-server disposal. Leases prevent active-call eviction.
+  const enginePool = makeEnginePool(options.enginePoolLimits)
   const disposers: Array<() => void> = []
   let capabilityFiber: ReturnType<Context["inject"]> | undefined
   let activeCleanup: (() => void) | undefined
@@ -240,34 +245,7 @@ export function registerDshLsp(
     }
   }
 
-  function disposeEngine(engine: any): Promise<void> {
-    return Promise.resolve()
-      .then(() => engine.dispose())
-      .catch(() => {})
-  }
-
-  /**
-   * Serialize engine replacement per canonical root. Every await is followed by
-   * a disposal recheck, so a reload racing a reload (or a disposal) can neither
-   * create a second engine for one root nor resurrect a disposed one.
-   */
-  function engineFor(root: string, action: string) {
-    const previous = replacements.get(root) ?? Promise.resolve()
-    const attempt = previous.then(
-      () => resolveEngine(root, action),
-      () => resolveEngine(root, action)
-    )
-    const settled = attempt.then(
-      () => {},
-      () => {}
-    )
-    replacements.set(root, settled)
-    return attempt.finally(() => {
-      if (replacements.get(root) === settled) replacements.delete(root)
-    })
-  }
-
-  async function resolveEngine(root: string, action: string) {
+  async function engineFor(root: string, action: string) {
     if (disposed) {
       return { refusal: failure(action, "server_error", "the LSP engine is disposed") }
     }
@@ -288,38 +266,36 @@ export function registerDshLsp(
         ),
       }
     }
-    const existing = engines.get(root)
-    if (existing && existing.generation === resolved.generation) return { engine: existing.engine }
-    if (existing) {
-      engines.delete(root)
-      await disposeEngine(existing.engine)
-      if (disposed) {
-        return { refusal: failure(action, "server_error", "the LSP engine is disposed") }
-      }
-    }
-    const current = engines.get(root)
-    if (current && current.generation === resolved.generation) return { engine: current.engine }
-    let engine
+    let lease
     try {
-      engine = makeEngine({
+      lease = await enginePool.acquire({
         root,
-        servers: resolved.servers,
-        env: { base: env },
-        evidence: evidenceFor(),
-        config: resolved.config,
+        generation: resolved.generation,
+        createEngine: () => {
+          const engine = makeEngine({
+            root,
+            servers: resolved.servers,
+            env: { base: env },
+            evidence: evidenceFor(),
+            config: resolved.config,
+          })
+          // Startup reconciliation classifies durable journals without
+          // replaying a mutation or notification; it never blocks the call.
+          void Promise.resolve(engine.recoveryOnStartup()).catch(() => {})
+          return engine
+        },
       })
-    } catch {
-      return { refusal: failure(action, "server_error", "the LSP engine is unavailable") }
+    } catch (error) {
+      const code = (error as { code?: unknown })?.code === "capacity" ? "capacity" : "server_error"
+      const message =
+        code === "capacity" ? errorMessage(error) : "the LSP engine is unavailable or disposed"
+      return { refusal: failure(action, code, message) }
     }
     if (disposed) {
-      await disposeEngine(engine)
+      await lease.release()
       return { refusal: failure(action, "server_error", "the LSP engine is disposed") }
     }
-    // Startup reconciliation classifies durable journals without replaying a
-    // mutation or notification; it never blocks the call.
-    void Promise.resolve(engine.recoveryOnStartup()).catch(() => {})
-    engines.set(root, { generation: resolved.generation, engine })
-    return { engine }
+    return { engine: lease.engine, release: lease.release }
   }
 
   const activate = (inner: Context): (() => void) => {
@@ -366,41 +342,46 @@ export function registerDshLsp(
               { reason: "workspace-root-unproven" }
             )
           }
-          const { engine, refusal } = await engineFor(root, action)
+          const { engine, release, refusal } = await engineFor(root, action)
           if (!engine) return refusal
           if (disposed) {
+            await release()
             return failure(action, "server_error", "the LSP engine is disposed")
           }
-          const isSubagent = agent?.session?.header?.origin === "subagent"
-          let invocation
           try {
-            invocation = makeInvocation({
-              principal: {
-                host: "dsh",
-                profileId,
-                sessionId,
-                kind: isSubagent ? "subagent" : "local",
-              },
-              scope: { host: "dsh", profileId, parentSessionId: sessionId },
-              trustedRoot: root,
-            })
-          } catch {
-            return failure(
-              action,
-              "unauthorized",
-              "the workspace cannot be authorized for this session"
-            )
-          }
-          let grant
-          if (typeof options.grantProvider === "function") {
+            const isSubagent = agent?.session?.header?.origin === "subagent"
+            let invocation
             try {
-              grant = await options.grantProvider({ request: args, exec, invocation, engine })
+              invocation = makeInvocation({
+                principal: {
+                  host: "dsh",
+                  profileId,
+                  sessionId,
+                  kind: isSubagent ? "subagent" : "local",
+                },
+                scope: { host: "dsh", profileId, parentSessionId: sessionId },
+                trustedRoot: root,
+              })
             } catch {
-              grant = undefined
+              return failure(
+                action,
+                "unauthorized",
+                "the workspace cannot be authorized for this session"
+              )
             }
+            let grant
+            if (typeof options.grantProvider === "function") {
+              try {
+                grant = await options.grantProvider({ request: args, exec, invocation, engine })
+              } catch {
+                grant = undefined
+              }
+            }
+            const signal = exec?.signal instanceof AbortSignal ? exec.signal : undefined
+            return await engine.execute(args ?? {}, { invocation, signal, grant })
+          } finally {
+            await release()
           }
-          const signal = exec?.signal instanceof AbortSignal ? exec.signal : undefined
-          return engine.execute(args ?? {}, { invocation, signal, grant })
         },
       })
       disposers.push(registry.register(definition))
@@ -434,11 +415,12 @@ export function registerDshLsp(
     activeCleanup?.()
     lspDiagnostics.length = 0
     publishDiagnostics()
-    const pending = [...engines.values()]
-    engines.clear()
-    for (const entry of pending) {
-      void disposeEngine(entry.engine)
-    }
+    void Promise.resolve(enginePool.dispose()).catch((error: unknown) => {
+      report(
+        "ERR_DSH_LSP_DISPOSAL",
+        `Unable to dispose the LSP engine pool: ${errorMessage(error)}`
+      )
+    })
     try {
       const capabilityDisposal = capabilityFiber?.dispose()
       if (capabilityDisposal) {

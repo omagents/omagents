@@ -329,10 +329,15 @@ test("health is sanitized, bounded, and denied to an unapproved remote principal
     authorizeScope: () => true,
   })
   const sanitized = await sanitizedRemote.getHealth()
-  assert.deepEqual(Object.keys(sanitized.persistence.diagnostics[0]).sort(), ["code", "message"])
-  assert.equal(sanitized.persistence.diagnostics[0].message.includes("/home/secret"), false)
-  assert.equal(sanitized.persistence.diagnostics[0].message.includes("sup3r-s3cret-token"), false)
-  assert.equal(sanitized.persistence.diagnostics[0].message.includes("api.example.com"), false)
+  assert.deepEqual(Object.keys(sanitized.persistence.diagnostics[0]).sort(), [
+    "code",
+    "reason",
+    "remediation",
+  ])
+  assert.equal(sanitized.persistence.diagnostics[0].reason.includes("/home/secret"), false)
+  assert.equal(sanitized.persistence.diagnostics[0].reason.includes("sup3r-s3cret-token"), false)
+  assert.equal(sanitized.persistence.diagnostics[0].reason.includes("api.example.com"), false)
+  assert.equal(sanitized.persistence.diagnostics[0].remediation.length > 0, true)
   assert.equal(JSON.stringify(sanitized).includes("stack text"), false)
   assert.equal(JSON.stringify(sanitized).includes("raw"), false)
 

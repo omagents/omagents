@@ -2465,23 +2465,8 @@ export class JobBoard {
       throw new RangeError("maxAcknowledged must be a non-negative integer")
     }
 
-    // Legacy parents keep their historical synchronous contract: planning,
-    // installation, and notification complete before return, and persistence is
-    // handed to the serialized store tail. No asynchronous mutation can
-    // interleave inside this synchronous block.
-    if (!this.#requiresCandidateQueue()) {
-      const { snapshot, removed, changed } = this.#createRetentionPlan(maxAcknowledged)
-      if (!changed) return removed
-      this.#installCandidateSnapshot(snapshot)
-      this.#persist(snapshot)
-      for (const listener of [...this.#listeners]) listener({ revision: this.#revision })
-      return removed
-    }
-
-    return this.#mutationQueue.run(async () => {
-      this.#assertOpen()
-      this.#assertCandidateWritable()
-      return this.#enqueueCandidate(async () => {
+    const pruneCandidate = () =>
+      this.#enqueueCandidate(async () => {
         this.#assertOpen()
         this.#assertCandidateWritable()
         const { snapshot, removed, changed } = this.#createRetentionPlan(maxAcknowledged)
@@ -2489,6 +2474,27 @@ export class JobBoard {
         await this.#commitCandidate(snapshot)
         return removed
       })
+
+    // Legacy parents retain their synchronous return when the shared profile
+    // queue is idle. If an artifact/Board mutation is already admitted, the
+    // same call returns a Promise and runs only after that mutation settles.
+    if (!this.#requiresCandidateQueue()) {
+      return this.#mutationQueue.runSyncWhenIdle(() => {
+        this.#assertOpen()
+        if (this.#requiresCandidateQueue()) return pruneCandidate()
+        const { snapshot, removed, changed } = this.#createRetentionPlan(maxAcknowledged)
+        if (!changed) return removed
+        this.#installCandidateSnapshot(snapshot)
+        this.#persist(snapshot)
+        for (const listener of [...this.#listeners]) listener({ revision: this.#revision })
+        return removed
+      })
+    }
+
+    return this.#mutationQueue.run(async () => {
+      this.#assertOpen()
+      this.#assertCandidateWritable()
+      return pruneCandidate()
     })
   }
 

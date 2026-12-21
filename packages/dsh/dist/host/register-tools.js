@@ -6,7 +6,7 @@ const buildStatus = buildScopedJobStatus;
 const projectJob = view;
 const sanitizeText = sanitizePublicText;
 const unsupportedResearchEntry = unsupportedResearchNativeEntry;
-import { appendDshCapabilityDiagnostic, setDshCapabilityDiagnostics, } from "./health.js";
+import { appendDshCapabilityDiagnostic, sanitizeHealthDto, setDshCapabilityDiagnostics, } from "./health.js";
 /** Project one record through the shared Core view, or report it invisible. */
 function projectOrUndefined(project, job, invocation, board) {
     try {
@@ -129,6 +129,7 @@ export function registerDshTools(ctx, board, tracker, health, artifacts) {
                             interrupted: { type: "integer", required: true },
                             pendingOutcomes: { type: "integer", required: true },
                             message: { type: "string" },
+                            health: { type: "json", required: true },
                             tasks: {
                                 type: "array",
                                 required: true,
@@ -204,7 +205,10 @@ export function registerDshTools(ctx, board, tracker, health, artifacts) {
                     const modelDriven = Boolean(exec?.agent);
                     // A host-local dispatch may select a session; a model-driven call is
                     // already scoped by its own Agent invocation.
-                    return buildStatus(board, invocationFor(board, exec, args.session_id), modelDriven ? {} : { parentSessionId: args.session_id });
+                    return {
+                        ...buildStatus(board, invocationFor(board, exec, args.session_id), modelDriven ? {} : { parentSessionId: args.session_id }),
+                        health: health ? sanitizeHealthDto(health) : {},
+                    };
                 },
             });
             disposers.push(registry.register(definition));

@@ -1,4 +1,5 @@
 import { repairDoctor, runDoctor } from "./engine.js"
+import { sanitizePublicText } from "../public-error.js"
 
 export const DOCTOR_CLI_USAGE =
   "Options: --json --deep --online --subagents --timeout-ms <ms> --repair --yes --help --version"
@@ -76,7 +77,7 @@ export async function runDoctorCli({
   try {
     options = parseDoctorArgs(argv, { allowRuntimeHealth })
   } catch (error) {
-    stderr(`[omagents] ${error.message}\n`)
+    stderr(`[omagents] ${sanitizePublicText(error.message)}\n`)
     return 1
   }
   if (options.help) {
@@ -119,7 +120,7 @@ export async function runDoctorCli({
       ? 2
       : 0
   } catch (error) {
-    stderr(`[omagents] ${error?.message ?? String(error)}\n`)
+    stderr(`[omagents] ${sanitizePublicText(error?.message ?? String(error))}\n`)
     return 1
   } finally {
     if (handleSignals) {

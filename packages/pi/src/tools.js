@@ -115,7 +115,7 @@ function cancellationText(job) {
  * own child process and returns the Job Board ID immediately, so independent
  * lanes can run concurrently from one assistant message.
  */
-export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimers }) {
+export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimers, diagnostics }) {
   if (typeof pi?.registerTool !== "function") return []
 
   pi.registerTool({
@@ -173,7 +173,13 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
       try {
         board = await ensureBoard()
       } catch (failure) {
-        return boardUnavailableResult(core, failure)
+        const result = boardUnavailableResult(core, failure)
+        const health = diagnostics?.health?.() ?? {}
+        result.details.health = health
+        if (Object.keys(health).length > 0) {
+          result.content[0].text += `\n\nCapability health:\n${JSON.stringify(health, null, 2)}`
+        }
+        return result
       }
       const parentSessionId = sessionIdFrom(ctx, getSessionId())
       const invocation = invocationFor(core, board, parentSessionId)
@@ -196,17 +202,23 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
         owner: board.owner ?? null,
         ...(board.persistence === "isolated"
           ? {
-              reason: board.lockError?.message ?? "another Pi process owns the profile Job Board",
+              reason:
+                typeof core.sanitizePublicText === "function"
+                  ? core.sanitizePublicText(
+                      board.lockError?.message ?? "another Pi process owns the profile Job Board"
+                    )
+                  : "the profile Job Board is unavailable or owned by another Pi process",
             }
           : {}),
       }
+      const health = diagnostics?.health?.() ?? {}
       return textResult(
         JSON.stringify(
-          { ...status, capabilities: board.capabilities ?? null, persistence },
+          { ...status, capabilities: board.capabilities ?? null, persistence, health },
           null,
           2
         ),
-        { ...status, persistence }
+        { ...status, persistence, health }
       )
     },
   })

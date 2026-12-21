@@ -48,7 +48,7 @@ test("lifecycle corpus validates against the versioned schema", async (t) => {
   assert.doesNotThrow(() => validateAgainstSchema(corpus, schema))
   const loaded = loadLifecycleCases({ root: ROOT })
   assert.equal(loaded.schemaVersion, 1)
-  assert.equal(loaded.cases.length, 15)
+  assert.equal(loaded.cases.length, 18)
   const ids = loaded.cases.map((entry) => entry.id)
   assert.equal(new Set(ids).size, ids.length, "case ids must be unique")
 })
@@ -68,6 +68,8 @@ test("the corpus covers startup, settlement, cancel, reaping, restart, watch, ov
     "snapshot-schema-rejection",
     "authorization-violation",
     "cache-evidence",
+    "core-retention-queue",
+    "core-artifact-gc-quiescence",
   ]) {
     assert.ok(scenarios.has(scenario), `missing core scenario ${scenario}`)
   }
@@ -75,6 +77,7 @@ test("the corpus covers startup, settlement, cancel, reaping, restart, watch, ov
     entry.suite.startsWith("lsp-")
   )
   assert.deepEqual(lsp.map((entry) => entry.suite).sort(), [
+    "lsp-navigation",
     "lsp-navigation",
     "lsp-navigation",
     "lsp-recovery",
@@ -111,14 +114,14 @@ test("default core suite runs every sample, passes at first attempt, and emits t
 
   assert.equal(summary.passed, true, JSON.stringify(summary.counts))
   assert.equal(summary.outcome, "passed")
-  assert.equal(summary.executed, 11)
-  assert.equal(summary.applicable, 11)
+  assert.equal(summary.executed, 13)
+  assert.equal(summary.applicable, 13)
   assert.equal(summary.suite, "core")
   assert.equal(summary.counts.fail, 0)
   assert.equal(summary.counts.unproven, 0)
   assert.ok(
-    summary.counts.pass >= 11,
-    `expected at least 11 core passes, got ${summary.counts.pass}`
+    summary.counts.pass >= 13,
+    `expected at least 13 core passes, got ${summary.counts.pass}`
   )
 
   for (const result of summary.results) {
@@ -211,7 +214,7 @@ test("LSP suites follow their owning implementation", async (t) => {
 
   const summary = await runLifecycleEval({ root: ROOT, suite: "all", output, echo: false })
   assert.equal(summary.passed, true, "Task 10 activates the recovery suite")
-  assert.equal(summary.counts.pass, 15, "11 core + 2 navigation + 2 recovery samples")
+  assert.equal(summary.counts.pass, 18, "13 core + 3 navigation + 2 recovery samples")
   assert.equal(summary.counts.unproven, 0)
   for (const result of summary.results.filter((entry) => entry.suite === "lsp-navigation")) {
     assert.equal(result.validity.status, "pass")
@@ -229,7 +232,7 @@ test("LSP suites follow their owning implementation", async (t) => {
     echo: false,
   })
   assert.equal(navigationOnly.passed, true)
-  assert.equal(navigationOnly.counts.pass, 2)
+  assert.equal(navigationOnly.counts.pass, 3)
 })
 
 test("suite activation follows the owning implementation, not a version claim", async () => {
@@ -390,7 +393,7 @@ test("host filtering cannot hide an unavailable selected suite", async (t) => {
   assert.equal(navigation.status, 1, "an available suite with no applicable host is not proven")
   const navigationSummary = readJson(path.join(output, "navigation", "summary.json"))
   assert.equal(navigationSummary.outcome, "not-proven")
-  assert.equal(navigationSummary.counts.skipped, 2)
+  assert.equal(navigationSummary.counts.skipped, 3)
   assert.equal(navigationSummary.executed, 0)
 })
 
@@ -520,7 +523,7 @@ test("skipped and unproven metrics use the process-lifetime RSS high-water mark"
       echo: false,
     })
     assert.equal(skipped.outcome, "not-proven")
-    assert.equal(skipped.results.length, 11)
+    assert.equal(skipped.results.length, 13)
     for (const result of skipped.results) {
       assert.equal(result.validity.status, "skipped", result.caseId)
       assert.equal(

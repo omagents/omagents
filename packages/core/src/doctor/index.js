@@ -13,6 +13,16 @@ export {
 } from "./catalog.js"
 export { doctorHelp, DOCTOR_CLI_USAGE, parseDoctorArgs, runDoctorCli } from "./cli.js"
 export {
+  defaultHealthRemediation,
+  healthFromDoctorChecks,
+  HEALTH_LIMITS,
+  HEALTH_STATUSES,
+  normalizeHealthDiagnostic,
+  normalizeHealthRecord,
+  normalizeHealthRecords,
+  resolveDoctorHealth,
+} from "../health.js"
+export {
   DOCTOR_SCHEMA_VERSION,
   DOCTOR_STATUSES,
   repairDoctor,

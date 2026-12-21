@@ -132,10 +132,6 @@ export default function omagentsPiExtension(pi, options = {}) {
     )
   }
 
-  function ownerLabel(board) {
-    return board?.owner?.pid ? `another Pi process (pid ${board.owner.pid})` : "another process"
-  }
-
   function ensureBoard() {
     if (isSubagent) return Promise.resolve(undefined)
     // A newer durable snapshot is not corrupt and cannot be adopted: the
@@ -434,6 +430,7 @@ export default function omagentsPiExtension(pi, options = {}) {
       ensureBoard,
       getSessionId: () => activeSessionId,
       waitTimers: options.waitTimers,
+      diagnostics,
     })
     research?.registerTools(pi)
 
@@ -448,9 +445,8 @@ export default function omagentsPiExtension(pi, options = {}) {
             if (board && parentSessionId) {
               text = board.snapshotText(parentSessionId)
               if (board.persistence === "isolated") {
-                text += board.lockError
-                  ? `\n\nIn-memory Job Board: ${board.lockPath} is unavailable (${board.lockError.message}), so these jobs are not persisted.`
-                  : `\n\nIn-memory Job Board: ${board.lockPath} is owned by ${ownerLabel(board)}, so these jobs are not persisted.`
+                text +=
+                  "\n\nIn-memory Job Board: the profile lock is unavailable or owned by another writer, so these jobs are not persisted; see the persistence capability health below."
               }
             }
           } catch (error) {

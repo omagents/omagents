@@ -2,11 +2,14 @@ export type DshDoctorStatus = "pass" | "warn" | "fail" | "unavailable" | "not_ch
 
 export interface DshHealthDiagnostic {
   code: string
-  message: string
+  reason: string
+  remediation: string
+  /** Legacy input alias; canonical doctor and health output uses reason. */
+  message?: string
 }
 
 export interface DshHealthRecord {
-  status: "ready" | "degraded"
+  status: "ready" | "degraded" | "unknown"
   diagnostics: readonly DshHealthDiagnostic[]
 }
 
@@ -42,6 +45,7 @@ export interface DshDoctorReport {
   coreVersion: string
   checks: DshDoctorCheck[]
   diagnostics: DshDoctorDiagnostic[]
+  health: Record<string, DshHealthRecord>
 }
 
 export interface DshDoctorProbeContext {

@@ -42,11 +42,13 @@ test("describe orders errors before warnings and stays bounded", () => {
   diagnostics.record("ERR_OVERFLOW", "dropped")
 
   assert.equal(diagnostics.has("ERR_OVERFLOW"), false)
-  assert.deepEqual(diagnostics.describe().split("\n"), [
-    "OmAgents diagnostics for this session:",
-    "- ERR_ERROR: failed",
-    "- ERR_WARN: warned",
-  ])
+  const lines = diagnostics.describe().split("\n")
+  assert.equal(lines[0], "OmAgents diagnostics for this session:")
+  assert.match(lines[1], /^- host ERR_ERROR: failed/)
+  assert.match(lines[2], /^  Remediation: /)
+  assert.match(lines[3], /^- host ERR_WARN: warned/)
+  assert.match(lines[4], /^  Remediation: /)
+  assert.equal(lines.length, 5)
 })
 
 test("clear resets both the records and the deduplication set", () => {
@@ -58,4 +60,70 @@ test("clear resets both the records and the deduplication set", () => {
   assert.equal(diagnostics.statusText(), undefined)
   assert.equal(diagnostics.record("ERR_A", "second"), true)
   assert.match(diagnostics.describe(), /ERR_A: second/)
+})
+
+test("health localizes sanitized causes and remediation through every diagnostic channel", () => {
+  const secret = "pi-health-secret"
+  const diagnostics = createDiagnostics({ secrets: [secret] })
+
+  diagnostics.record(
+    "ERR_PI_BOARD_UNWRITABLE",
+    `Could not open /home/alice/.pi/job-board.lock after fetching https://example.test/help?token=${secret}; Bearer ${secret}`,
+    {
+      status: "board: in-memory",
+      remediation: "Repair configuration permissions or stop the other writer, then restart Pi.",
+    }
+  )
+
+  const health = diagnostics.health()
+  assert.equal(health.persistence.status, "degraded")
+  assert.deepEqual(Object.keys(health.persistence.diagnostics[0]), [
+    "code",
+    "reason",
+    "remediation",
+  ])
+  assert.match(health.persistence.diagnostics[0].remediation, /restart Pi/)
+  assert.match(diagnostics.statusText(), /board: in-memory/)
+  assert.match(diagnostics.describe(), /persistence/)
+  assert.match(diagnostics.describe(), /Remediation:/)
+  const serialized = JSON.stringify({ health, description: diagnostics.describe() })
+  for (const sensitive of [secret, "/home/alice", "https://", "example.test"]) {
+    assert.equal(serialized.includes(sensitive), false, serialized)
+  }
+})
+
+test("custom diagnostic metadata cannot smuggle paths, URIs, or secrets", () => {
+  const secret = "pi-metadata-secret"
+  const diagnostics = createDiagnostics({ secrets: [secret] })
+
+  diagnostics.record("ERR_CUSTOM", "A capability failed", {
+    capability: `/home/alice/${secret}`,
+    status: `${secret} https://example.test/${secret}`,
+    severity: secret,
+    healthStatus: secret,
+  })
+
+  const serialized = JSON.stringify({
+    list: diagnostics.list(),
+    health: diagnostics.health(),
+    chip: diagnostics.statusText(),
+    description: diagnostics.describe(),
+  })
+  for (const sensitive of [secret, "/home/alice", "https://", "example.test"]) {
+    assert.equal(serialized.includes(sensitive), false, serialized)
+  }
+})
+
+test("information remains unknown while an unlabeled degradation gets a capability chip", () => {
+  const diagnostics = createDiagnostics()
+
+  diagnostics.record("ERR_PI_CHILD_ENV_REDACTED", "Loader hooks were removed", {
+    severity: "info",
+  })
+  assert.equal(diagnostics.health()["child-environment"].status, "unknown")
+  assert.equal(diagnostics.statusText(), undefined)
+
+  diagnostics.record("ERR_PI_SKILL_DISCOVERY", "A skill could not be discovered")
+  assert.equal(diagnostics.health().skills.status, "degraded")
+  assert.match(diagnostics.statusText(), /skills: degraded/)
 })

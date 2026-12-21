@@ -31,6 +31,32 @@ import {
 
 const PACKAGE = "@omagents/omagents-pi"
 
+const HEALTH_CHECK_IDS = Object.freeze({
+  host: "registration",
+  persistence: "board",
+  skills: "skills",
+  mcp: "mcp.route",
+  python: "python",
+  lsp: "registration",
+  process: "registration",
+  research: "registration",
+  "child-environment": "registration",
+})
+
+function runtimeDiagnostics(runtimeHealth) {
+  if (!runtimeHealth || typeof runtimeHealth !== "object" || Array.isArray(runtimeHealth)) {
+    return []
+  }
+  return Object.entries(runtimeHealth).flatMap(([capability, record]) =>
+    (Array.isArray(record?.diagnostics) ? record.diagnostics : []).map((entry) => ({
+      checkId: HEALTH_CHECK_IDS[capability] ?? null,
+      code: entry?.code ?? "PI_HEALTH_DIAGNOSTIC",
+      message: entry?.reason ?? entry?.message ?? String(entry),
+      remediation: entry?.remediation,
+    }))
+  )
+}
+
 function exactPackageSource(value) {
   if (typeof value !== "string" || !value.startsWith("npm:")) return false
   const spec = value.slice(4)
@@ -435,7 +461,9 @@ export function createPiDoctorAdapter(options = {}) {
     mcpSource: usesResolvedMcp ? "resolved_defaults" : "injected_config",
     mcpEffectiveKnown: !usesResolvedMcp && registrationState.registered,
     probes: { ...defaultProbes, ...(options.probes ?? {}) },
-    diagnostics: options.diagnostics ?? [],
+    health: options.runtimeHealth,
+    healthCheckIds: HEALTH_CHECK_IDS,
+    diagnostics: [...runtimeDiagnostics(options.runtimeHealth), ...(options.diagnostics ?? [])],
     ...(options.repair ? { repair: options.repair } : {}),
   }
 }

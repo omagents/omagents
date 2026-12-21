@@ -16,7 +16,7 @@ import {
   JobBoard,
 } from "@omagents/core"
 
-import { createHealthRecords } from "../dist/host/health.js"
+import { createHealthRecords, setDshCapabilityDiagnostics } from "../dist/host/health.js"
 import { registerDshCommands } from "../dist/host/register-commands.js"
 import { registerDshTools } from "../dist/host/register-tools.js"
 
@@ -116,6 +116,13 @@ test("parallel_status returns canonical read-only Core JSON alongside cancellati
   const registry = createToolRegistry()
   const health = healthyRecords()
   const dispose = registerDshTools({ tools: registry }, board, undefined, health)
+  setDshCapabilityDiagnostics(health, "mcp", [
+    {
+      code: "ERR_DSH_MCP_REGISTRATION",
+      message: "The native MCP registry rejected the route.",
+      remediation: "Correct the MCP route and reload native registration.",
+    },
+  ])
 
   assert.deepEqual(
     [...registry.definitions.keys()],
@@ -153,6 +160,14 @@ test("parallel_status returns canonical read-only Core JSON alongside cancellati
   assert.equal(scoped.running, 1)
   assert.equal(scoped.completed, 1)
   assert.equal(scoped.pendingOutcomes, 1)
+  assert.equal(scoped.health.mcp.status, "degraded")
+  assert.deepEqual(scoped.health.mcp.diagnostics, [
+    {
+      code: "ERR_DSH_MCP_REGISTRATION",
+      reason: "The native MCP registry rejected the route.",
+      remediation: "Correct the MCP route and reload native registration.",
+    },
+  ])
   assert.equal(scoped.tasks.find((job) => job.id === running.id).elapsedSeconds, 5)
   assert.equal(scoped.tasks.find((job) => job.id === finished.id).resultPreview, "done")
   assert.deepEqual(validateJsonSchemaValue(definition.output.schema, scoped), [])
@@ -199,6 +214,13 @@ test("/ps reads the calling session's Board directly without creating a model me
   t.after(() => root.fiber.dispose())
   const health = healthyRecords()
   const dispose = registerDshCommands(root, board, health)
+  setDshCapabilityDiagnostics(health, "mcp", [
+    {
+      code: "ERR_DSH_MCP_REGISTRATION",
+      message: "The native MCP registry rejected the route.",
+      remediation: "Correct the MCP route and reload native registration.",
+    },
+  ])
   const agent = { id: "parent-1", session: { id: "parent-1" }, promptCalls: [] }
   const revision = board.revision
 
@@ -210,6 +232,9 @@ test("/ps reads the calling session's Board directly without creating a model me
   assert.match(result.text, new RegExp(current.alias))
   assert.match(result.text, /Current session work/)
   assert.doesNotMatch(result.text, /Other session/)
+  assert.match(result.text, /mcp ERR_DSH_MCP_REGISTRATION/)
+  assert.match(result.text, /The native MCP registry rejected the route/)
+  assert.match(result.text, /Remediation: Correct the MCP route and reload native registration/)
   assert.equal(agent.promptCalls.length, 0)
   assert.equal(board.revision, revision)
   assert.equal(current.notificationState, undefined)

@@ -1,8 +1,18 @@
 import { buildPsText, createInvocationContext } from "@omagents/core";
-import { appendDshCapabilityDiagnostic, setDshCapabilityDiagnostics, } from "./health.js";
+import { appendDshCapabilityDiagnostic, sanitizeHealthDto, setDshCapabilityDiagnostics, } from "./health.js";
 const makeInvocation = createInvocationContext;
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
+}
+function healthDescription(health) {
+    if (!health)
+        return "";
+    const projected = sanitizeHealthDto(health);
+    const lines = Object.entries(projected).flatMap(([capability, record]) => record.diagnostics.flatMap((diagnostic) => [
+        `- ${capability} ${diagnostic.code}: ${diagnostic.reason}`,
+        `  Remediation: ${diagnostic.remediation}`,
+    ]));
+    return lines.length === 0 ? "" : `\n\nOmAgents capability health:\n${lines.join("\n")}`;
 }
 /** Register a direct human command; its handler never creates a model prompt or message. */
 export function registerDshCommands(ctx, board, health) {
@@ -62,7 +72,7 @@ export function registerDshCommands(ctx, board, health) {
                         });
                         return {
                             kind: "success",
-                            text: buildPsText(board, scoped, { now: board.now() }),
+                            text: `${buildPsText(board, scoped, { now: board.now() })}${healthDescription(health)}`,
                         };
                     }
                     catch (error) {

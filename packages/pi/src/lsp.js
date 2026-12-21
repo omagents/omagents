@@ -175,39 +175,14 @@ export function setupPiLsp(pi, options = {}) {
       : { commandAllowlist: options.commandAllowlist }),
   })
 
-  const engines = new Map()
-  const replacements = new Map()
+  // One bounded pool owns every per-root engine and language-server lifetime.
+  // Leases keep active calls alive; LRU/idle retirement and generation changes
+  // dispose only unused engines, and pool disposal wins every creation race.
+  const enginePool = coreModule.createLspEnginePool(options.enginePoolLimits)
   let disposed = false
   let registered = false
 
-  function disposeEngine(engine) {
-    return Promise.resolve()
-      .then(() => engine.dispose())
-      .catch(() => {})
-  }
-
-  /**
-   * Serialize engine replacement per canonical root. Every await is followed by
-   * a disposal recheck, so a reload racing a reload (or a disposal) can neither
-   * create a second engine for one root nor resurrect a disposed one.
-   */
-  function engineFor(root, trust, action) {
-    const previous = replacements.get(root) ?? Promise.resolve()
-    const attempt = previous.then(
-      () => resolveEngine(root, trust, action),
-      () => resolveEngine(root, trust, action)
-    )
-    const settled = attempt.then(
-      () => {},
-      () => {}
-    )
-    replacements.set(root, settled)
-    return attempt.finally(() => {
-      if (replacements.get(root) === settled) replacements.delete(root)
-    })
-  }
-
-  async function resolveEngine(root, trust, action) {
+  async function engineFor(root, trust, action) {
     if (disposed) {
       return { failure: failure(action, "server_error", "the LSP engine is disposed") }
     }
@@ -229,36 +204,34 @@ export function setupPiLsp(pi, options = {}) {
         ),
       }
     }
-    const existing = engines.get(root)
-    if (existing && existing.generation === resolved.generation) return { engine: existing.engine }
-    if (existing) {
-      engines.delete(root)
-      await disposeEngine(existing.engine)
-      if (disposed) {
-        return { failure: failure(action, "server_error", "the LSP engine is disposed") }
-      }
-    }
-    const current = engines.get(root)
-    if (current && current.generation === resolved.generation) return { engine: current.engine }
-    let engine
+    let lease
     try {
-      engine = coreModule.createLspEngine({
+      lease = await enginePool.acquire({
         root,
-        servers: resolved.servers,
-        env: { base: env },
-        evidence,
-        config: resolved.config,
+        generation: resolved.generation,
+        createEngine: () => {
+          const engine = coreModule.createLspEngine({
+            root,
+            servers: resolved.servers,
+            env: { base: env },
+            evidence,
+            config: resolved.config,
+          })
+          void engine.recoveryOnStartup().catch(() => {})
+          return engine
+        },
       })
-    } catch {
-      return { failure: failure(action, "server_error", "the LSP engine is unavailable") }
+    } catch (error) {
+      const code = error?.code === "capacity" ? "capacity" : "server_error"
+      const message =
+        code === "capacity" ? error.message : "the LSP engine is unavailable or disposed"
+      return { failure: failure(action, code, message) }
     }
     if (disposed) {
-      await disposeEngine(engine)
+      await lease.release()
       return { failure: failure(action, "server_error", "the LSP engine is disposed") }
     }
-    void engine.recoveryOnStartup().catch(() => {})
-    engines.set(root, { generation: resolved.generation, engine })
-    return { engine }
+    return { engine: lease.engine, release: lease.release }
   }
 
   function register() {
@@ -289,59 +262,71 @@ export function setupPiLsp(pi, options = {}) {
               })
             )
           }
-          const { engine, failure: refusal } = await engineFor(root, trustOf(ctx), action)
+          const { engine, release, failure: refusal } = await engineFor(root, trustOf(ctx), action)
           if (!engine) return textResult(refusal)
           if (disposed) {
+            await release()
             return textResult(failure(action, "server_error", "the LSP engine is disposed"))
           }
-          let invocation
           try {
-            invocation = coreModule.createInvocationContext({
-              principal: {
-                host: "pi",
-                profileId,
-                sessionId,
-                kind: isSubagent ? "subagent" : "local",
-              },
-              scope: { host: "pi", profileId, parentSessionId: sessionId },
-              trustedRoot: root,
-            })
-          } catch {
-            return textResult(
-              failure(action, "unauthorized", "the workspace cannot be authorized for this session")
-            )
-          }
-          let grant
-          if (typeof options.grantProvider === "function") {
+            let invocation
             try {
-              grant = await options.grantProvider({
-                request: params,
-                context: ctx,
-                invocation,
-                engine,
+              invocation = coreModule.createInvocationContext({
+                principal: {
+                  host: "pi",
+                  profileId,
+                  sessionId,
+                  kind: isSubagent ? "subagent" : "local",
+                },
+                scope: { host: "pi", profileId, parentSessionId: sessionId },
+                trustedRoot: root,
               })
             } catch {
-              grant = undefined
+              return textResult(
+                failure(
+                  action,
+                  "unauthorized",
+                  "the workspace cannot be authorized for this session"
+                )
+              )
             }
+            let grant
+            if (typeof options.grantProvider === "function") {
+              try {
+                grant = await options.grantProvider({
+                  request: params,
+                  context: ctx,
+                  invocation,
+                  engine,
+                })
+              } catch {
+                grant = undefined
+              }
+            }
+            const grantEvidence =
+              grant === undefined
+                ? { lsp: {} }
+                : {
+                    lsp: {
+                      "mutation-grant": coreModule.isLspMutationGrant(grant),
+                      "recovery-grant": coreModule.isLspRecoveryGrant(grant),
+                    },
+                  }
+            const grantEvaluation = coreModule.evaluateEvidence(
+              LSP_GRANT_REQUIREMENTS,
+              grantEvidence
+            )
+            const result = await engine.execute(params ?? {}, {
+              invocation,
+              signal: signal instanceof AbortSignal ? signal : undefined,
+              // A missing grant stays unknown and an unbranded value is refuted;
+              // neither is promoted into authority before the engine revalidates it.
+              grant: grantEvaluation.status === "supported" ? grant : undefined,
+            })
+            return textResult(result)
+          } finally {
+            await release()
           }
-          const grantEvidence =
-            grant === undefined
-              ? { lsp: {} }
-              : {
-                  lsp: {
-                    "mutation-grant": coreModule.isLspMutationGrant(grant),
-                    "recovery-grant": coreModule.isLspRecoveryGrant(grant),
-                  },
-                }
-          const grantEvaluation = coreModule.evaluateEvidence(LSP_GRANT_REQUIREMENTS, grantEvidence)
-          const result = await engine.execute(params ?? {}, {
-            invocation,
-            signal: signal instanceof AbortSignal ? signal : undefined,
-            // A missing grant stays unknown and an unbranded value is refuted;
-            // neither is promoted into authority before the engine revalidates it.
-            grant: grantEvaluation.status === "supported" ? grant : undefined,
-          })
-          return textResult(result)
         },
       })
       registered = true
@@ -376,9 +361,7 @@ export function setupPiLsp(pi, options = {}) {
   async function dispose() {
     if (disposed) return
     disposed = true
-    const pending = [...engines.values()]
-    engines.clear()
-    await Promise.all(pending.map((entry) => disposeEngine(entry.engine)))
+    await enginePool.dispose()
   }
 
   return {

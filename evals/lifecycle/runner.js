@@ -804,7 +804,427 @@ function evalPrincipal() {
   }
 }
 
+async function evalArtifactFixture(ctx, name, { fsImpl } = {}) {
+  const directory = path.join(ctx.workDir, name)
+  fs.mkdirSync(directory, { recursive: true })
+  ctx.trackStorage(directory)
+  const ownership = await core.acquireProfileOwnership({
+    lockDirectory: path.join(directory, "tenure"),
+  })
+  const mutationQueue = core.createProfileMutationQueue()
+  const board = await core.JobBoard.open({
+    store: new core.JsonJobStore({ filePath: path.join(directory, "board.json") }),
+    profileId: "eval-profile",
+    mutationQueue,
+  })
+  const artifacts = core.createArtifactStore({
+    root: path.join(directory, "artifacts"),
+    ownership,
+    mutationQueue,
+    ...(fsImpl === undefined ? {} : { fsImpl }),
+  })
+  return { directory, ownership, mutationQueue, board, artifacts }
+}
+
+async function closeEvalArtifactFixture(fixture) {
+  await fixture.artifacts.close()
+  await fixture.board.close()
+  await fixture.ownership.close()
+}
+
+function evalJobOwner(jobId) {
+  return {
+    kind: "job",
+    host: "core",
+    profileId: "eval-profile",
+    parentSessionId: "eval-parent",
+    jobId,
+  }
+}
+
+function evalObjectPath(fixture, ref) {
+  return path.join(fixture.directory, "artifacts", "objects", ref.sha256)
+}
+
+function evalLspRecordCounts(control) {
+  let records = []
+  try {
+    records = fs
+      .readFileSync(control.recordPath, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+  } catch {
+    // A missing record file is zero observed events, never an assumed success.
+  }
+  return {
+    startups: records.filter((entry) => entry.method === "startup").length,
+    shutdowns: records.filter((entry) => entry.method === "shutdown").length,
+  }
+}
+
 const SCENARIOS = {
+  async "core-retention-queue"(ctx) {
+    let releaseRename
+    let markRenameStarted
+    const renameStarted = new Promise((resolve) => {
+      markRenameStarted = resolve
+    })
+    const renameGate = new Promise((resolve) => {
+      releaseRename = resolve
+    })
+    let blockFirstMetadataRename = true
+    const fsImpl = {
+      ...fs.promises,
+      async rename(from, to) {
+        if (
+          blockFirstMetadataRename &&
+          to.endsWith(`${path.sep}artifacts${path.sep}artifacts.json`)
+        ) {
+          blockFirstMetadataRename = false
+          markRenameStarted()
+          await renameGate
+        }
+        return fs.promises.rename(from, to)
+      },
+    }
+    const fixture = await evalArtifactFixture(ctx, "retention-queue", { fsImpl })
+    try {
+      const job = fixture.board.registerLaunch({
+        host: "core",
+        hostTaskId: "retention-child",
+        parentSessionId: "eval-parent",
+        agent: "explore",
+        description: "Retention serialization evaluation",
+      })
+      fixture.board.markTerminal(job.id, { state: "completed" })
+      fixture.board.markInjected([job.id])
+      fixture.board.acknowledgeInjected("eval-parent")
+      const writing = fixture.artifacts.writeArtifact(
+        evalJobOwner(job.id),
+        { jobId: job.id, artifactKind: "stdout" },
+        { mediaType: "text/plain", bytes: "eval-queued-artifact" }
+      )
+      await renameStarted
+      ctx.emit("retention.artifact-blocked", {
+        queueShared: fixture.board.mutationQueue === fixture.artifacts.mutationQueue,
+      })
+
+      let pruneSettled = false
+      const pruning = Promise.resolve(fixture.board.prune({ maxAcknowledged: 0 })).then(
+        (removed) => {
+          pruneSettled = true
+          return removed
+        }
+      )
+      await new Promise((resolve) => setImmediate(resolve))
+      const pruneWaited = !pruneSettled
+      const retainedBeforeRelease = fixture.board.get(job.id) !== undefined
+      ctx.emit("retention.prune-waiting", { pruneWaited, retainedBeforeRelease })
+      releaseRename()
+      const [ref, removed] = await Promise.all([writing, pruning])
+      await fixture.board.flush()
+      const artifactMetadata = JSON.parse(
+        fs.readFileSync(path.join(fixture.directory, "artifacts", "artifacts.json"), "utf8")
+      )
+      const output = {
+        queueShared: fixture.board.mutationQueue === fixture.artifacts.mutationQueue,
+        pruneWaited,
+        retainedBeforeRelease,
+        prunedAfterRelease: removed.length,
+        artifactState: artifactMetadata.artifacts[ref.id].state,
+      }
+      ctx.emit("retention.serialized", output)
+      return { output }
+    } finally {
+      releaseRename()
+      await closeEvalArtifactFixture(fixture)
+    }
+  },
+
+  async "core-artifact-gc-quiescence"(ctx) {
+    const activeFixture = await evalArtifactFixture(ctx, "gc-active")
+    let active
+    let activeObjectPreserved
+    let reservedAfterActive = false
+    let collectedAfterQuiescent
+    try {
+      const job = activeFixture.board.registerLaunch({
+        host: "core",
+        hostTaskId: "gc-active-child",
+        parentSessionId: "eval-parent",
+        agent: "explore",
+        description: "Active artifact GC evaluation",
+      })
+      const ref = await activeFixture.artifacts.writeArtifact(
+        evalJobOwner(job.id),
+        { jobId: job.id, artifactKind: "stdout" },
+        { mediaType: "text/plain", bytes: "eval-active-artifact" }
+      )
+      await activeFixture.artifacts.abandonArtifact(ref.id, {
+        confirmAbandonment: true,
+        grant: core.createArtifactAbandonmentGrant({
+          host: "core",
+          profileId: "eval-profile",
+          reason: "Lifecycle active-job GC gate",
+        }),
+      })
+      const reservedWriter = activeFixture.artifacts.createArtifactWriter(
+        evalJobOwner(job.id),
+        { jobId: job.id, artifactKind: "stderr" },
+        { mediaType: "text/plain" }
+      )
+      await reservedWriter.start()
+      active = await activeFixture.artifacts.reconcileMaintenance({
+        confirmQuiescent: true,
+        board: activeFixture.board,
+      })
+      activeObjectPreserved = fs.existsSync(evalObjectPath(activeFixture, ref))
+      const activeMetadata = JSON.parse(
+        fs.readFileSync(path.join(activeFixture.directory, "artifacts", "artifacts.json"), "utf8")
+      )
+      reservedAfterActive =
+        activeMetadata.artifacts[reservedWriter.artifactId]?.state === "reserved"
+      ctx.emit("artifact-gc.active-blocked", {
+        status: active.status,
+        reason: active.reason,
+        activeJobs: active.activeJobs,
+        abortedReservations: active.abortedReservations,
+        objectPreserved: activeObjectPreserved,
+        reservedAfterActive,
+      })
+      await reservedWriter.abort()
+      activeFixture.board.markTerminal(job.id, { state: "completed" })
+      const quiescent = await activeFixture.artifacts.reconcileMaintenance({
+        confirmQuiescent: true,
+        board: activeFixture.board,
+      })
+      collectedAfterQuiescent = quiescent.collected
+      ctx.emit("artifact-gc.quiescent-collected", { collected: collectedAfterQuiescent })
+    } finally {
+      await closeEvalArtifactFixture(activeFixture)
+    }
+
+    const nonOwnerFixture = await evalArtifactFixture(ctx, "gc-non-owner")
+    let nonOwnerCode
+    let nonOwnerObjectPreserved
+    let contender
+    try {
+      const ref = await nonOwnerFixture.artifacts.writeArtifact(
+        evalJobOwner("non-owner-job"),
+        { jobId: "non-owner-job", artifactKind: "stdout" },
+        { mediaType: "text/plain", bytes: "eval-non-owner-artifact" }
+      )
+      await nonOwnerFixture.artifacts.abandonArtifact(ref.id, {
+        confirmAbandonment: true,
+        grant: core.createArtifactAbandonmentGrant({
+          host: "core",
+          profileId: "eval-profile",
+          reason: "Lifecycle non-owner GC gate",
+        }),
+      })
+      await nonOwnerFixture.ownership.close()
+      contender = core.createArtifactStore({
+        root: path.join(nonOwnerFixture.directory, "artifacts"),
+        ownership: {
+          status: "not_owner",
+          admissionOpen: false,
+          assertOwned() {
+            throw new core.ArtifactStoreError(core.ARTIFACT_CODES.UNSUPPORTED, "not owner")
+          },
+        },
+        mutationQueue: nonOwnerFixture.mutationQueue,
+      })
+      const refused = await contender
+        .reconcileMaintenance({ confirmQuiescent: true, board: nonOwnerFixture.board })
+        .then(
+          () => null,
+          (error) => error
+        )
+      nonOwnerCode = refused?.code ?? null
+      nonOwnerObjectPreserved = fs.existsSync(evalObjectPath(nonOwnerFixture, ref))
+      ctx.emit("artifact-gc.non-owner-blocked", {
+        code: nonOwnerCode,
+        objectPreserved: nonOwnerObjectPreserved,
+      })
+    } finally {
+      await contender?.close()
+      await closeEvalArtifactFixture(nonOwnerFixture)
+    }
+
+    const tornDownFixture = await evalArtifactFixture(ctx, "gc-torn-down")
+    let tornDownCode
+    let tornDownObjectPreserved
+    let releaseFlush
+    const flushGate = new Promise((resolve) => {
+      releaseFlush = resolve
+    })
+    try {
+      const ref = await tornDownFixture.artifacts.writeArtifact(
+        evalJobOwner("torn-down-job"),
+        { jobId: "torn-down-job", artifactKind: "stdout" },
+        { mediaType: "text/plain", bytes: "eval-torn-down-artifact" }
+      )
+      await tornDownFixture.artifacts.abandonArtifact(ref.id, {
+        confirmAbandonment: true,
+        grant: core.createArtifactAbandonmentGrant({
+          host: "core",
+          profileId: "eval-profile",
+          reason: "Lifecycle torn-down GC gate",
+        }),
+      })
+      let markFlushStarted
+      const flushStarted = new Promise((resolve) => {
+        markFlushStarted = resolve
+      })
+      tornDownFixture.board.flush = () => {
+        markFlushStarted()
+        return flushGate
+      }
+      const maintenance = tornDownFixture.artifacts.reconcileMaintenance({
+        confirmQuiescent: true,
+        board: tornDownFixture.board,
+      })
+      await flushStarted
+      const closing = tornDownFixture.artifacts.close()
+      releaseFlush()
+      const refused = await maintenance.then(
+        () => null,
+        (error) => error
+      )
+      await closing
+      tornDownCode = refused?.code ?? null
+      tornDownObjectPreserved = fs.existsSync(evalObjectPath(tornDownFixture, ref))
+      ctx.emit("artifact-gc.torn-down-blocked", {
+        code: tornDownCode,
+        objectPreserved: tornDownObjectPreserved,
+      })
+    } finally {
+      releaseFlush()
+      await closeEvalArtifactFixture(tornDownFixture)
+    }
+
+    return {
+      output: {
+        activeStatus: active.status,
+        activeReason: active.reason,
+        activeObjectPreserved,
+        reservedAfterActive,
+        collectedAfterQuiescent,
+        nonOwnerCode,
+        nonOwnerObjectPreserved,
+        tornDownCode,
+        tornDownObjectPreserved,
+      },
+    }
+  },
+
+  async "lsp-engine-pool"(ctx) {
+    assert.equal(typeof core.createLspEnginePool, "function")
+    const fixtures = ["first", "second", "third"].map((name) => {
+      const workspace = path.join(ctx.workDir, `pool-${name}`)
+      fs.mkdirSync(workspace, { recursive: true })
+      ctx.trackStorage(workspace)
+      const control = writeLspControl(workspace, {
+        mode: "basic",
+        capabilities: { textDocumentSync: 1 },
+      })
+      return { name, workspace, control }
+    })
+    const pool = core.createLspEnginePool({ maxEngines: 2, idleMs: 0 })
+    const use = async (fixture) => {
+      const lease = await pool.acquire({
+        root: fixture.workspace,
+        generation: "generation-1",
+        createEngine: () => lspEngine(fixture.workspace, fixture.control),
+      })
+      try {
+        const result = await lease.engine.execute(
+          { action: "capabilities" },
+          { invocation: lspInvocation(fixture.workspace) }
+        )
+        assert.equal(result.ok, true, JSON.stringify(result.error ?? null))
+      } finally {
+        await lease.release()
+      }
+    }
+    let lruProcessShutdowns = 0
+    let postDisposeRefused = false
+    let boundStatistics
+    try {
+      await use(fixtures[0])
+      await use(fixtures[1])
+      await use(fixtures[0])
+      await use(fixtures[2])
+      await waitFor(() => evalLspRecordCounts(fixtures[1].control).shutdowns === 1)
+      lruProcessShutdowns = evalLspRecordCounts(fixtures[1].control).shutdowns
+      ctx.emit("lsp.pool.lru", {
+        ...pool.statistics(),
+        processShutdowns: lruProcessShutdowns,
+      })
+    } finally {
+      await pool.dispose()
+    }
+    boundStatistics = pool.statistics()
+    await assert.rejects(
+      pool.acquire({
+        root: fixtures[0].workspace,
+        generation: "generation-1",
+        createEngine: () => lspEngine(fixtures[0].workspace, fixtures[0].control),
+      }),
+      /disposed/
+    )
+    postDisposeRefused = true
+
+    const idleFixtureWorkspace = path.join(ctx.workDir, "pool-idle")
+    fs.mkdirSync(idleFixtureWorkspace, { recursive: true })
+    ctx.trackStorage(idleFixtureWorkspace)
+    const idleControl = writeLspControl(idleFixtureWorkspace, {
+      mode: "basic",
+      capabilities: { textDocumentSync: 1 },
+    })
+    const idlePool = core.createLspEnginePool({ maxEngines: 1, idleMs: 5 })
+    const idleLease = await idlePool.acquire({
+      root: idleFixtureWorkspace,
+      generation: "generation-1",
+      createEngine: () => lspEngine(idleFixtureWorkspace, idleControl),
+    })
+    try {
+      const result = await idleLease.engine.execute(
+        { action: "capabilities" },
+        { invocation: lspInvocation(idleFixtureWorkspace) }
+      )
+      assert.equal(result.ok, true, JSON.stringify(result.error ?? null))
+    } finally {
+      await idleLease.release()
+    }
+    await waitFor(() => evalLspRecordCounts(idleControl).shutdowns === 1)
+    // The server records shutdown before engine.dispose() settles; await the
+    // pool retirement too so its counters describe the completed disposal.
+    await idlePool.dispose()
+    const idleStatistics = idlePool.statistics()
+    ctx.emit("lsp.pool.idle", idleStatistics)
+
+    const processShutdowns = [...fixtures.map((fixture) => fixture.control), idleControl].reduce(
+      (total, control) => total + evalLspRecordCounts(control).shutdowns,
+      0
+    )
+    const output = {
+      maxEngines: boundStatistics.maxEngines,
+      peakEngines: boundStatistics.peakEngines,
+      created: boundStatistics.created,
+      disposed: boundStatistics.disposed,
+      lruEvictions: boundStatistics.evictions,
+      lruProcessShutdowns,
+      idleDisposals: idleStatistics.idleDisposals,
+      enginesAfterDispose: boundStatistics.size + idlePool.statistics().size,
+      postDisposeRefused,
+      processShutdowns,
+    }
+    ctx.emit("lsp.pool.disposed", output)
+    return { output }
+  },
+
   async "lsp-navigation-definition"(ctx) {
     const { workspace, source, target } = lspWorkspace(ctx)
     const control = writeLspControl(workspace, {

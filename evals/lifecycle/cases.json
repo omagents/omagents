@@ -190,6 +190,78 @@
       }
     },
     {
+      "id": "core-retention-queue",
+      "suite": "core",
+      "hosts": ["core"],
+      "title": "Legacy Board retention waits for an admitted artifact mutation on the one profile queue",
+      "scenario": "core-retention-queue",
+      "expect": {
+        "output": {
+          "queueShared": true,
+          "pruneWaited": true,
+          "retainedBeforeRelease": true,
+          "prunedAfterRelease": 1,
+          "artifactState": "link_pending"
+        },
+        "failureClasses": [],
+        "traceIncludes": [
+          "retention.artifact-blocked",
+          "retention.prune-waiting",
+          "retention.serialized"
+        ]
+      }
+    },
+    {
+      "id": "core-artifact-gc-quiescence",
+      "suite": "core",
+      "hosts": ["core"],
+      "title": "Physical artifact GC requires inactive jobs, durable ownership, and a live runtime",
+      "scenario": "core-artifact-gc-quiescence",
+      "expect": {
+        "output": {
+          "activeStatus": "aborted",
+          "activeReason": "active-jobs",
+          "activeObjectPreserved": true,
+          "reservedAfterActive": true,
+          "collectedAfterQuiescent": 1,
+          "nonOwnerCode": "ERR_ARTIFACT_UNSUPPORTED",
+          "nonOwnerObjectPreserved": true,
+          "tornDownCode": "ERR_ARTIFACT_UNSUPPORTED",
+          "tornDownObjectPreserved": true
+        },
+        "failureClasses": [],
+        "traceIncludes": [
+          "artifact-gc.active-blocked",
+          "artifact-gc.non-owner-blocked",
+          "artifact-gc.torn-down-blocked",
+          "artifact-gc.quiescent-collected"
+        ]
+      }
+    },
+    {
+      "id": "lsp-engine-pool",
+      "suite": "lsp-navigation",
+      "hosts": ["core"],
+      "title": "The per-root LSP engine pool stays bounded and disposes LRU, idle, and racing engines",
+      "scenario": "lsp-engine-pool",
+      "expect": {
+        "output": {
+          "maxEngines": 2,
+          "peakEngines": 2,
+          "created": 3,
+          "disposed": 3,
+          "lruEvictions": 1,
+          "lruProcessShutdowns": 1,
+          "idleDisposals": 1,
+          "enginesAfterDispose": 0,
+          "postDisposeRefused": true,
+          "processShutdowns": 4
+        },
+        "failureClasses": [],
+        "traceIncludes": ["lsp.pool.lru", "lsp.pool.idle", "lsp.pool.disposed"]
+      }
+    },
+    {
       "id": "lsp-navigation-definition",
       "suite": "lsp-navigation",
       "hosts": ["core"],

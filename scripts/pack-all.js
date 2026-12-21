@@ -192,6 +192,9 @@ export const EVIDENCE_FINGERPRINT_ENTRIES = Object.freeze([
   "scripts/set-release-version.js",
   "scripts/test-browser.js",
   "scripts/test-packed-installs.js",
+  "tests/architecture-governance-baseline.js",
+  "tests/architecture-governance-helpers.js",
+  "tests/architecture-governance.test.js",
 ])
 
 function updateFingerprint(hash, root, relativePath) {
@@ -310,10 +313,10 @@ export async function packAll({ echo = true } = {}) {
   return manifest
 }
 
-export function readPackManifest() {
-  const manifest = JSON.parse(fs.readFileSync(PACK_MANIFEST, "utf8"))
+export function readPackManifest(manifestPath = PACK_MANIFEST) {
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"))
   if (manifest.artifacts?.length !== 5) {
-    throw new Error(`Expected five packed artifacts in ${PACK_MANIFEST}`)
+    throw new Error(`Expected five packed artifacts in ${manifestPath}`)
   }
   for (const artifact of manifest.artifacts) {
     if (!fs.existsSync(artifact.tarball))
