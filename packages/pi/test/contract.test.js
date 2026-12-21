@@ -15,6 +15,9 @@ import {
   SUPERPOWERS_BOOTSTRAP_MARKER,
 } from "../src/contract.js"
 
+const CAPABILITY_PREFERENCE_RULE =
+  "When a capability skill names a tool for the requested file type or operation, prefer that tool over an ad-hoc library script. Explicit user tool choices and documented project pipelines remain valid; otherwise, before falling back, verify that the installed capability cannot perform the operation and state the concrete reason."
+
 function userMessage(text) {
   return { role: "user", content: [{ type: "text", text }] }
 }
@@ -27,6 +30,9 @@ test("the compact contract composes the shared guided policy and Pi tool mapping
   const contract = buildPiContract()
 
   assert.ok(contract.includes(SKILL_ROUTING_POLICY), "the exact Core policy must be resident")
+  assert.equal(CONTRACT_MARKER, "omagents:pi-routing-contract")
+  assert.equal(PI_POLICY_MARKER, "omagents:pi-base-tool-policy")
+  assert.equal(SUPERPOWERS_BOOTSTRAP_MARKER, "superpowers:using-superpowers bootstrap for pi")
   assert.ok(
     contract.includes(SUPERPOWERS_BOOTSTRAP_MARKER),
     "the upstream extension must suppress itself when OmAgents wins"
@@ -50,6 +56,16 @@ test("the compact contract composes the shared guided policy and Pi tool mapping
   assert.match(contract, /explicit user request to skip/i)
   assert.doesNotMatch(contract, /1%|might apply|BEFORE any response|ABSOLUTELY|EXTREMELY/i)
   assert.doesNotMatch(contract, /docs\/superpowers/)
+})
+
+test("the capability-preference rule appears exactly once in the Pi controller contract", () => {
+  const contract = buildPiContract()
+
+  assert.equal(
+    contract.split(CAPABILITY_PREFERENCE_RULE).length - 1,
+    1,
+    "the literal capability-preference rule is resident exactly once"
+  )
 })
 
 test("the system-prompt policy tells the model when and how to run parallel lanes", () => {
@@ -263,7 +279,7 @@ function compose(messages, note) {
 test("the Pi contract states the real one-shot child lifecycle", () => {
   const contract = buildPiPolicyBlock()
 
-  assert.equal(PI_CONTRACT_VERSION, 3)
+  assert.equal(PI_CONTRACT_VERSION, 4)
   assert.deepEqual(PI_CHILD_LIFECYCLE, {
     continuation: "unsupported",
     steer: "unsupported",

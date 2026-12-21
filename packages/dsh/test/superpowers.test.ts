@@ -16,6 +16,8 @@ import { registerDshContext } from "../dist/host/register-context.js"
 import { registerDshSkills } from "../dist/host/register-skills.js"
 import { mountPromptStack, sessionWithEvents } from "./session-fixtures.js"
 
+const CAPABILITY_PREFERENCE_RULE =
+  "When a capability skill names a tool for the requested file type or operation, prefer that tool over an ad-hoc library script. Explicit user tool choices and documented project pipelines remain valid; otherwise, before falling back, verify that the installed capability cannot perform the operation and state the concrete reason."
 const BRAINSTORMING_DESCRIPTION =
   "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
 
@@ -143,6 +145,11 @@ test("clean DSH composition routes the exact React request through real native t
     1,
     "exactly one compact routing bootstrap"
   )
+  assert.equal(
+    prompt.split(CAPABILITY_PREFERENCE_RULE).length - 1,
+    1,
+    "the DSH controller receives the literal capability-preference rule exactly once"
+  )
   assert.doesNotMatch(prompt, /1%|might apply|BEFORE any response|ABSOLUTELY|EXTREMELY/i)
   assert.doesNotMatch(prompt, /## Red Flags/)
   assert.doesNotMatch(prompt, /## Platform Adaptation/)
@@ -176,7 +183,11 @@ test("clean DSH composition routes the exact React request through real native t
   const controller = await root.skills.get("using-superpowers")
   assert.ok(controller, "the guided using-superpowers override must remain lazily loadable")
   assert.equal(controller.description, USING_SUPERPOWERS_DESCRIPTION)
-  assert.ok(controller.content.includes(SKILL_ROUTING_POLICY))
+  assert.match(controller.content, /Act directly on clear, bounded tasks/)
+  assert.ok(
+    !controller.content.includes(CAPABILITY_PREFERENCE_RULE),
+    "the separately preserved lazy override remains unchanged"
+  )
   assert.ok(controller.path.includes(path.join("skill-overrides", "using-superpowers", "SKILL.md")))
   assert.doesNotMatch(controller.content, /1%|might apply|## Red Flags|## Platform Adaptation/i)
 
@@ -262,6 +273,7 @@ test("clean DSH composition routes the exact React request through real native t
   const childAssembly = await root.systemPrompt.assemble({ agent: child, scope: child })
   const childPrompt = renderPrompt(childAssembly)
   assert.ok(!childPrompt.includes(SKILL_ROUTING_POLICY))
+  assert.ok(!childPrompt.includes(CAPABILITY_PREFERENCE_RULE))
   assert.match(childPrompt, /<Parallel_Execution>/)
   const topLevelAssembly = await root.systemPrompt.assemble({ agent, scope: agent })
   assert.ok(renderPrompt(topLevelAssembly).includes(SKILL_ROUTING_POLICY))

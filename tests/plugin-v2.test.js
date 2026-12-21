@@ -25,6 +25,8 @@ const ROOT = path.resolve(import.meta.dirname, "..")
 const SKILLS_DIR = path.join(ROOT, "packages", "core", "skills")
 const PLUGINS_DIR = path.join(ROOT, "packages", "opencode", "src")
 const BOOTSTRAP = "<OmAgents_Skill_Routing>"
+const CAPABILITY_PREFERENCE_RULE =
+  "When a capability skill names a tool for the requested file type or operation, prefer that tool over an ad-hoc library script. Explicit user tool choices and documented project pipelines remain valid; otherwise, before falling back, verify that the installed capability cannot perform the operation and state the concrete reason."
 const BRAINSTORMING_DESCRIPTION =
   "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
 const SEARCH_PROXY_ENTRY = path.join(
@@ -250,7 +252,11 @@ test("V2 natively registers the concise guided using-superpowers override", asyn
     const controller = captured.skills.find((skill) => skill.id === "using-superpowers")
     assert.ok(controller, "using-superpowers remains natively registered")
     assert.equal(controller.description, USING_SUPERPOWERS_DESCRIPTION)
-    assert.ok(controller.content.includes(SKILL_ROUTING_POLICY))
+    assert.match(controller.content, /Act directly on clear, bounded tasks/)
+    assert.ok(
+      !controller.content.includes(CAPABILITY_PREFERENCE_RULE),
+      "the separately preserved lazy override remains unchanged"
+    )
     assert.ok(
       controller.path.endsWith(path.join("skill-overrides", "using-superpowers", "SKILL.md"))
     )
@@ -638,6 +644,7 @@ test("V2 context hooks compose an owned Board part ahead of the bootstrap in reg
     assert.ok(content[0].text.startsWith("### Background Job Board"))
     assert.ok(content[1].text.startsWith(BOOTSTRAP))
     assert.ok(content[1].text.includes(SKILL_ROUTING_POLICY))
+    assert.equal(content[1].text.split(CAPABILITY_PREFERENCE_RULE).length - 1, 1)
     assert.match(content[1].text, /Tool Mapping for OpenCode/)
     assert.match(content[1].text, /native `skill` tool/)
     assert.doesNotMatch(content[1].text, /1%|might apply|BEFORE any response|EXTREMELY/i)
@@ -653,6 +660,14 @@ test("V2 context hooks compose an owned Board part ahead of the bootstrap in reg
       again.filter((part) => part.text?.startsWith(BOOTSTRAP)).length,
       1,
       "one bootstrap part"
+    )
+    assert.equal(
+      again
+        .map((part) => part.text || "")
+        .join("\n")
+        .split(CAPABILITY_PREFERENCE_RULE).length - 1,
+      1,
+      "replay does not duplicate the capability-preference rule"
     )
     assert.ok(
       again.some((part) => part.text === "original request"),
@@ -826,6 +841,7 @@ test("V2 guided bootstrap stays out of child sessions on every request shape", a
         .join("\n")
       assert.ok(!text.includes(BOOTSTRAP), `${requestKind} must not restart the controller`)
       assert.ok(!text.includes(SKILL_ROUTING_POLICY))
+      assert.ok(!text.includes(CAPABILITY_PREFERENCE_RULE))
       assert.equal(text.split("child task").length - 1, 1)
     }
   } finally {

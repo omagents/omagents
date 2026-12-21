@@ -742,6 +742,8 @@ test("DSH versions the system-context request manifest and preserves the snapsho
   assert.notEqual(contractPart, "unknown")
   const provedContract = contractPart as { marker: string; version: number; hash: string }
   assert.equal(provedContract.marker, DSH_PARALLEL_SECTION_NAME)
+  assert.equal(DSH_PARALLEL_SECTION_NAME, "omagents:parallel-execution")
+  assert.equal(DSH_JOB_BOARD_CONTEXT_NAME, "omagents:job-board-state")
   assert.equal(provedContract.version, DSH_REQUEST_CONTRACT_VERSION)
   assert.equal(DSH_REQUEST_CONTRACT_VERSION, 1)
   assert.equal(provedContract.hash, sha256(buildDshTopLevelInstructions(false)))

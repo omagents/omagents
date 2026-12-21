@@ -10,7 +10,7 @@ export const CONTRACT_MARKER = "omagents:pi-routing-contract"
 export const PI_POLICY_MARKER = "omagents:pi-base-tool-policy"
 
 /** Version of the resident contract text, carried in request-manifest evidence. */
-export const PI_CONTRACT_VERSION = 3
+export const PI_CONTRACT_VERSION = 4
 
 /**
  * The real Pi child lifecycle. A child is a one-shot `-p --no-session` process,

@@ -21,6 +21,8 @@ const CORE_PATHS = getCorePaths()
 const CORE_VERSION = JSON.parse(
   fs.readFileSync(path.join(CORE_PATHS.root, "package.json"), "utf8")
 ).version
+const CAPABILITY_PREFERENCE_RULE =
+  "When a capability skill names a tool for the requested file type or operation, prefer that tool over an ad-hoc library script. Explicit user tool choices and documented project pipelines remain valid; otherwise, before falling back, verify that the installed capability cannot perform the operation and state the concrete reason."
 const BRAINSTORMING_DESCRIPTION =
   "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
 const EXPECTED_SKILLS = [
@@ -435,8 +437,42 @@ test("V1 materializes the guided override and preserves user paths and unrelated
   assert.equal(fs.readFileSync(cacheNote, "utf8"), "keep me too")
 
   const guided = fs.readFileSync(path.join(directory, "using-superpowers", "SKILL.md"), "utf8")
-  assert.ok(guided.includes(SKILL_ROUTING_POLICY))
+  assert.match(guided, /Act directly on clear, bounded tasks/)
+  assert.ok(
+    !guided.includes(CAPABILITY_PREFERENCE_RULE),
+    "the separately preserved lazy override remains unchanged"
+  )
   assert.doesNotMatch(guided, /1%|might apply|## Red Flags|## Platform Adaptation/i)
+})
+
+test("V1 parent bootstrap carries the capability rule exactly once on replay", async (t) => {
+  const storage = makeStorage(t)
+  const plugin = await makePlugin(storage)
+  const config = { skills: { paths: [] }, mcp: {} }
+  await plugin.config(config)
+  const output = {
+    messages: [
+      {
+        info: { id: "message-v1-parent", role: "user", sessionID: "ses_v1_parent" },
+        parts: [{ type: "text", text: "original request" }],
+      },
+    ],
+  }
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await plugin["experimental.chat.messages.transform"]({}, output)
+    const parts = output.messages[0].parts
+    assert.equal(
+      parts.filter((part) => part.text?.startsWith("<OmAgents_Skill_Routing>")).length,
+      1,
+      "the stable V1 bootstrap marker is injected exactly once"
+    )
+    const promptText = parts.map((part) => part.text || "").join("\n")
+    assert.ok(promptText.includes(SKILL_ROUTING_POLICY))
+    assert.equal(promptText.split(CAPABILITY_PREFERENCE_RULE).length - 1, 1)
+    assert.equal(parts.at(-1).text, "original request")
+    assert.equal(output.messages.length, 1, "no per-turn message is added")
+  }
 })
 
 test("V1 cache reuse is idempotent and a digest mismatch repairs a corrupted skill", async (t) => {

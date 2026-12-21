@@ -126,6 +126,8 @@ function materializedSkillCount(skillPaths) {
 }
 
 const EXTENSION_PATH = path.join(import.meta.dirname, "..", "src", "extension.js")
+const CAPABILITY_PREFERENCE_RULE =
+  "When a capability skill names a tool for the requested file type or operation, prefer that tool over an ad-hoc library script. Explicit user tool choices and documented project pipelines remain valid; otherwise, before falling back, verify that the installed capability cannot perform the operation and state the concrete reason."
 
 function makeCtx(sessionId, extra = {}) {
   const notices = []
@@ -176,11 +178,17 @@ test("the extension wires MCP, lazy skills, the contract, and first-session Pyth
     messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
   })
   assert.equal(injected.messages.length, 2)
-  assert.match(injected.messages[0].content[0].text, /omagents:pi-routing-contract/)
+  const contractText = injected.messages[0].content[0].text
+  assert.match(contractText, /omagents:pi-routing-contract/)
+  assert.equal(
+    contractText.split(CAPABILITY_PREFERENCE_RULE).length - 1,
+    1,
+    "the real context hook injects the literal rule exactly once"
+  )
   // The compact contract routes web search and URL reads to the OmAgents proxy
   // and names the multi-provider fallback advantage.
-  assert.match(injected.messages[0].content[0].text, /mcp__websearch__search/)
-  assert.match(injected.messages[0].content[0].text, /single provider failure never loses/i)
+  assert.match(contractText, /mcp__websearch__search/)
+  assert.match(contractText, /single provider failure never loses/i)
 })
 
 test("the base-tool policy rides in the system prompt, not the message history", async (t) => {
@@ -294,6 +302,11 @@ test("co-installed upstream and OmAgents contracts compose safely in either orde
     )
     assert.equal(messages[2], request, `${label}: non-upstream content is preserved`)
     assert.equal(text.split(core.SKILL_ROUTING_POLICY).length - 1, 1, label)
+    assert.equal(
+      text.split(CAPABILITY_PREFERENCE_RULE).length - 1,
+      1,
+      `${label}: capability guidance survives composition exactly once`
+    )
     assert.doesNotMatch(text, /You have superpowers\.|<EXTREMELY_IMPORTANT>/, label)
   }
 })
@@ -1053,6 +1066,7 @@ test("context emits versioned request-manifest evidence at the request tail", as
   assert.ok(firstManifest.parts.mcp.servers.includes("websearch"))
   assert.match(firstManifest.parts.workspace.identity, /^[0-9a-f]{64}$/)
   assert.equal(firstManifest.parts.contract.marker, CONTRACT_MARKER)
+  assert.equal(firstManifest.parts.contract.version, 4)
   assert.equal(
     firstManifest.parts.contract.hash,
     createHash("sha256").update(buildPiContract()).digest("hex"),
