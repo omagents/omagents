@@ -100,13 +100,13 @@ jobs:
 
   browser:
     name: DSH Web (${{ matrix.os }})
-    # Branch pushes get the fast unit/packed matrix; the browser composition runs
-    # for pull requests and main, where integration evidence is required.
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    # Branch pushes get a single Ubuntu browser lane so integration problems
+    # surface early without tripling macOS/Windows runner minutes; pull requests
+    # and main keep the full three-OS composition.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON((github.event_name == 'push' && github.ref != 'refs/heads/main') && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         include:
           - os: ubuntu-latest
             playwright-deps: "1"

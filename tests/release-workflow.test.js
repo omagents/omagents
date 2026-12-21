@@ -1304,3 +1304,19 @@ test("a forged inherited lease token is never reused to bypass the lease", async
   )
   outer.release()
 })
+
+test("branch pushes run the unit/packed matrix with a single Ubuntu browser lane", () => {
+  const ci = fs.readFileSync(path.join(ROOT, ".github", "workflows", "ci.yml"), "utf8")
+  assert.match(ci, /push:/, "every branch push must run CI")
+  assert.doesNotMatch(ci, /push:\n\s+branches: \[main\]/, "CI must not be limited to main pushes")
+  assert.match(
+    ci,
+    /fromJSON\(\(github\.event_name == 'push' && github\.ref != 'refs\/heads\/main'\)/,
+    "the browser matrix must shrink to a single lane on branch pushes"
+  )
+  assert.ok(ci.includes('["ubuntu-latest"]'), "branch pushes keep one Ubuntu browser lane")
+  assert.ok(
+    ci.includes('["ubuntu-latest","macos-latest","windows-latest"]'),
+    "pull requests and main keep the three-OS browser composition"
+  )
+})

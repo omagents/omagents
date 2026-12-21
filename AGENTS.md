@@ -402,7 +402,7 @@ Dispatch actions expose `prompts[<host>]` (or `instructions[<host>]` for discove
 
 Feature work never lands directly on `main`:
 
-1. **Work on a topic branch.** Branch from `main`, implement there, and push the branch early. Every branch push runs the unit/packed matrix; pull requests and `main` additionally run the browser composition.
+1. **Work on a topic branch.** Branch from `main`, implement there, and push the branch early. Every branch push runs the three-OS unit/packed matrix plus one Ubuntu browser lane; pull requests and `main` additionally run the full three-OS browser composition.
 2. **Validate on the branch before integrating.** `npm run release:check` must pass on the exact tree you intend to integrate. A green local unit run is not the gate.
 3. **Integrate as clean commits.** Rebase or squash so each commit that reaches `main` is one coherent, gate-passing change with a message describing what changed and why. "Fix the fix" commits stay on the branch.
 4. **Never force-push `main`** without explicit owner authorization. `--force-with-lease` is only for your own unpushed or just-pushed topic branch.
