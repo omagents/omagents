@@ -140,6 +140,21 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
   navigation, hover, symbols, diagnostics verification, reload synchronization, and every edit
   preview or apply return `unsupported` on macOS and Windows instead of using a pathname fallback.
 
+## Skill Routing and Shadow Diagnostics
+
+All 31 skills use the shared language-neutral capability boundaries in the
+[routing and evidence guide](../../docs/skill-routing.md). Pi advertises effective descriptions and
+loads bodies lazily; a valid higher-priority user or trusted-project skill wins without a catalog
+collision.
+
+`omagents-pi-doctor` reports those winners as `shadowedSkills: [{ id, source }]`, with `source`
+set to `config-skills`, `user-agents`, `project-pi`, or `project-agents`. A warning means the
+bundled Core copy is inactive, not missing or stale. Diagnostics contain no physical paths or
+secrets, unknown project trust stays `not_checked`, and invalid or untrusted project definitions
+do not reserve names. The doctor never mutates user skills and never treats an intentional override
+as permission to synchronize or delete it. Compare the active path and raw-byte hash in a
+fresh-session observation before concluding which skill body routed the model.
+
 ## Background Job Board
 
 Records persist at `<config-dir>/omagents/job-board.json`, where the config directory

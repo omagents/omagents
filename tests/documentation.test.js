@@ -1683,3 +1683,146 @@ test("root AGENTS pins the branch and merge workflow", () => {
     assert.ok(text.includes(required), `AGENTS.md must state: ${required}`)
   }
 })
+
+test("the routing guide pins effective metadata, task boundaries, evidence, and Pi shadows", () => {
+  const text = read("docs/skill-routing.md")
+  for (const required of [
+    "# Language-Neutral Skill Routing",
+    "16 OmAgents + 15 Superpowers = 31",
+    "`opencode-v1`, `opencode-v2`, `codex`, `dsh`, and `pi`",
+    "`description-overrides.js`",
+    "`applySkillDescriptionOverride`",
+    "never edit `node_modules/superpowers`",
+    "/^Use (?:when|for|only when)\\b|\\bTrigger\\b/",
+    "320 JavaScript UTF-16 code units",
+    "## Decision table",
+    "Structural Office creation, inspection, or editing",
+    "Explicit Python-library workflows",
+    "evaluation the installed CLI cannot perform",
+    "Read-only technical-debt assessment",
+    "Behavior-preserving restructuring",
+    "Reachability-proven deletion",
+    "Evidence-backed generated-code cleanup",
+    "Ambiguous requirements or design exploration",
+    "Approved requirements/design to implementation plan",
+    "Execute an existing plan inline",
+    "Request a new review",
+    "Evaluate review feedback already received",
+    "Declared release-readiness gates",
+    "Completion evidence before commit or PR",
+    "Code bug or test failure",
+    "Superpowers session or skill-route diagnosis",
+    "## Evidence boundaries",
+    "Corpus validation is not behavioral evidence",
+    "fresh session",
+    "catalogSha256",
+    "policySha256",
+    "active skill path and raw-byte SHA-256",
+    "incident was not reproduced",
+    "root cause remains `unknown`",
+    "no causal improvement claim",
+    "## Pi shadow semantics",
+    "`shadowedSkills`",
+    "`config-skills`",
+    "`user-agents`",
+    "`project-pi`",
+    "`project-agents`",
+    "not missing or stale",
+    "physical paths",
+    "`not_checked`",
+    "never mutates user skills",
+  ]) {
+    assert.ok(text.includes(required), `docs/skill-routing.md omits: ${required}`)
+  }
+})
+
+test("all five README languages link the routing contract without claiming causal improvement", () => {
+  const contracts = {
+    "README.md": {
+      heading: "## Language-Neutral Skill Routing",
+      limitation:
+        "The original incident was not reproduced, so no causal routing improvement is claimed.",
+    },
+    "README.zh-cn.md": {
+      heading: "## 语言中立的技能路由",
+      limitation: "原始事件未被复现，因此不声称路由得到因果改进。",
+    },
+    "README.ja.md": {
+      heading: "## 言語に中立なスキルルーティング",
+      limitation: "元の事象は再現されなかったため、因果的なルーティング改善は主張しません。",
+    },
+    "README.ko.md": {
+      heading: "## 언어 중립적 스킬 라우팅",
+      limitation: "원래 사건은 재현되지 않았으므로 인과적 라우팅 개선을 주장하지 않습니다.",
+    },
+    "README.tr.md": {
+      heading: "## Dilden Bağımsız Beceri Yönlendirmesi",
+      limitation:
+        "Özgün olay yeniden üretilemediği için nedensel bir yönlendirme iyileşmesi iddia edilmez.",
+    },
+  }
+  for (const [file, contract] of Object.entries(contracts)) {
+    const text = read(file)
+    for (const required of [
+      contract.heading,
+      contract.limitation,
+      "docs/skill-routing.md",
+      "31",
+      "officecli",
+      "agents-python-tools",
+      "node_modules/superpowers",
+      "320",
+      "UTF-16",
+    ]) {
+      assert.ok(text.includes(required), `${file} omits routing contract: ${required}`)
+    }
+  }
+})
+
+test("agent and Pi guides preserve effective-routing and sanitized-shadow contracts", () => {
+  for (const file of ["AGENTS.md", "packages/core/AGENTS.md"]) {
+    const text = read(file)
+    for (const required of [
+      "docs/skill-routing.md",
+      "description-overrides.js",
+      "/^Use (?:when|for|only when)\\b|\\bTrigger\\b/",
+      "320 JavaScript UTF-16 code units",
+      "node_modules/superpowers",
+      "exactly 31",
+    ]) {
+      assert.ok(text.includes(required), `${file} omits effective-routing contract: ${required}`)
+    }
+  }
+  for (const file of ["packages/pi/AGENTS.md", "packages/pi/README.md"]) {
+    const text = read(file)
+    for (const required of [
+      "../../docs/skill-routing.md",
+      "shadowedSkills",
+      "config-skills",
+      "user-agents",
+      "project-pi",
+      "project-agents",
+      "not missing or stale",
+      "physical paths",
+      "not_checked",
+      "never mutates user skills",
+    ]) {
+      assert.ok(text.includes(required), `${file} omits Pi shadow contract: ${required}`)
+    }
+  }
+})
+
+test("the changelog records routing delivery without an unsupported improvement claim", () => {
+  const unreleased = read("CHANGELOG.md").split("## [0.24.0]")[0]
+  const entry = "**Language-neutral skill routing and effective-catalog verification:**"
+  assert.equal(unreleased.split(entry).length - 1, 1, "expected one routing CHANGELOG entry")
+  for (const required of [
+    entry,
+    "31 effective descriptions",
+    "docs/skill-routing.md",
+    "Pi shadow diagnostics",
+    "The original incident was not reproduced, so no measured model-routing improvement is claimed.",
+  ]) {
+    assert.ok(unreleased.includes(required), `CHANGELOG routing entry omits: ${required}`)
+  }
+})

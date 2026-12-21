@@ -99,6 +99,14 @@ OpenCode、DSH、Piは、コンパクトなガイド付きルーティングと�
 - **ルーティング契約：**OpenCode、DSH、PiはproviderリクエストごとにコンパクトなSuperpowersとOmAgentsの契約を注入します。完全なskill本文を埋め込まず、必須のワークフローも課さずに、適切なツールとskillへのガイド付きルーティングを提供します。ネイティブツールの直接使用がデフォルトです。Piで上流のSuperpowersと共存する場合、OmAgentsは安定した上流マーカーを保持して上流を譲らせ、上流が先に実行された場合はレガシーな完全bootstrapを削除してからコンパクトな契約を挿入します。マーカーだけでOmAgentsをスキップするのではなく、重複するガイダンスを置き換えて統一します。
 - **Pi Job Board：**`subagent`は実際の`pi`子プロセスを起動し、Job Board IDを即座に返します。終端結果は一度だけ`injected`として注入されます。Piにはacknowledgement境界がないため、OmAgentsが`acknowledged`を主張することはありません。
 
+## 言語に中立なスキルルーティング
+
+31個すべてのskillが各ホストで同じ言語に中立な能力境界を共有し、locale suffix付きのskill文書や言語別カタログ variantは存在しません。Coreはdiscoveryとrenderingの前に1つのeffective-description overlayを適用し、上流のSuperpowers本文とresourceを保持します。contributorは`node_modules/superpowers`を決して編集しません。各effective descriptionは宣言済みの`Use`/`Trigger`文法に一致し、最大320 JavaScript UTF-16 code unitsでなければなりません。
+
+[ルーティングと証拠のガイド](docs/skill-routing.md)では、構造的なOffice編集（`officecli`）と明示的なPythonワークフローまたは未対応の評価（`agents-python-tools`）、読み取り専用auditとrefactoring/deletion/cleanup、要件探索とplanning/execution、review依頼と受領済みfeedback、release gateとcompletion check、コードdebuggingとSuperpowers session diagnosisを区別します。
+
+静的corpus検証は宣言を確認するもので、モデル動作の証拠ではありません。live observationにはfresh session、実際のskill-load event、active path/hashの証拠が必要です。元の事象は再現されなかったため、因果的なルーティング改善は主張しません。Piのshadow warningはCoreコピーがinactiveであることを示すだけで、優先されたuserコピーがmissingまたはstaleという意味ではなく、user skillの変更を許可するものでもありません。
+
 ## 主な機能
 
 | 機能                        | 内容                                                                                                                                   |

@@ -99,6 +99,14 @@ OpenCode, DSH, and Pi keep large catalogs out of the resident prompt while retai
 - **Routing contract:** OpenCode, DSH, and Pi inject a compact Superpowers and OmAgents contract per provider request. It offers guided routing without embedding full skill bodies or imposing a mandatory workflow; direct use of native tools remains the default. For Pi coexistence with upstream Superpowers, OmAgents carries the stable upstream marker so upstream yields, and removes a legacy full bootstrap if upstream ran first. The result is one compact contract, not simple marker-based skipping.
 - **Pi Job Board:** `subagent` starts a real `pi` child process and returns a Job Board ID immediately. Terminal outcomes are injected once as `injected`; Pi has no acknowledgement boundary, so OmAgents never claims `acknowledged`.
 
+## Language-Neutral Skill Routing
+
+All 31 skills keep the same capability boundaries on every host; no locale-suffixed skill documents or language-specific catalog variants exist. Core applies one effective-description overlay before discovery and rendering while preserving upstream Superpowers bodies and resources; contributors never edit `node_modules/superpowers`. Every effective description must use the declared `Use`/`Trigger` grammar and fit within 320 JavaScript UTF-16 code units.
+
+The [routing and evidence guide](docs/skill-routing.md) separates structural Office edits (`officecli`) from explicit Python workflows or unsupported evaluation (`agents-python-tools`), read-only audits from refactoring/deletion/cleanup, requirements discovery from planning and execution, review requests from received feedback, release gates from completion checks, and code debugging from Superpowers session diagnosis.
+
+Static corpus validation checks declarations, not model behavior. Live observations require fresh sessions, actual skill-load events, and active path/hash evidence. The original incident was not reproduced, so no causal routing improvement is claimed. Pi shadow warnings mean the Core copy is inactive—not that the winning user copy is missing or stale—and never authorize user-skill mutation.
+
 ## Highlights
 
 | Feature                     | What it provides                                                                                                                    |

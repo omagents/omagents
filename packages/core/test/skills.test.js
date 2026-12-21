@@ -24,6 +24,89 @@ function makeSkillFixture(t, source, content) {
 const BRAINSTORMING_DESCRIPTION =
   "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
 const BRAINSTORMING_DESCRIPTION_LINE = `description: ${JSON.stringify(BRAINSTORMING_DESCRIPTION)}`
+const EXPECTED_CATALOG_IDS = [
+  "omagents:agents-python-tools",
+  "omagents:ast-grep",
+  "omagents:deep-research",
+  "omagents:github-triage",
+  "omagents:hyperplan",
+  "omagents:init-deep",
+  "omagents:markitdown-converter",
+  "omagents:officecli",
+  "omagents:playwright-web-scraping",
+  "omagents:pre-publish-review",
+  "omagents:privilege-escalation",
+  "omagents:refactor",
+  "omagents:remove-ai-slops",
+  "omagents:remove-deadcode",
+  "omagents:tech-debt-audit",
+  "omagents:work-with-pr",
+  "superpowers:brainstorming",
+  "superpowers:diagnosing-superpowers",
+  "superpowers:dispatching-parallel-agents",
+  "superpowers:executing-plans",
+  "superpowers:finishing-a-development-branch",
+  "superpowers:receiving-code-review",
+  "superpowers:requesting-code-review",
+  "superpowers:subagent-driven-development",
+  "superpowers:systematic-debugging",
+  "superpowers:test-driven-development",
+  "superpowers:using-git-worktrees",
+  "superpowers:using-superpowers",
+  "superpowers:verification-before-completion",
+  "superpowers:writing-plans",
+  "superpowers:writing-skills",
+]
+const EFFECTIVE_DESCRIPTION_TRIGGER = /^Use (?:when|for|only when)\b|\bTrigger\b/
+const EFFECTIVE_DESCRIPTION_MAX_UTF16_UNITS = 320
+const FIXED_NOT_FOR_REFERENCES = {
+  "superpowers:systematic-debugging": ["diagnosing-superpowers"],
+  "superpowers:diagnosing-superpowers": ["systematic-debugging"],
+  "superpowers:writing-plans": ["brainstorming", "executing-plans", "subagent-driven-development"],
+  "superpowers:executing-plans": ["writing-plans", "subagent-driven-development"],
+  "superpowers:subagent-driven-development": ["executing-plans", "dispatching-parallel-agents"],
+  "superpowers:dispatching-parallel-agents": ["subagent-driven-development", "executing-plans"],
+  "superpowers:requesting-code-review": ["receiving-code-review", "pre-publish-review"],
+  "superpowers:receiving-code-review": ["requesting-code-review"],
+  "superpowers:verification-before-completion": ["pre-publish-review"],
+  "omagents:tech-debt-audit": ["refactor", "remove-deadcode", "remove-ai-slops"],
+  "omagents:refactor": ["remove-deadcode", "remove-ai-slops", "tech-debt-audit"],
+  "omagents:remove-deadcode": ["refactor", "remove-ai-slops", "tech-debt-audit"],
+  "omagents:remove-ai-slops": ["remove-deadcode", "refactor", "tech-debt-audit"],
+  "omagents:markitdown-converter": ["officecli", "agents-python-tools"],
+  "omagents:agents-python-tools": ["officecli"],
+  "omagents:pre-publish-review": ["verification-before-completion"],
+}
+
+function effectiveDescriptionProblems(description) {
+  const value = typeof description === "string" ? description : ""
+  const problems = []
+  if (!EFFECTIVE_DESCRIPTION_TRIGGER.test(value)) {
+    problems.push("missing required Use/Trigger grammar")
+  }
+  if (value.length > EFFECTIVE_DESCRIPTION_MAX_UTF16_UNITS) {
+    problems.push("exceeds 320 JavaScript UTF-16 code units")
+  }
+  return problems
+}
+
+function localeSkillDocumentSuffix(fileName) {
+  const match = /^SKILL\.([A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*)\.md$/.exec(fileName)
+  if (!match || SKILL_HOSTS.includes(match[1])) return undefined
+  const localeTag = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i
+  const languageName = /^(?:english|chinese|japanese|korean|turkish)$/i
+  return localeTag.test(match[1]) || languageName.test(match[1]) ? match[1] : undefined
+}
+
+function collectSkillDocumentNames(directory, names = []) {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const entryPath = path.join(directory, entry.name)
+    if (entry.isDirectory()) collectSkillDocumentNames(entryPath, names)
+    else if (entry.isFile()) names.push(entry.name)
+  }
+  return names
+}
+
 const SUPERPOWERS_DESCRIPTIONS = {
   brainstorming: BRAINSTORMING_DESCRIPTION,
   "systematic-debugging":
@@ -559,6 +642,166 @@ test("pi material workflows use native background subagents instead of OpenCode 
   const hyperplan = render("hyperplan")
   assert.match(hyperplan, /cancel_task/)
   assert.doesNotMatch(hyperplan, /DSH/)
+})
+
+test("effective-description lint accepts exact grammar and UTF-16 length boundaries", () => {
+  const accepted = [
+    "Use when a document needs structural editing.",
+    "Use for behavior-preserving structural changes.",
+    "Use only when the routing policy was explicitly requested.",
+    "Diagnose a missed skill. Trigger: repeated work or unexpected cost.",
+  ]
+  for (const description of accepted) {
+    assert.deepEqual(effectiveDescriptionProblems(description), [], description)
+  }
+
+  const ascii320 = `Use when ${"x".repeat(311)}`
+  const ascii321 = `Use when ${"x".repeat(312)}`
+  const astral320 = `Use when ${"😀".repeat(155)}x`
+  const astral321 = `Use when ${"😀".repeat(155)}xx`
+  assert.equal(ascii320.length, 320)
+  assert.equal(ascii321.length, 321)
+  assert.equal(astral320.length, 320)
+  assert.equal(astral321.length, 321)
+  assert.deepEqual(effectiveDescriptionProblems(ascii320), [])
+  assert.deepEqual(effectiveDescriptionProblems(astral320), [])
+  assert.deepEqual(effectiveDescriptionProblems(ascii321), [
+    "exceeds 320 JavaScript UTF-16 code units",
+  ])
+  assert.deepEqual(effectiveDescriptionProblems(astral321), [
+    "exceeds 320 JavaScript UTF-16 code units",
+  ])
+})
+
+test("effective-description lint rejects missing and lookalike trigger grammar", () => {
+  const rejected = [
+    undefined,
+    "",
+    "use when lowercase starts are not the contract.",
+    "Please Use when the prefix is not anchored.",
+    "Use whenever the word continues beyond the required boundary.",
+    "Use only for an undeclared verb phrase.",
+    "Diagnose a failure. trigger: lowercase is not the declared fallback.",
+    "Diagnose a failure. Triggered is not a standalone token.",
+  ]
+  for (const description of rejected) {
+    assert.deepEqual(
+      effectiveDescriptionProblems(description),
+      ["missing required Use/Trigger grammar"],
+      String(description)
+    )
+  }
+})
+
+test("all 31 effective descriptions satisfy the lint on every host", () => {
+  for (const host of SKILL_HOSTS) {
+    const definitions = listSkillDefinitions({ host })
+    assert.deepEqual(
+      definitions.map((definition) => `${definition.source}:${definition.id}`).sort(),
+      EXPECTED_CATALOG_IDS,
+      host
+    )
+
+    for (const definition of definitions) {
+      const identity = `${host}/${definition.source}:${definition.id}`
+      assert.deepEqual(
+        effectiveDescriptionProblems(definition.description),
+        [],
+        `${identity} discovery description`
+      )
+      const rendered = renderSkillForHost(definition, host)
+      const parsed = parseSkillFrontmatter(rendered.content)
+      assert.equal(rendered.name, definition.name, `${identity} rendered name`)
+      assert.equal(parsed.frontmatter.name, definition.name, `${identity} frontmatter name`)
+      assert.equal(rendered.description, definition.description, `${identity} rendered metadata`)
+      assert.equal(
+        rendered.frontmatter.description,
+        definition.description,
+        `${identity} returned frontmatter`
+      )
+      assert.equal(
+        parsed.frontmatter.description,
+        definition.description,
+        `${identity} reparsed frontmatter`
+      )
+    }
+  }
+})
+
+test("fixed Not for relationships survive effective discovery on every host", () => {
+  for (const host of SKILL_HOSTS) {
+    const definitions = listSkillDefinitions({ host })
+    for (const [identity, references] of Object.entries(FIXED_NOT_FOR_REFERENCES)) {
+      const [source, id] = identity.split(":")
+      const definition = definitions.find((entry) => entry.source === source && entry.id === id)
+      assert.ok(definition, `${host}/${identity} must be discoverable`)
+      const boundaryIndex = definition.description.indexOf("Not for ")
+      assert.ok(boundaryIndex >= 0, `${host}/${identity} must declare a Not for boundary`)
+      const boundary = definition.description.slice(boundaryIndex)
+      for (const reference of references) {
+        assert.ok(
+          boundary.includes(reference),
+          `${host}/${identity} must exclude ${reference} through its Not for boundary`
+        )
+      }
+    }
+  }
+})
+
+test("Core and upstream skill resources contain no locale-suffixed documents or catalog variants", async () => {
+  const { getCorePaths } = await import("../src/paths.js")
+  const paths = getCorePaths()
+  const roots = {
+    omagents: paths.skillsDir,
+    superpowers: path.join(paths.superpowersDir, "skills"),
+    overrides: path.join(paths.root, "skill-overrides"),
+  }
+  for (const [source, root] of Object.entries(roots)) {
+    for (const fileName of collectSkillDocumentNames(root)) {
+      assert.equal(
+        localeSkillDocumentSuffix(fileName),
+        undefined,
+        `${source} contains locale-suffixed skill document ${fileName}`
+      )
+    }
+  }
+
+  for (const source of ["omagents", "superpowers"]) {
+    const expectedDirectories = EXPECTED_CATALOG_IDS.filter((identity) =>
+      identity.startsWith(`${source}:`)
+    ).map((identity) => identity.slice(source.length + 1))
+    if (source === "omagents") expectedDirectories.push("_shared")
+    assert.deepEqual(
+      fs
+        .readdirSync(roots[source], { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort(),
+      expectedDirectories.sort(),
+      `${source} catalog directories`
+    )
+  }
+
+  for (const fileName of [
+    "SKILL.zh-cn.md",
+    "SKILL.ja.md",
+    "SKILL.en_US.md",
+    "SKILL.pt-BR.md",
+    "SKILL.english.md",
+    "SKILL.chinese.md",
+  ]) {
+    assert.ok(localeSkillDocumentSuffix(fileName), `${fileName} must be rejected`)
+  }
+  for (const fileName of [
+    "SKILL.md",
+    "SKILL.opencode-v1.md",
+    "SKILL.opencode-v2.md",
+    "SKILL.codex.md",
+    "SKILL.dsh.md",
+    "SKILL.pi.md",
+  ]) {
+    assert.equal(localeSkillDocumentSuffix(fileName), undefined, `${fileName} must remain valid`)
+  }
 })
 
 test("listSkillDefinitions isolates one unreadable skill when onError is supplied", (t) => {

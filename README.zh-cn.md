@@ -99,6 +99,14 @@ OpenCode、DSH 和 Pi 在保留紧凑引导路由以及当前 Board/状态指引
 - **路由契约：**OpenCode、DSH 和 Pi 在每次 provider 请求时注入紧凑的 Superpowers 与 OmAgents 契约。它提供选择工具和 skill 的引导，不嵌入完整 skill 正文，也不强制工作流；直接使用原生工具仍是默认方式。在 Pi 与上游 Superpowers 共存时，OmAgents 会携带稳定的上游标记使上游让路；若上游先运行，则先移除旧的完整 bootstrap，再插入紧凑契约。这样统一并替换重复引导，而不是仅仅根据标记跳过 OmAgents。
 - **Pi Job Board：**`subagent` 启动真实的 `pi` 子进程并立即返回 Job Board ID。终态结果只注入一次并标记为 `injected`；Pi 没有确认边界，因此 OmAgents 绝不会声称 `acknowledged`。
 
+## 语言中立的技能路由
+
+全部 31 个技能在五种宿主上共享语言中立的能力边界；不会创建 locale 后缀的技能文档或语言专用目录变体。Core 在发现和渲染前应用同一份有效描述覆盖，同时保留上游 Superpowers 正文和资源；贡献者绝不编辑 `node_modules/superpowers`。每条有效描述都必须符合既定的 `Use`/`Trigger` 语法，并且最多为 320 个 JavaScript UTF-16 code units。
+
+[路由与证据指南](docs/skill-routing.md) 区分结构性 Office 编辑（`officecli`）与显式 Python 工作流或不受支持的求值（`agents-python-tools`），区分只读审计与重构、删除和清理，区分需求探索、计划与执行，区分请求审查与处理已收到的反馈，区分发布门禁与完成检查，以及代码调试与 Superpowers 会话诊断。
+
+静态语料库验证只检查声明，不是模型行为证据。实时观察必须记录 fresh session、实际技能加载事件以及活动路径和哈希。原始事件未被复现，因此不声称路由得到因果改进。Pi 的 shadow warning 仅表示 Core 副本未激活，并不表示获胜的用户副本缺失或过期，也绝不授权修改用户技能。
+
 ## 核心特性
 
 | 功能                      | 提供的能力                                                                                                                       |

@@ -314,6 +314,12 @@ brainstorming, test-driven-development, systematic-debugging, writing-plans, exe
 
 The final catalog is 16 OmAgents + 15 Superpowers = 31 skills. Native background execution, `/ps`, `parallel_status`, `cancel_task`, authorized `read_artifact`, trusted research dispatch, the shared `lsp` tool, and codegraph are capabilities, not catalog skills. Deterministic installation diagnostics belong to the standalone doctor/health CLIs (`omagents-doctor`, `omagents-codex-doctor`, `omagents-dsh-doctor`, and `omagents-pi-doctor`) and native health records. They are read-only and offline by default, `--json` emits structured health, and DSH accepts exported native health through `--runtime-health <path>`; do not recreate a model-invocable diagnostic skill. Resident prompts provide guided routing while direct native tool use remains the default.
 
+### Language-Neutral Effective Routing
+
+The effective catalog contains exactly 31 language-neutral IDs on all five hosts; never add locale-suffixed skill documents, language-keyword routing, or language-specific catalog variants. `packages/core/src/skills/description-overrides.js` is the only Superpowers description overlay. Discovery and rendering both apply it before frontmatter parsing while retaining upstream bodies and resource roots; never edit `node_modules/superpowers`. Every effective description matches `/^Use (?:when|for|only when)\b|\bTrigger\b/`, is at most 320 JavaScript UTF-16 code units, and preserves the fixed `Not for` relationships. `packages/core/test/skills.test.js` lints those post-override values and their discovery/render/frontmatter agreement.
+
+See `docs/skill-routing.md` for the compact Office/Python, code-maintenance, phase, review, release, and session-diagnosis decision table plus Pi shadow semantics. Corpus validation proves declaration shape only. Behavioral claims require fresh-session observations with actual skill-load events, catalog/policy hashes, and active path/raw-byte hashes. The original incident was not reproduced, so this work is preventive hardening and permits no causal improvement claim.
+
 ## Python Venv
 
 **IMPORTANT - Common mistake:** Only `jinja2` is auto-installed by the plugin. Other tools (markitdown, playwright, etc.) are installed ON-DEMAND by their respective skills when first needed. Do NOT claim they are "pre-installed".

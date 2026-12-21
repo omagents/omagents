@@ -99,6 +99,14 @@ OpenCode, DSH ve Pi; kompakt rehberli yönlendirme ile güncel Board/durum rehbe
 - **Yönlendirme sözleşmesi:** OpenCode, DSH ve Pi her sağlayıcı isteğinde kompakt bir Superpowers ve OmAgents sözleşmesi ekler. Tam beceri gövdelerini yerleştirmeden veya zorunlu bir iş akışı dayatmadan doğru araç ve beceriye rehberlik eder; yerel araçların doğrudan kullanımı varsayılandır. Pi'nin upstream Superpowers ile birlikte çalışmasında OmAgents, upstream'in yol vermesi için kararlı upstream işaretini taşır; upstream önce çalıştıysa eski tam bootstrap'i kaldırıp kompakt sözleşmeyi ekler. Böylece yalnızca işaret bulunduğunda OmAgents'i atlamak yerine yinelenen rehberlik değiştirilip birleştirilir.
 - **Pi Job Board:** `subagent` gerçek bir `pi` alt süreci başlatır ve hemen bir Job Board kimliği döndürür. Terminal sonuçlar bir kez `injected` olarak eklenir; Pi'de acknowledgement sınırı yoktur, bu nedenle OmAgents asla `acknowledged` iddiasında bulunmaz.
 
+## Dilden Bağımsız Beceri Yönlendirmesi
+
+31 becerinin tamamı her ortamda aynı dilden bağımsız yetenek sınırlarını paylaşır; locale sonekli beceri belgeleri veya dile özgü katalog variantları yoktur. Core, discovery ve rendering öncesinde tek bir effective-description overlay uygularken upstream Superpowers gövdelerini ve resource'larını korur; katkıcılar `node_modules/superpowers` dosyasını asla düzenlemez. Her effective description, bildirilen `Use`/`Trigger` dilbilgisine uymalı ve en fazla 320 JavaScript UTF-16 code units olmalıdır.
+
+[Yönlendirme ve kanıt kılavuzu](docs/skill-routing.md); yapısal Office düzenlemelerini (`officecli`) açık Python iş akışlarından veya desteklenmeyen değerlendirmeden (`agents-python-tools`), salt okunur audit'i refactoring/deletion/cleanup işlemlerinden, gereksinim keşfini planning/execution aşamalarından, review istemeyi alınmış feedback'ten, release gate'leri completion check'lerden ve kod debugging'i Superpowers session diagnosis'ten ayırır.
+
+Statik corpus doğrulaması bildirimleri denetler, model davranışının kanıtı değildir. Live observation için fresh session, gerçek skill-load event'leri ve active path/hash kanıtı gerekir. Özgün olay yeniden üretilemediği için nedensel bir yönlendirme iyileşmesi iddia edilmez. Pi shadow warning yalnızca Core kopyasının inactive olduğunu belirtir; öncelikli user kopyasının missing veya stale olduğu anlamına gelmez ve user skill değişikliğine izin vermez.
+
 ## Öne Çıkanlar
 
 | Özellik                                   | Sundukları                                                                                                                                                   |

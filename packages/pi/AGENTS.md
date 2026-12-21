@@ -50,6 +50,12 @@ and `packages/core/AGENTS.md` first.
 - Trusted research registers `research_create_run`, `research_seal_run`, `research_dispatch`, and `research_status`. A repeated dispatch reuses its original attempt, only an authoritative terminal outcome opens a new generation, and crash-unknown effects are reconciled rather than retried. Trusted evidence/plan reads are Linux-only in the JavaScript path (`/proc/self/fd`), and Python registered reads fail closed where ancestor pinning is unavailable (including Windows); on macOS and Windows completion ingestion that needs a pinned read returns `unsupported` while registration/status can report existing state, and legacy non-registered deep-research keeps its single-FD fallback.
 - `read_artifact` re-authorizes every call, uses byte offsets, returns at most 64 KiB, and maps missing and out-of-scope ids to the same not-found.
 
+## Skill Routing and Shadow Diagnostics
+
+The [language-neutral routing guide](../../docs/skill-routing.md) defines the shared effective-description and evidence boundaries. Pi's winning-source diagnostics stay separate from skill availability: a valid higher-priority user/trusted-project skill suppresses only the bundled materialized copy, and the doctor reports `shadowedSkills: [{ id, source }]` with source labels `config-skills`, `user-agents`, `project-pi`, or `project-agents`. The warning means the Core copy is inactive, not missing or stale; it emits no physical paths or secrets and never infers which copy is newer.
+
+Unknown project trust remains `not_checked`; untrusted roots and invalid definitions never reserve names. The doctor never mutates user skills, synchronizes copies, or deletes a shadow. Any user-directory mutation requires separate explicit approval. A green catalog or warning is source evidence only, not behavioral proof; compare the active skill path and raw-byte hash in a fresh-session observation before claiming which body routed the model.
+
 ## Job Board Rules
 
 - Reuse Core `JobBoard` + `JsonJobStore`; never invent a second schema or storage path.

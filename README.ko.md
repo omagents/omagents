@@ -99,6 +99,14 @@ OpenCode, DSH, Pi는 간결한 가이드 라우팅과 현재 Board/상태 안내
 - **라우팅 계약:** OpenCode, DSH, Pi는 각 provider 요청마다 간결한 Superpowers 및 OmAgents 계약을 주입합니다. 전체 skill 본문을 포함하거나 필수 워크플로를 강제하지 않으면서 올바른 도구와 skill로 안내하며 네이티브 도구 직접 사용이 기본입니다. Pi에서 업스트림 Superpowers와 공존할 때 OmAgents는 안정적인 업스트림 마커를 포함해 업스트림 확장이 양보하게 하고, 업스트림 확장이 먼저 실행된 경우 레거시 전체 bootstrap을 제거한 뒤 간결한 계약을 삽입합니다. 마커가 있다고 단순히 OmAgents를 건너뛰는 것이 아니라 중복 안내를 대체하고 통합합니다.
 - **Pi Job Board:** `subagent`는 실제 `pi` 자식 프로세스를 시작하고 즉시 Job Board ID를 반환합니다. 종료 결과는 한 번만 `injected`로 주입됩니다. Pi에는 acknowledgement 경계가 없으므로 OmAgents는 `acknowledged`를 주장하지 않습니다.
 
+## 언어 중립적 스킬 라우팅
+
+31개 모든 스킬은 각 호스트에서 동일한 언어 중립적 기능 경계를 공유하며 locale 접미사가 붙은 스킬 문서나 언어별 카탈로그 variant는 존재하지 않습니다. Core는 discovery와 rendering 전에 하나의 effective-description overlay를 적용하면서 업스트림 Superpowers 본문과 resource를 보존합니다. 기여자는 `node_modules/superpowers`를 절대 편집하지 않습니다. 모든 effective description은 선언된 `Use`/`Trigger` 문법을 만족해야 하며 최대 320 JavaScript UTF-16 code units여야 합니다.
+
+[라우팅 및 증거 가이드](docs/skill-routing.md)는 구조적 Office 편집(`officecli`)과 명시적 Python 워크플로 또는 지원되지 않는 평가(`agents-python-tools`), 읽기 전용 audit와 refactoring/deletion/cleanup, 요구 사항 탐색과 planning/execution, review 요청과 이미 받은 feedback, release gate와 completion check, 코드 debugging과 Superpowers session diagnosis를 구분합니다.
+
+정적 corpus 검증은 선언을 확인할 뿐 모델 동작의 증거가 아닙니다. live observation에는 fresh session, 실제 skill-load event, active path/hash 증거가 필요합니다. 원래 사건은 재현되지 않았으므로 인과적 라우팅 개선을 주장하지 않습니다. Pi shadow warning은 Core 사본이 비활성이라는 뜻일 뿐, 우선 적용된 user 사본이 missing 또는 stale이라는 뜻이 아니며 user skill 변경을 허가하지도 않습니다.
+
 ## 주요 기능
 
 | 기능                        | 제공 내용                                                                                                                              |
