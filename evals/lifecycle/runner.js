@@ -1591,7 +1591,7 @@ const SCENARIOS = {
         state: current.executionState,
         notification: current.notificationState,
       })
-      const text = board.snapshotText("eval-parent")
+      const text = await board.snapshotText("eval-parent")
       return {
         output: {
           state: current.executionState,

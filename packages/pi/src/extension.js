@@ -147,9 +147,6 @@ export default function omagentsPiExtension(pi, options = {}) {
         supervisorCapabilities: runner.supervisorCapabilities,
         clock: options.clock,
         idGenerator: options.idGenerator,
-        processAlive: options.processAlive,
-        claimRetryDelays: options.claimRetryDelays,
-        sleep: options.sleep,
         // The Board reports internal failures through the same channel as every
         // other degradation instead of printing them above the TUI.
         report: (code, message) => note(code, message),
@@ -160,16 +157,17 @@ export default function omagentsPiExtension(pi, options = {}) {
       })
         .then((board) => {
           if (board.persistence === "isolated") {
-            note(
-              board.lockError ? "ERR_PI_BOARD_UNWRITABLE" : "ERR_PI_BOARD_IN_MEMORY",
-              board.lockError
-                ? `The Job Board at ${board.lockPath} could not be opened (${board.lockError.message}). Jobs still run, but this session keeps them in memory and never writes that file.`
-                : `Another Pi process (pid ${board.owner?.pid ?? "?"}) owns the profile Job Board, so this session keeps its jobs in memory instead of writing that file. Jobs still run; run /ps for details.`,
-              {
-                status: "board: in-memory",
-                detail: { lockPath: board.lockPath, owner: board.owner ?? null },
-              }
-            )
+            const reason = board.lockError?.code
+            const message =
+              reason === "ERR_PI_BOARD_RECOVERY_REQUIRED"
+                ? "The profile Board Service needs explicit recovery before it can admit mutations, so this session keeps its jobs in memory instead of writing the shared Board. Jobs still run; run /ps for details."
+                : reason === "ERR_PI_BOARD_IN_MEMORY"
+                  ? "The profile Board Service is not admitting durable operations (another writer or an unresolved state), so this session keeps its jobs in memory instead of writing the shared Board. Jobs still run; run /ps for details."
+                  : `The profile Board Service could not be opened (${board.lockError?.message ?? "unknown failure"}). Jobs still run, but this session keeps them in memory and never writes the profile Board.`
+            note(reason ?? "ERR_PI_BOARD_UNWRITABLE", message, {
+              status: "board: in-memory",
+              detail: { lockPath: board.lockPath, owner: board.owner ?? null },
+            })
           }
           return board
         })
@@ -399,13 +397,13 @@ export default function omagentsPiExtension(pi, options = {}) {
         capabilities = board?.capabilities ?? capabilities
         const parentSessionId = currentSessionId(ctx)
         if (board && parentSessionId) {
-          const block = board.contextBlock(parentSessionId)
+          const block = await board.contextBlock(parentSessionId)
           if (block.text) {
             messages = insertNote(messages, block.text)
             changed = true
             boardNote = block.text
             // The complete block is now in the request being assembled.
-            board.markInjected(block.pendingIds)
+            await board.markInjected(block.pendingIds)
             wake.delivered(ctx, block.pendingIds)
           }
         }
@@ -443,10 +441,10 @@ export default function omagentsPiExtension(pi, options = {}) {
             const board = await ensureBoard()
             const parentSessionId = currentSessionId(ctx)
             if (board && parentSessionId) {
-              text = board.snapshotText(parentSessionId)
+              text = await board.snapshotText(parentSessionId)
               if (board.persistence === "isolated") {
                 text +=
-                  "\n\nIn-memory Job Board: the profile lock is unavailable or owned by another writer, so these jobs are not persisted; see the persistence capability health below."
+                  "\n\nIn-memory Job Board: the profile Board Service is unavailable or not admitting mutations, so these jobs are not persisted; see the persistence capability health below."
               }
             }
           } catch (error) {

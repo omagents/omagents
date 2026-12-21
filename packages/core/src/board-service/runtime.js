@@ -53,6 +53,13 @@ const BOARD_MUTATIONS = new Set([
   "blockCurrentAttempt",
 ])
 
+/**
+ * How long after a cold service start a host may settle its orphaned jobs.
+ * The service exits when it has no connections, so a service that is still
+ * running with clients is never treated as a restart window.
+ */
+export const BOARD_SERVICE_RESTART_WINDOW_MS = 60_000
+
 function failure(code, message, details) {
   const error = new Error(message)
   error.code = code
@@ -139,12 +146,23 @@ function authorizedSnapshot(board, invocation) {
   })
   const ids = new Set(jobs.map((job) => job.id))
   const parents = new Set(jobs.map((job) => job.parentSessionId))
+  // Launch gates are process-local state machine state, but a remote launcher is
+  // a different process: the management snapshot carries only the gates of the
+  // jobs it already sees, so a late `prepare -> starting` gate, a cancel intent,
+  // or a disposal intent is never invisible to the process holding the handle.
+  const gates =
+    typeof board.getLaunchGate === "function"
+      ? jobs
+          .map((job) => ({ jobId: job.id, gate: board.getLaunchGate(job.id) }))
+          .filter((entry) => entry.gate !== undefined)
+      : []
   return {
     ...snapshot,
     diagnostics: board.diagnostics,
     jobs,
     parents: snapshot.parents.filter((parent) => parents.has(parent.parentSessionId)),
     deliveries: snapshot.deliveries.filter((delivery) => ids.has(delivery.jobId)),
+    gates,
     checkpoints: snapshot.checkpoints.filter((checkpoint) =>
       parents.has(checkpoint.parentSessionId)
     ),
@@ -175,6 +193,16 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
     diagnostics: [],
     research: undefined,
     enginePool,
+    // A cold service start is the only moment at which no client can be holding
+    // a live native attempt: the service exits as soon as it has no connections
+    // and a crash is `recovery_required` (no Board at all). Hosts may therefore
+    // ask, once per host, for their orphaned jobs to be settled.
+    startedAt: Date.now(),
+    hostRestartReconciled: new Set(),
+    // Exactly one host process at a time may write this profile's research
+    // registration files. The lease is bound to the connection, so a crashed
+    // host releases it when the service notices the socket close.
+    researchWriter: undefined,
   }
 
   if (!recovery?.requiresReconciliation) {
@@ -212,8 +240,19 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
         mutationQueue,
         keyedLaunch: true,
         ownership,
+        profileId: paths.profileId,
       })
       await writeProfileWriterMarker({ boardPath, host: "board-service" })
+      // The service owns this profile, so a pre-existing job without a profile
+      // scope belongs to it regardless of which host wrote it.
+      try {
+        await runtime.board.adoptLegacyJobs({ profileId: paths.profileId })
+      } catch (error) {
+        runtime.diagnostics.push({
+          code: "ERR_BOARD_SERVICE_LEGACY_ADOPTION",
+          message: `Legacy Board adoption failed: ${error?.message ?? String(error)}`,
+        })
+      }
       runtime.artifacts = createArtifactStore({
         root: path.join(profileRoot, "omagents", "artifacts"),
         ownership,
@@ -462,6 +501,42 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
       // handoffs remain unknown until a host explicitly reconciles them.
       return requiredBoard(runtime).reconcileLaunchHandoffs({})
     }
+    if (method === "board.reconcileHostRestart") {
+      const board = requiredBoard(runtime)
+      const invocation = invocationFrom(params.invocation)
+      if (invocation.manageAll !== true || invocation.principal.kind !== "local") {
+        throw failure("ERR_JOB_NOT_AUTHORIZED", "A host-local management invocation is required")
+      }
+      const host = params.host
+      if (typeof host !== "string" || host.length === 0) {
+        throw new TypeError("board.reconcileHostRestart requires a host")
+      }
+      if (runtime.hostRestartReconciled.has(host)) {
+        return { host, reconciled: 0, reason: "already-reconciled" }
+      }
+      if (Date.now() - runtime.startedAt > BOARD_SERVICE_RESTART_WINDOW_MS) {
+        // Outside the cold-start window a live host may own running jobs, so
+        // nothing is inferred: the caller keeps its own native evidence.
+        return { host, reconciled: 0, reason: "window-closed" }
+      }
+      runtime.hostRestartReconciled.add(host)
+      const error =
+        params.error && typeof params.error === "object"
+          ? params.error
+          : {
+              code: "HOST_RESTARTED",
+              message: "HOST_RESTARTED: the host process ended before this job settled",
+            }
+      const orphaned = board
+        .list()
+        .filter(
+          (job) =>
+            job.host === host &&
+            (job.executionState === "running" || job.executionState === "cancelling")
+        )
+      for (const job of orphaned) board.markTerminal(job.id, { state: "interrupted", error })
+      return { host, reconciled: orphaned.length }
+    }
     if (method === "board.captureCurrentDelivery") {
       const board = requiredBoard(runtime)
       const invocation = invocationFrom(params.invocation)
@@ -547,7 +622,27 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
       }
     }
     if (method === "artifact.import") {
-      return runtime.artifacts.importArtifact(params.owner, params.importKey, params.options)
+      const board = requiredBoard(runtime)
+      const invocation = invocationFrom(params.invocation)
+      const job = authorizeExisting(board, params.owner?.jobId, invocation)
+      if (
+        params.owner?.kind !== "job" ||
+        params.owner.host !== job.host ||
+        params.owner.profileId !== job.profileId ||
+        params.owner.parentSessionId !== job.parentSessionId
+      ) {
+        throw failure(
+          "ERR_JOB_NOT_AUTHORIZED",
+          "No authorized artifact owner exists for this identity"
+        )
+      }
+      const options = params.options ?? {}
+      return runtime.artifacts.importArtifact(params.owner, params.importKey, {
+        ...options,
+        ...(options.encoding === "base64" && options.bytes !== undefined
+          ? { bytes: Buffer.from(String(options.bytes), "base64") }
+          : {}),
+      })
     }
     if (method === "artifact.markReferenced") return runtime.artifacts.markReferenced(params.ids)
     if (method === "artifact.abortReservation")
@@ -557,6 +652,46 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
         confirmQuiescent: params.confirmQuiescent === true,
         board: requiredBoard(runtime),
       })
+    }
+
+    if (method === "research_writer_acquire") {
+      const invocation = invocationFrom(params.invocation)
+      if (invocation.manageAll !== true || invocation.principal.kind !== "local") {
+        throw failure("ERR_JOB_NOT_AUTHORIZED", "A host-local management invocation is required")
+      }
+      if (!runtime.ownership || !runtime.board) {
+        throw failure(
+          "ERR_BOARD_SERVICE_RECOVERY_REQUIRED",
+          "Research writing requires durable service ownership"
+        )
+      }
+      if (runtime.researchWriter && runtime.researchWriter.peer !== peer) {
+        throw failure(
+          "ERR_RESEARCH_WRITER_TAKEN",
+          "Another host process holds this profile's research writer lease"
+        )
+      }
+      const token = runtime.researchWriter?.token ?? randomUUID()
+      runtime.researchWriter = { token, peer }
+      return { token }
+    }
+    if (method === "research_writer_verify") {
+      const current = runtime.researchWriter
+      if (!current || current.peer !== peer || current.token !== params.token) {
+        throw failure(
+          "ERR_RESEARCH_WRITER_LOST",
+          "This process no longer holds the profile research writer lease"
+        )
+      }
+      if (typeof runtime.ownership?.verify === "function") await runtime.ownership.verify()
+      return { owned: true }
+    }
+    if (method === "research_writer_release") {
+      if (runtime.researchWriter?.peer === peer && runtime.researchWriter.token === params.token) {
+        runtime.researchWriter = undefined
+        return { released: true }
+      }
+      return { released: false }
     }
 
     if (method?.startsWith("research_")) {
@@ -609,7 +744,17 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
     throw failure("ERR_BOARD_SERVICE_METHOD", `Unsupported Board Service method: ${method}`)
   }
 
+  runtime.releaseResearchWriter = (peer) => {
+    if (peer !== undefined && runtime.researchWriter?.peer === peer) {
+      runtime.researchWriter = undefined
+    }
+  }
   runtime.execute = execute
+  runtime.readDiagnostics = () => [
+    ...runtime.diagnostics,
+    ...(runtime.board?.diagnostics ?? []),
+    ...(runtime.store?.diagnostics ?? []),
+  ]
   runtime.close = async () => {
     let failure
     try {

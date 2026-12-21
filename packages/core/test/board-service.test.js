@@ -12,6 +12,7 @@ import {
   classifyBoardServiceRecovery,
   connectBoardService,
   ensureBoardService,
+  pendingBoardServiceStarts,
   resolveBoardServicePaths,
   stopBoardService,
 } from "../src/board-service/index.js"
@@ -211,6 +212,80 @@ test(
     assert.equal(delayedChild.exitCode, 0)
   }
 )
+
+test(
+  "concurrent in-process starts coalesce into one in-flight start",
+  { timeout: 20000 },
+  async (t) => {
+    const profile = makeProfile(t)
+    const first = ensureBoardService({ profileRoot: profile.profileRoot })
+    const second = ensureBoardService({ profileRoot: profile.profileRoot })
+    // The same pending promise is returned, so a host that connects from several
+    // capabilities never spawns competing candidates.
+    assert.equal(first, second)
+    assert.equal(pendingBoardServiceStarts(), 1)
+
+    const result = profile.track(await first)
+    assert.equal(result.started, true)
+    assert.equal(pendingBoardServiceStarts(), 0)
+    const third = profile.track(await ensureBoardService({ profileRoot: profile.profileRoot }))
+    assert.equal(third.reused, true)
+    assert.equal(third.serviceId, result.serviceId)
+  }
+)
+
+test("a start failure is bounded and reports a typed code", { timeout: 20000 }, async (t) => {
+  const profile = makeProfile(t)
+
+  await assert.rejects(
+    ensureBoardService({
+      profileRoot: profile.profileRoot,
+      spawnImpl: () => {
+        throw new Error("spawn boom")
+      },
+    }),
+    (error) => error.code === "ERR_BOARD_SERVICE_SPAWN_FAILED" && /spawn boom/.test(error.message)
+  )
+  // A failed start leaves no pending coalesced entry behind.
+  assert.equal(pendingBoardServiceStarts(), 0)
+
+  // A candidate that never answers is a bounded timeout, not an unbounded wait.
+  const startedAt = Date.now()
+  await assert.rejects(
+    ensureBoardService({
+      profileRoot: profile.profileRoot,
+      timeoutMs: 400,
+      spawnImpl: () => ({ pid: 424242, once() {}, unref() {} }),
+    }),
+    (error) => error.code === "ERR_BOARD_SERVICE_START_TIMEOUT"
+  )
+  assert.ok(Date.now() - startedAt < 5000, "the start is bounded")
+
+  // A candidate that exits non-zero is a startup failure, never liveness.
+  await assert.rejects(
+    ensureBoardService({
+      profileRoot: profile.profileRoot,
+      timeoutMs: 5000,
+      spawnImpl: () => {
+        const handlers = {}
+        return {
+          pid: 424243,
+          once(event, handler) {
+            handlers[event] = handler
+            if (event === "exit") setTimeout(() => handler(3, null), 20)
+          },
+          unref() {},
+        }
+      },
+    }),
+    (error) => error.code === "ERR_BOARD_SERVICE_START_FAILED" && error.details.exitCode === 3
+  )
+
+  // The profile is still usable afterwards.
+  const recovered = profile.track(await ensureBoardService({ profileRoot: profile.profileRoot }))
+  assert.equal(recovered.started, true)
+  assert.equal(recovered.board, "durable")
+})
 
 test("the service is an ordinary user child without a system service manager", async () => {
   const sourceFiles = fs.readdirSync(serviceSourceDirectory).filter((name) => name.endsWith(".js"))

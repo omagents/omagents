@@ -1,65 +1,58 @@
 import { createHash, randomUUID } from "node:crypto"
-import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 
 export const HOST_RESTARTED = "HOST_RESTARTED"
+
+/**
+ * Legacy profile lock file. The Board Service is the profile's only durable
+ * writer, so Pi never creates, refreshes, or deletes this file: a stale file
+ * left by an older release stays read-only history and is never liveness
+ * evidence.
+ */
 export const JOB_BOARD_LOCK = "job-board.lock"
-
-/**
- * Bounded ownership retry, in milliseconds. A second Pi is usually started
- * while the first one is still writing its final snapshot or shutting down, so
- * waiting briefly converts a whole-session degradation into a short delay.
- * Nothing is printed either way; a session that stays without ownership keeps
- * its jobs in memory and reports that on demand, never on stderr.
- */
-const CLAIM_RETRY_DELAYS = Object.freeze([150, 300, 600])
-
-function defaultSleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-/**
- * Retry ownership only while another live writer holds it. `recovery_required`
- * needs an operator decision, so retrying it would only add latency.
- */
-export async function claimWithRetry({ claim, delays = CLAIM_RETRY_DELAYS, sleep = defaultSleep }) {
-  let ownership = await claim()
-  for (const delay of delays) {
-    if (ownership?.status !== "not_owner") return ownership
-    await sleep(delay)
-    ownership = await claim()
-  }
-  return ownership
-}
-
-/**
- * Additional adapter-owned diagnostics that withdraw durable launch admission
- * and artifact writes. Core's own store/Board codes are recognized through
- * `isJobBoardPersistenceDegraded`, which also covers the fenced-store rejection
- * recorded as `ERR_JOB_BOARD_PERSIST`.
- */
-const DEGRADED_ADAPTER_CODES = new Set([
-  "ERR_PI_JOB_BOARD_FENCE",
-  "ERR_JOB_STORE_UNSUPPORTED_VERSION",
-])
 
 const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted"])
 
 // Bounded wait for a late native handle during disposal.
 const DISPOSAL_HANDOFF_TIMEOUT_MS = 5000
 
-// A zero-length or partial lock file is usually a publish in progress, so it is
-// treated as held until this window has passed.
-const LOCK_GRACE_MS = 2000
+/**
+ * Adapter diagnostics that withdraw durable launch admission and artifact
+ * writes. Core's own persistence codes are recognized separately through
+ * `isJobBoardPersistenceDegraded`.
+ */
+const DEGRADED_ADAPTER_CODES = new Set([
+  "ERR_PI_JOB_BOARD_FENCE",
+  "ERR_JOB_STORE_UNSUPPORTED_VERSION",
+])
 
-// Hard links are unavailable on some filesystems (FAT, some network mounts).
-const LINK_UNSUPPORTED = new Set(["EPERM", "ENOSYS", "EXDEV", "EOPNOTSUPP", "ENOTSUP"])
+/**
+ * Map one service/start failure onto the adapter's own persistence codes so the
+ * footer, `/ps`, and the doctor group it as a Board degradation instead of an
+ * unclassified host failure. The cause stays on `cause` for diagnostics.
+ */
+const UNAVAILABLE_BOARD_CODES = new Set([
+  "ERR_BOARD_SERVICE_UNAVAILABLE",
+  "ERR_BOARD_SERVICE_START_FAILED",
+  "ERR_BOARD_SERVICE_START_TIMEOUT",
+  "ERR_BOARD_SERVICE_SPAWN_FAILED",
+])
 
-// Two board instances in one process share a config directory, so the first
-// claim owns the lock. Without this registry a second instance would treat the
-// same-pid lock as its own and later delete it while the first still writes.
-const heldLocks = new Set()
+function boardFailureFor(error) {
+  if (error?.code === "ERR_BOARD_SERVICE_RECOVERY_REQUIRED") {
+    return Object.assign(new Error(error.message), {
+      code: "ERR_PI_BOARD_RECOVERY_REQUIRED",
+      cause: error,
+    })
+  }
+  if (UNAVAILABLE_BOARD_CODES.has(error?.code)) {
+    return Object.assign(new Error(error.message), {
+      code: "ERR_PI_BOARD_UNWRITABLE",
+      cause: error,
+    })
+  }
+  return error
+}
 
 function restartError() {
   return {
@@ -68,243 +61,26 @@ function restartError() {
   }
 }
 
-function formatError(error) {
-  if (error === undefined) return undefined
-  return typeof error === "string" ? error : JSON.stringify(error)
-}
-
-function defaultProcessAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code === "EPERM"
-  }
-}
-
-function readLockOwner(lockPath) {
-  try {
-    const owner = JSON.parse(fs.readFileSync(lockPath, "utf8"))
-    return Number.isInteger(owner?.pid) ? owner : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function sameLockOwner(left, right) {
-  if (!left || !right) return !left && !right
-  if (left.pid !== right.pid) return false
-  if ((left.hostname ?? "") !== (right.hostname ?? "")) return false
-  return (left.acquiredAt ?? "") === (right.acquiredAt ?? "")
-}
-
-function lockAgeMs(lockPath, nowMs) {
-  try {
-    return nowMs - fs.statSync(lockPath).mtimeMs
-  } catch {
-    return Number.POSITIVE_INFINITY
-  }
-}
-
 /**
- * Publish a complete lock file without ever overwriting an existing one.
+ * Open the profile Job Board through the shared Board Service and adapt a child
+ * runner to Core's lifecycle.
  *
- * `writeFileSync(..., { flag: "wx" })` creates the file before writing it, so a
- * competing starter can read an empty/partial lock and take it over. Linking a
- * fully-written temporary file makes publication atomic: `EEXIST` means a
- * complete lock already exists.
- */
-function publishLockFile(lockPath, content) {
-  const tempPath = `${lockPath}.${process.pid}.${randomUUID()}.tmp`
-  fs.writeFileSync(tempPath, content, { mode: 0o600 })
-  try {
-    try {
-      fs.linkSync(tempPath, lockPath)
-      return true
-    } catch (error) {
-      if (error?.code === "EEXIST") return false
-      if (!LINK_UNSUPPORTED.has(error?.code)) throw error
-    }
-
-    // Filesystems without hard links still get an exclusive create, and the
-    // grace window covers the brief moment when the copy is incomplete.
-    try {
-      fs.copyFileSync(tempPath, lockPath, fs.constants.COPYFILE_EXCL)
-      try {
-        fs.chmodSync(lockPath, 0o600)
-      } catch {
-        // Mode is best-effort on Windows and exotic filesystems.
-      }
-      return true
-    } catch (error) {
-      if (error?.code === "EEXIST") return false
-      throw error
-    }
-  } finally {
-    try {
-      fs.unlinkSync(tempPath)
-    } catch {
-      // The temporary file is disposable.
-    }
-  }
-}
-
-function isForeignOwner({ owner, pid, hostname, processAlive, lockPath }) {
-  if (heldLocks.has(lockPath)) return true
-  if (!owner) return false
-  // Host identity is checked first: a shared profile can see the same PID on
-  // two machines, and that PID is not this process.
-  if (owner.hostname !== undefined && owner.hostname !== hostname) return true
-  if (owner.pid === pid) return false
-  return processAlive(owner.pid)
-}
-
-function moveLockForTakeover(lockPath) {
-  const claimPath = `${lockPath}.${process.pid}.${randomUUID()}.claim`
-  try {
-    fs.renameSync(lockPath, claimPath)
-  } catch (error) {
-    if (error?.code === "ENOENT") return { moved: false }
-    throw error
-  }
-  return { moved: true, claimPath, owner: readLockOwner(claimPath) }
-}
-
-function restoreLock(lockPath, claimPath) {
-  // The moved lock belongs to a live writer that replaced the stale one between
-  // our read and our rename. Put it back unconditionally: a newer claimant that
-  // slipped into the gap keeps running, but its fenced store refuses to write
-  // while the lock names the restored owner.
-  try {
-    fs.renameSync(claimPath, lockPath)
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error
-  }
-}
-
-/**
- * Refuse to persist when the lock no longer names this process.
+ * Durability is no longer a per-process property: the service is the profile's
+ * single durable writer, so every Pi process on the same profile shares one
+ * Board and a second (or tenth) Pi is fully durable instead of degrading to an
+ * in-memory Board.
  *
- * A file lock cannot make removal and publication a single atomic step, so a
- * pathological three-way takeover can leave a Board that believes it owns the
- * profile while the lock names another writer. Checking ownership on every save
- * turns that case into a degraded, in-memory Board instead of a clobbered file.
- */
-function createFencedStore(store, { lockPath, pid, hostname }) {
-  function ownsLock() {
-    const owner = readLockOwner(lockPath)
-    return Boolean(
-      owner && owner.pid === pid && (owner.hostname === undefined || owner.hostname === hostname)
-    )
-  }
-
-  return {
-    load: () => store.load(),
-    save(snapshot) {
-      if (!ownsLock()) {
-        return Promise.reject(new Error("Pi Job Board lock is no longer held by this process"))
-      }
-      return store.save(snapshot)
-    },
-    flush: () => store.flush(),
-    close: () => store.close(),
-    get diagnostics() {
-      return store.diagnostics
-    },
-  }
-}
-
-/**
- * Claim single-writer ownership of the profile Job Board.
- *
- * Two Pi processes sharing one config directory would otherwise reconcile each
- * other's live jobs to `interrupted` and overwrite each other's snapshots. The
- * lock makes one process the durable writer; every other process keeps an
- * in-memory board for the rest of its session. A lock whose owner is gone is
- * taken over atomically, so a crashed process never blocks the next one.
- */
-export function claimJobBoardLock({
-  lockPath,
-  pid = process.pid,
-  hostname = os.hostname(),
-  processAlive = defaultProcessAlive,
-  now = () => new Date().toISOString(),
-  nowMs = () => Date.now(),
-} = {}) {
-  if (!lockPath) throw new TypeError("claimJobBoardLock requires lockPath")
-  fs.mkdirSync(path.dirname(lockPath), { recursive: true })
-  const content = `${JSON.stringify({ pid, hostname, acquiredAt: now() })}\n`
-
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (publishLockFile(lockPath, content)) {
-      heldLocks.add(lockPath)
-      return { owned: true, owner: { pid, hostname } }
-    }
-
-    const observed = readLockOwner(lockPath)
-    if (!observed) {
-      if (lockAgeMs(lockPath, nowMs()) < LOCK_GRACE_MS) {
-        return { owned: false, owner: undefined, reason: "held" }
-      }
-    } else if (isForeignOwner({ owner: observed, pid, hostname, processAlive, lockPath })) {
-      return { owned: false, owner: observed, reason: "held" }
-    }
-
-    // Move the stale lock out of the way atomically, then confirm that what we
-    // moved is still the lock we judged stale. If another process replaced it in
-    // between, restore it and stay a reader instead of clobbering a live writer.
-    const moved = moveLockForTakeover(lockPath)
-    if (!moved.moved) continue
-    if (!sameLockOwner(moved.owner, observed)) {
-      restoreLock(lockPath, moved.claimPath)
-      return { owned: false, owner: moved.owner, reason: "held" }
-    }
-    try {
-      fs.unlinkSync(moved.claimPath)
-    } catch {
-      // Already discarded.
-    }
-  }
-
-  return { owned: false, owner: readLockOwner(lockPath), reason: "held" }
-}
-
-/** Release the lock only when it still names this process. */
-export function releaseJobBoardLock(
-  lockPath,
-  { pid = process.pid, hostname = os.hostname() } = {}
-) {
-  heldLocks.delete(lockPath)
-  const owner = readLockOwner(lockPath)
-  if (
-    owner &&
-    (owner.pid !== pid || (owner.hostname !== undefined && owner.hostname !== hostname))
-  ) {
-    return false
-  }
-  try {
-    fs.unlinkSync(lockPath)
-    return true
-  } catch (error) {
-    if (error?.code === "ENOENT") return false
-    throw error
-  }
-}
-
-/**
- * Open the durable Pi Job Board and adapt a child runner to Core's lifecycle.
- *
- * `runner.start` is asynchronous in the real adapter: this call only records the
- * job, so the model receives the Board ID immediately. Completion, failure, and
- * cancellation always come from the child outcome, never from inactivity.
+ * `runner.start` is asynchronous in the real adapter: registration only records
+ * the job, so the model receives the Board ID immediately. Completion, failure,
+ * and cancellation always come from the child outcome, never from inactivity.
  * Pi has no acknowledgement boundary, so this adapter only ever marks an
  * outcome `injected` and never `acknowledged`.
  *
- * A secondary process (someone else owns the profile lock) still gets a working
- * Board for its own children through Core's store-less `JobBoard`; it just never
- * touches the profile file, so no second storage format is introduced. The same
- * fallback covers an unusable config directory, which is reported once.
+ * When the service cannot be reached (an unusable profile directory, a failed
+ * start, or an unresolved `recovery_required` state) the session keeps a
+ * store-less in-memory Board for its own children. That is a fail-closed
+ * degradation: it never writes the durable profile file, never admits keyed
+ * launches, and never writes shared artifacts.
  */
 export async function createPiBoard({
   core,
@@ -316,94 +92,91 @@ export async function createPiBoard({
   clock,
   idGenerator = randomUUID,
   disposalHandoffTimeoutMs = DISPOSAL_HANDOFF_TIMEOUT_MS,
-  pid = process.pid,
-  hostname = os.hostname(),
-  processAlive = defaultProcessAlive,
-  claimRetryDelays = CLAIM_RETRY_DELAYS,
-  sleep = defaultSleep,
+  serviceTimeoutMs = 15000,
   report = () => {},
-  now,
 } = {}) {
   if (!configDir) throw new TypeError("createPiBoard requires configDir")
   if (!runner?.start) throw new TypeError("createPiBoard requires a runner")
-  if (!core?.JobBoard || !core?.JsonJobStore) throw new TypeError("createPiBoard requires core")
+  if (!core?.JobBoard) throw new TypeError("createPiBoard requires core")
 
-  const lockPath = path.join(configDir, "omagents", JOB_BOARD_LOCK)
   const profileId = createHash("sha256").update(path.resolve(configDir)).digest("hex")
-  let ownership
+  const lockPath = path.join(configDir, "omagents", "board-service", "service.lock")
+
+  let client
   let durable = false
   let lockError = null
   try {
-    // Pi acquires its legacy lock file first, then the shared tenure directory.
-    // A failed tenure releases the legacy lock immediately; only both locks make
-    // this process the durable writer.
-    ownership = await claimWithRetry({
-      delays: claimRetryDelays,
-      sleep,
-      claim: () =>
-        core.acquireProfileOwnership({
-          lockDirectory: path.join(configDir, "omagents", "profile-tenure"),
-          legacyLock: {
-            claim: () => claimJobBoardLock({ lockPath, pid, hostname, processAlive, now }),
-            release: () => releaseJobBoardLock(lockPath, { pid, hostname }),
-          },
-        }),
+    if (typeof core.createBoardServiceClient !== "function") {
+      throw new Error("This Core build cannot open the shared Board Service")
+    }
+    client = await core.createBoardServiceClient({
+      profileRoot: configDir,
+      host: "pi",
+      profileId,
+      timeoutMs: serviceTimeoutMs,
     })
-    durable = ownership.status === "owned"
+    if (client.durable !== true) {
+      // `recovery_required` and an unavailable Board are explicit states, not
+      // transient failures: remember the reason for /ps and stay in-memory.
+      const recoveryRequired = client.recovery?.requiresReconciliation === true
+      const error = new Error(
+        recoveryRequired
+          ? "The profile Board Service requires explicit recovery before it admits Board mutations"
+          : "The profile Board Service is not admitting durable Board operations"
+      )
+      error.code = recoveryRequired ? "ERR_PI_BOARD_RECOVERY_REQUIRED" : "ERR_PI_BOARD_IN_MEMORY"
+      lockError = error
+      await client.dispose()
+      client = undefined
+    } else {
+      durable = true
+    }
   } catch (error) {
-    // A read-only or otherwise unusable config directory must not remove the
-    // Board: fall back to the in-memory Board and report the reason once.
-    ownership = undefined
-    lockError = error
+    // A future snapshot version and an unreadable/corrupt snapshot are refused,
+    // never replaced by an in-memory Board: those bytes belong to another Core
+    // and must stay untouched.
+    if (
+      core.isUnsupportedJobSnapshotVersionError?.(error) ||
+      error?.code === "ERR_BOARD_SERVICE_SNAPSHOT_UNREADABLE"
+    ) {
+      throw error
+    }
+    client = undefined
+    lockError = boardFailureFor(error)
   }
 
   let board
-  let store
   let artifacts
   const mutationQueue = core.createProfileMutationQueue?.()
   try {
-    store = durable
-      ? createFencedStore(
-          new core.JsonJobStore({
-            filePath: path.join(configDir, "omagents", "job-board.json"),
-            clock,
-          }),
-          {
-            lockPath,
-            pid,
-            hostname,
-          }
-        )
-      : undefined
-    board = await core.JobBoard.open({
-      ...(store === undefined ? {} : { store }),
-      // An inline-only runtime still gets a process-local scope so its own jobs
-      // can be authorized; it never writes the durable profile file.
-      profileId,
-      clock,
-      idGenerator,
-      keyedLaunch: true,
-      ...(ownership?.status === "owned" ? { ownership } : {}),
-      ...(mutationQueue === undefined ? {} : { mutationQueue }),
-    })
-
-    if (durable) {
-      if (typeof board.adoptLegacyJobs === "function") {
-        await board.adoptLegacyJobs({ profileId, host: "pi" })
-      }
-      artifacts = core.createArtifactStore?.({
-        root: path.join(configDir, "omagents", "artifacts"),
-        ownership,
-        mutationQueue,
-        authorize: { job: (owner) => board.get(owner.jobId) },
+    if (client) {
+      board = client.board
+      artifacts = client.artifacts
+    } else {
+      board = await core.JobBoard.open({
+        // An inline-only runtime still gets a process-local scope so its own
+        // jobs can be authorized; it never writes the durable profile file.
+        profileId,
+        clock,
+        idGenerator,
+        keyedLaunch: true,
+        ...(mutationQueue === undefined ? {} : { mutationQueue }),
       })
     }
 
-    // Only the durable owner may reconcile: another live Pi process is still
-    // executing its children, so its `running` jobs are not orphans. A tenure
-    // whose owner is gone is claimed above, and its unfinished jobs become
-    // `interrupted`; never infer success or reattach.
-    if (durable) {
+    if (client) {
+      // Only a fresh service generation may settle orphaned jobs. The service
+      // bounds that to its cold-start window and to one call per host, so a
+      // second Pi sharing a live service never interrupts another process's
+      // children and never infers success.
+      try {
+        await board.reconcileHostRestart?.("pi", restartError())
+      } catch (error) {
+        report(
+          "ERR_PI_RECONCILE_RESTART",
+          `Job Board restart reconciliation failed: ${error.message}`
+        )
+      }
       // Normalize a pending/unknown native cancellation handoff without claiming
       // exactly-once delivery. A host interrupt is only ever re-sent by a caller
       // that can prove host-side idempotency.
@@ -415,19 +188,9 @@ export async function createPiBoard({
           `Job Board launch handoff reconciliation failed: ${error.message}`
         )
       }
-      for (const job of board.list()) {
-        if (job.executionState !== "running" && job.executionState !== "cancelling") continue
-        board.markTerminal(job.id, { state: "interrupted", error: restartError() })
-      }
     }
   } catch (error) {
-    if (ownership?.status === "owned") {
-      try {
-        await ownership.close()
-      } catch {
-        // Preserve the original failure; a leftover tenure is reported next time.
-      }
-    }
+    await client?.dispose?.()
     throw error
   }
   const resultWriter = durable
@@ -442,12 +205,16 @@ export async function createPiBoard({
    * of the two layers.
    */
   function storeDegraded() {
+    // The service withdrawing durable admission (a closed connection, a lost
+    // tenure, or a service-side write failure) is authoritative: the mirror can
+    // no longer prove durable admission, replay, or artifact writes.
+    if (client && client.durable !== true) return true
     const coreDegraded =
       typeof core.isJobBoardPersistenceDegraded === "function"
         ? core.isJobBoardPersistenceDegraded(board.diagnostics)
         : false
     if (coreDegraded) return true
-    return (store?.diagnostics ?? []).some((diagnostic) =>
+    return (board.diagnostics ?? []).some((diagnostic) =>
       DEGRADED_ADAPTER_CODES.has(diagnostic.code)
     )
   }
@@ -462,7 +229,7 @@ export async function createPiBoard({
       host: "pi",
       hostVersion,
       evidence: {
-        ownership: ownership === undefined ? undefined : ownership.status,
+        ownership: durable ? "owned" : client === undefined ? "not-owner" : "recovery-required",
         board: {
           status,
           writable: status === "durable",
@@ -520,10 +287,12 @@ export async function createPiBoard({
    * after a terminal state. It never changes execution or notification.
    */
   function recordReaping(jobId, reaping) {
-    if (closed || reaping === undefined) return
-    if (typeof board.updateReaping !== "function") return
-    // Reaping writes are tracked so disposal cannot outrun the final evidence.
-    trackResult(
+    if (closed || reaping === undefined) return undefined
+    if (typeof board.updateReaping !== "function") return undefined
+    // Reaping writes are tracked so disposal cannot outrun the final evidence,
+    // and returned so a settlement can order them before admission evidence: a
+    // failed-safe claim is only trusted when the persisted reaping agrees.
+    return trackResult(
       Promise.resolve()
         .then(() => board.updateReaping(jobId, reaping))
         .catch((error) => {
@@ -532,9 +301,9 @@ export async function createPiBoard({
     )
   }
 
-  function settle(jobId, event) {
+  async function settle(jobId, event) {
     if (closed) {
-      recordReaping(jobId, event?.reaping)
+      await recordReaping(jobId, event?.reaping)
       return
     }
     const job = board.get(jobId)
@@ -544,7 +313,7 @@ export async function createPiBoard({
     if (eventAttempt !== undefined && boundAttempt !== undefined && eventAttempt !== boundAttempt) {
       // A late event addressed to another attempt/generation is evidence only;
       // it can never backfill execution, admission, or typed results.
-      recordReaping(jobId, event.reaping)
+      await recordReaping(jobId, event.reaping)
       return
     }
     const attemptId = eventAttempt ?? boundAttempt
@@ -553,9 +322,11 @@ export async function createPiBoard({
     // The runner's terminal state is authoritative. A job merely sitting in
     // `cancelling` is not proof of cancellation: timeout, IPC, output and
     // artifact failures must stay failed.
-    recordReaping(jobId, event.reaping)
+    // Reaping evidence is durable before the terminal/admission records that a
+    // failed-safe claim is validated against.
+    await recordReaping(jobId, event.reaping)
     if (!alreadyTerminal) {
-      board.markTerminal(jobId, {
+      await board.markTerminal(jobId, {
         state: event.state,
         ...(event.resultSummary === undefined ? {} : { resultSummary: event.resultSummary }),
         ...(event.error === undefined ? {} : { error: event.error }),
@@ -661,15 +432,15 @@ export async function createPiBoard({
     }
   }
 
-  function launch({ parentSessionId, description, prompt, cwd, model, thinking, onEvent }) {
-    // A degraded store keeps this launch inline-only: no shared artifact owner
+  async function launch({ parentSessionId, description, prompt, cwd, model, thinking, onEvent }) {
+    // A degraded Board keeps this launch inline-only: no shared artifact owner
     // and no durable typed result can be admitted.
     const durableNow = durable && !storeDegraded()
     // The first launch allocates the durable host attempt identity; the output
     // artifact import key is derived from it, so a finalization retry reuses the
     // same deterministic ArtifactRef.
     const hostAttemptId = idGenerator()
-    const job = board.registerLaunch({
+    const job = await board.registerLaunch({
       host: "pi",
       hostTaskId: hostAttemptId,
       parentSessionId,
@@ -699,7 +470,12 @@ export async function createPiBoard({
         thinking,
         onEvent,
         onReaping: (reaping) => recordReaping(job.id, reaping),
-        onExit: (event) => settle(job.id, event),
+        onExit: (event) => {
+          // The runner never awaits its own settlement; track it so disposal
+          // cannot outrun a terminal Board write. The promise is returned so a
+          // test driver can await the exact settlement it just delivered.
+          return trackResult(settle(job.id, event))
+        },
       }) ?? {}
     const current = board.get(job.id)
     if (
@@ -881,7 +657,7 @@ export async function createPiBoard({
           replay: "never",
         }
       }
-      const gate = board.enterLaunchGate(jobId, attemptId, { requestHash })
+      const gate = await board.enterLaunchGate(jobId, attemptId, { requestHash })
       if (gate.action !== "start") {
         return {
           ...preparedLaunch,
@@ -922,7 +698,7 @@ export async function createPiBoard({
               onReaping: (reaping) => recordReaping(jobId, reaping),
               onExit: (event) => {
                 terminalEvent = event
-                settle(jobId, event)
+                return trackResult(settle(jobId, event))
               },
             }) ?? {}
         } catch (error) {
@@ -1030,7 +806,18 @@ export async function createPiBoard({
               const deliveryProven =
                 delivered || (handoff?.state === "sent" && handoff.intent !== undefined)
               if (!deliveryProven) {
-                current.launch.nativeProcess = "unknown"
+                // `nativeProcess: unknown` is durable launch evidence, so it is
+                // recorded through the Board instead of a local mirror edit.
+                await boundedHandoff(
+                  board.recordLaunchAdmission({
+                    jobId,
+                    attemptId,
+                    state: "unknown",
+                    nativeProcess: "unknown",
+                    handoff: { state: "unknown", intent },
+                    requestHash,
+                  })
+                )
                 const reaping = await boundedHandoff(() =>
                   board.updateReaping(jobId, {
                     schemaVersion: 1,
@@ -1046,7 +833,7 @@ export async function createPiBoard({
                   )
                 }
               }
-              board.markTerminal(jobId, {
+              await board.markTerminal(jobId, {
                 state: "interrupted",
                 error: deliveryProven
                   ? {
@@ -1105,7 +892,7 @@ export async function createPiBoard({
     }
   }
 
-  function cancel(idOrAlias) {
+  async function cancel(idOrAlias) {
     const before = board.get(idOrAlias)
     if (!before) return before
     const handle = handles.get(before.id)
@@ -1152,7 +939,7 @@ export async function createPiBoard({
       })()
     }
     const wasRunning = before.executionState === "running"
-    const job = board.requestCancellation(idOrAlias)
+    const job = await board.requestCancellation(idOrAlias)
     if (!job) return job
     if (wasRunning && job.executionState === "cancelling") {
       handle?.cancel?.()
@@ -1160,8 +947,8 @@ export async function createPiBoard({
     return board.get(job.id)
   }
 
-  function markInjected(ids) {
-    board.markInjected(ids)
+  async function markInjected(ids) {
+    await board.markInjected(ids)
   }
 
   function invocationForParent(parentSessionId) {
@@ -1196,7 +983,11 @@ export async function createPiBoard({
    * acknowledgement boundary, so injected outcomes are never re-delivered or
    * promoted to `acknowledged`.
    */
-  function contextBlock(parentSessionId) {
+  async function contextBlock(parentSessionId) {
+    // The mirror is refreshed before every provider read so a job settled by
+    // another Pi process (or a notification still in flight) is never presented
+    // one request late.
+    await board.refresh?.()
     const jobs = board
       .list({ parentSessionId })
       .map((job) => publicJob(parentSessionId, job))
@@ -1249,7 +1040,8 @@ export async function createPiBoard({
    * canonical tabular view; pending and injected outcomes add their result or
    * error so a reader never has to guess why a job ended.
    */
-  function snapshotText(parentSessionId) {
+  async function snapshotText(parentSessionId) {
+    await board.refresh?.()
     const invocation = invocationForParent(parentSessionId)
     if (!invocation) return "No background tasks."
     const lines = [core.buildPsText(board, invocation, { now: board.now() })]
@@ -1277,12 +1069,25 @@ export async function createPiBoard({
     return lines.join("\n")
   }
 
+  /**
+   * A job belongs to this adapter only when this process holds its native
+   * handle, is inside its keyed start, or owns its launch gate. The Board is
+   * shared with every other Pi process on this profile, so disposal must never
+   * settle another host's child.
+   */
+  function ownedJob(job) {
+    if (handles.has(job.id) || inflightLaunches.has(job.id)) return true
+    const gate = board.getLaunchGate?.(job.id)
+    return gate !== undefined && keyedStarts.has(gate.attemptId)
+  }
+
   function dispose() {
     disposed ??= (async () => {
       closed = true
       const settlements = []
       for (const job of board.list()) {
         if (job.executionState !== "running" && job.executionState !== "cancelling") continue
+        if (!ownedJob(job)) continue
         const gate = board.getLaunchGate?.(job.id)
         const keyed = job.launch?.launchKey !== undefined
         const handle = handles.get(job.id)
@@ -1323,7 +1128,11 @@ export async function createPiBoard({
           }
         } else {
           handle?.cancel?.()
-          board.markTerminal(job.id, { state: "interrupted", error: restartError() })
+          settlements.push(
+            Promise.resolve(
+              board.markTerminal(job.id, { state: "interrupted", error: restartError() })
+            )
+          )
         }
       }
 
@@ -1336,31 +1145,47 @@ export async function createPiBoard({
 
       for (const job of board.list()) {
         if (job.executionState !== "running" && job.executionState !== "cancelling") continue
+        if (!ownedJob(job)) continue
         let deliveryProven = true
         if (job.launch?.launchKey !== undefined) {
           deliveryProven = job.launch.handoff?.state === "sent"
-          job.launch.nativeProcess ??= "unknown"
           if (!deliveryProven) {
-            job.launch.handoff = { ...(job.launch.handoff ?? {}), state: "unknown" }
+            const gate = board.getLaunchGate?.(job.id)
+            if (gate) {
+              // Handoff evidence is durable state, so the unknown state is
+              // written through the Board rather than mutated on this mirror.
+              await boundedHandoff(
+                board.markLaunchHandoff({
+                  jobId: job.id,
+                  attemptId: gate.attemptId,
+                  state: "unknown",
+                  requestHash: job.launch.requestHash,
+                })
+              )
+            }
           }
         }
-        board.markTerminal(job.id, {
-          state: "interrupted",
-          error:
-            job.launch?.launchKey === undefined
-              ? restartError()
-              : deliveryProven
-                ? {
-                    code: "LAUNCH_DISPOSED",
-                    message:
-                      "The host disposed while the native attempt was active; its interrupt delivery was proven",
-                  }
-                : {
-                    code: "LAUNCH_DISPOSAL_UNKNOWN",
-                    message:
-                      "The host disposed before the native attempt handoff could be proven; reaping remains unknown",
-                  },
-        })
+        settlements.push(
+          Promise.resolve(
+            board.markTerminal(job.id, {
+              state: "interrupted",
+              error:
+                job.launch?.launchKey === undefined
+                  ? restartError()
+                  : deliveryProven
+                    ? {
+                        code: "LAUNCH_DISPOSED",
+                        message:
+                          "The host disposed while the native attempt was active; its interrupt delivery was proven",
+                      }
+                    : {
+                        code: "LAUNCH_DISPOSAL_UNKNOWN",
+                        message:
+                          "The host disposed before the native attempt handoff could be proven; reaping remains unknown",
+                      },
+            })
+          )
+        )
       }
       await boundedHandoff(Promise.allSettled(settlements))
       handles.clear()
@@ -1380,12 +1205,10 @@ export async function createPiBoard({
       } catch (error) {
         failure ??= error
       }
-      if (ownership?.status === "owned") {
-        try {
-          await ownership.close()
-        } catch (error) {
-          failure ??= error
-        }
+      try {
+        await client?.dispose?.()
+      } catch (error) {
+        failure ??= error
       }
       if (failure) throw failure
     })()
@@ -1394,7 +1217,7 @@ export async function createPiBoard({
 
   return {
     board,
-    store,
+    client,
     get capabilities() {
       return readCapabilities()
     },
@@ -1405,12 +1228,16 @@ export async function createPiBoard({
     snapshotText,
     contextBlock,
     dispose,
+    /** Acquire the single durable research writer lease for this profile. */
+    async acquireResearchWriter() {
+      if (client === undefined || durable !== true) return undefined
+      return client.acquireResearchWriter()
+    },
     persistence: durable ? "durable" : "isolated",
-    owner: ownership?.owner ?? null,
+    owner: client === undefined ? null : { pid: client.servicePid, kind: "board-service" },
     lockError,
     lockPath,
     profileId,
-    ownership,
     artifacts,
     durable,
   }

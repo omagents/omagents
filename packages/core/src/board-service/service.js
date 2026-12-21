@@ -58,6 +58,10 @@ export async function runBoardService({
     runtime = await createBoardServiceRuntime({ profileRoot: paths.profileRoot, recovery })
     if (!runtime.board) status.mutationAdmission = "recovery_required"
     status.board = runtime.board ? "durable" : "unavailable"
+    // Board/persistence diagnostics travel with every status response so a
+    // client reports the same degradation the service is acting on instead of
+    // carrying a second, divergent health model.
+    const readStatus = () => ({ ...status, diagnostics: runtime?.readDiagnostics?.() ?? [] })
     await writeJsonFileAtomic(paths.lifecyclePath, {
       schemaVersion: BOARD_SERVICE_SCHEMA_VERSION,
       protocol: BOARD_SERVICE_PROTOCOL,
@@ -82,7 +86,7 @@ export async function runBoardService({
         service: { serviceId, pid: process.pid },
         timeoutMs: 5000,
         onRequest: async (method, params) => {
-          if (method === "status") return status
+          if (method === "status") return readStatus()
           if (method === "board.subscribe") {
             // Validate the management invocation before attaching a listener.
             await runtime.execute("board.snapshot", params, { peer, writers })
@@ -91,13 +95,14 @@ export async function runBoardService({
           }
           if (method === "shutdown") {
             setImmediate(() => requestShutdown())
-            return { ...status, stopping: true }
+            return { ...readStatus(), stopping: true }
           }
           return runtime.execute(method, params, { peer, writers })
         },
         onClose: () => {
           connections.delete(connection)
           subscribed = false
+          runtime?.releaseResearchWriter?.(connection.peer)
           for (const writer of writers.values()) {
             Promise.resolve(writer.abort?.()).catch(() => {})
           }
@@ -119,7 +124,10 @@ export async function runBoardService({
     const unsubscribe = runtime.board?.subscribe((event) => {
       for (const connection of connections) {
         if (!connection.subscribed || connection.peer.closed) continue
-        connection.peer.notify("board.changed", { revision: event?.revision })
+        connection.peer.notify("board.changed", {
+          revision: event?.revision,
+          ...(event?.jobId === undefined ? {} : { jobId: event.jobId }),
+        })
       }
     })
 

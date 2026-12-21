@@ -56,7 +56,7 @@ function createFakeRunner() {
         emitExit(event) {
           if (entry.exited) throw new Error("onExit called twice")
           entry.exited = true
-          options.onExit(event)
+          return options.onExit(event)
         },
         cancel() {
           entry.cancelled += 1
@@ -420,7 +420,7 @@ test("wait_for_jobs wakes on child settlement and streams live status", async (t
   await Promise.resolve()
   assert.equal(partials.length, 1)
 
-  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
   const result = await pending
   assert.equal(result.details.reason, "settled")
   assert.equal(result.details.jobs[0].alias, launched.details.alias)
@@ -502,7 +502,7 @@ test("a busy parent uses the Board note without a custom wake", async (t) => {
     undefined,
     ctx
   )
-  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
   assert.equal(pi.sentMessages.length, 0)
 
   const injected = await pi.handlers.get("context")({ messages: [] }, ctx)
@@ -525,8 +525,8 @@ test("agent_settled coalesces pending outcomes into one lightweight wake", async
       ctx
     )
   }
-  options.runner.started[0].emitExit({ state: "completed", resultSummary: "secret one" })
-  options.runner.started[1].emitExit({ state: "failed", error: "secret two" })
+  await options.runner.started[0].emitExit({ state: "completed", resultSummary: "secret one" })
+  await options.runner.started[1].emitExit({ state: "failed", error: "secret two" })
   assert.equal(pi.sentMessages.length, 0)
 
   await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
@@ -556,7 +556,7 @@ test("an idle TUI parent wakes immediately on settlement", async (t) => {
     ctx
   )
   await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
-  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
   await new Promise((resolve) => setImmediate(resolve))
 
   assert.equal(pi.sentMessages.length, 1)
@@ -576,7 +576,7 @@ test("non-TUI sessions never wake automatically", async (t) => {
     undefined,
     ctx
   )
-  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
   await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
 
   assert.equal(pi.sentMessages.length, 0)
@@ -603,7 +603,7 @@ test("a failed wake keeps outcomes pending for passive delivery", async (t) => {
     undefined,
     ctx
   )
-  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
   await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
 
   const injected = await pi.handlers.get("context")({ messages: [] }, ctx)
@@ -628,7 +628,7 @@ test("context injects one complete outcome block and then marks it injected", as
     undefined,
     ctx
   )
-  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
 
   const first = await pi.handlers.get("context")(
     {
@@ -692,7 +692,7 @@ test("cancellation returns the current record and settles only after exit", asyn
   )
   assert.equal(options.runner.last.cancelled, 1, "a repeated cancellation sends no second signal")
 
-  options.runner.last.emitExit({ state: "cancelled" })
+  await options.runner.last.emitExit({ state: "cancelled" })
   const status = statusOf(
     await pi.tools.parallel_status.execute("t4", {}, undefined, undefined, ctx)
   )
@@ -727,7 +727,7 @@ test("cancel_task on a finished job reports that no signal was sent", async (t) 
     undefined,
     ctx
   )
-  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
   const result = await pi.tools.cancel_task.execute(
     "t2",
     { jobId: launched.details.jobId },
@@ -753,7 +753,7 @@ test("/ps prints the calling session's board without a model prompt", async (t) 
     undefined,
     ctx
   )
-  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
 
   await pi.commands.ps.handler("", ctx)
   assert.equal(ctx.notices.length, 1)
@@ -766,22 +766,35 @@ test("/ps prints the calling session's board without a model prompt", async (t) 
   assert.equal(other.notices[0][0], "No background tasks.")
 })
 
+/**
+ * A crashed writer leaves a \`running\` lifecycle record behind. That state is
+ * explicit: it needs an operator reconciliation and is never taken over, so the
+ * session keeps an in-memory Board and reports it on demand.
+ */
+function seedUnresolvedRecovery(configDir) {
+  const profileId = createHash("sha256").update(path.resolve(configDir)).digest("hex")
+  const directory = path.join(configDir, "omagents", "board-service")
+  fs.mkdirSync(directory, { recursive: true })
+  fs.writeFileSync(
+    path.join(directory, "lifecycle.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      protocol: "omagents-board-service-v1",
+      profileId,
+      serviceId: "crashed-service",
+      pid: 424242,
+      state: "running",
+    })
+  )
+}
+
 test("an isolated board stays silent and explains itself on demand", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-extension-"))
   fs.mkdirSync(path.join(configDir, "omagents"), { recursive: true })
-  fs.writeFileSync(
-    path.join(configDir, "omagents", "job-board.lock"),
-    `${JSON.stringify({ pid: 424242, hostname: os.hostname(), acquiredAt: "now" })}\n`
-  )
+  seedUnresolvedRecovery(configDir)
 
   const errorSpy = t.mock.method(console, "error", () => {})
-  const { pi } = setupExtension(t, {
-    configDir,
-    processAlive: () => true,
-    // The retry window belongs to the real startup path; this suite asserts the
-    // post-retry contract without waiting for it.
-    claimRetryDelays: [],
-  })
+  const { pi } = setupExtension(t, { configDir })
   const ctx = makeCtx("p1")
 
   await start(pi, ctx)
@@ -792,8 +805,7 @@ test("an isolated board stays silent and explains itself on demand", async (t) =
   await pi.commands.ps.handler("", ctx)
   assert.match(ctx.notices[0][0], /In-memory Job Board/)
   assert.match(ctx.notices[0][0], /not persisted/)
-  assert.match(ctx.notices[0][0], /ERR_PI_BOARD_IN_MEMORY/)
-  assert.match(ctx.notices[0][0], /pid 424242/)
+  assert.match(ctx.notices[0][0], /ERR_PI_BOARD_RECOVERY_REQUIRED/)
 })
 
 test("an unusable config directory stays silent and reports on demand", async (t) => {
@@ -1021,7 +1033,7 @@ test("context emits versioned request-manifest evidence at the request tail", as
     undefined,
     ctx
   )
-  options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
 
   const history = [{ role: "user", content: [{ type: "text", text: "carry on" }] }]
   const first = await pi.handlers.get("context")({ messages: history }, ctx)
@@ -1335,12 +1347,12 @@ test("a host Board failure never leaks URLs, credentials, or physical paths", as
   const core = await import("@omagents/core")
   const hostileCore = {
     ...core,
-    JsonJobStore: class extends core.JsonJobStore {
-      async load() {
-        throw new Error(
-          "read /home/secret/project/job-board.json failed for https://api.example.com?token=sup3r-s3cret-token Authorization: Bearer sup3r-s3cret-token"
-        )
-      }
+    // The durable store lives in the Board Service now, so the failure is
+    // injected at the RPC boundary the adapter actually opens.
+    createBoardServiceClient: async () => {
+      throw new Error(
+        "read /home/secret/project/job-board.json failed for https://api.example.com?token=sup3r-s3cret-token Authorization: Bearer sup3r-s3cret-token"
+      )
     },
   }
   const { pi } = setupExtension(t, { core: hostileCore })
@@ -1370,15 +1382,8 @@ test("a healthy session leaves stderr and the footer clean", async (t) => {
 test("parallel_status carries the Board's persistence mode", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-extension-"))
   fs.mkdirSync(path.join(configDir, "omagents"), { recursive: true })
-  fs.writeFileSync(
-    path.join(configDir, "omagents", "job-board.lock"),
-    `${JSON.stringify({ pid: 424242, hostname: os.hostname(), acquiredAt: "now" })}\n`
-  )
-  const { pi } = setupExtension(t, {
-    configDir,
-    processAlive: () => true,
-    claimRetryDelays: [],
-  })
+  seedUnresolvedRecovery(configDir)
+  const { pi } = setupExtension(t, { configDir })
   const ctx = makeCtx("p1")
   await start(pi, ctx)
 
@@ -1386,10 +1391,10 @@ test("parallel_status carries the Board's persistence mode", async (t) => {
     await pi.tools.parallel_status.execute("t1", {}, undefined, undefined, ctx)
   )
   assert.equal(status.persistence.mode, "isolated")
-  assert.equal(status.persistence.owner.pid, 424242)
-  assert.match(status.persistence.reason, /another Pi process/)
+  assert.equal(status.persistence.owner, null)
+  assert.match(status.persistence.reason, /reconcil|recovery/i)
   assert.equal(status.health.persistence.status, "degraded")
-  assert.equal(status.health.persistence.diagnostics[0].code, "ERR_PI_BOARD_IN_MEMORY")
+  assert.equal(status.health.persistence.diagnostics[0].code, "ERR_PI_BOARD_RECOVERY_REQUIRED")
   assert.equal(status.health.persistence.diagnostics[0].remediation.length > 0, true)
   assert.equal(JSON.stringify(status.health).includes(configDir), false)
 })

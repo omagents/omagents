@@ -18,7 +18,10 @@ const sha256 = (value) => createHash("sha256").update(value).digest("hex")
 
 function makeConfigDir(t) {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-research-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(async () => {
+    await core.stopBoardService?.({ profileRoot: configDir }).catch(() => {})
+    fs.rmSync(configDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 })
+  })
   return configDir
 }
 
@@ -36,7 +39,7 @@ function createFakeRunner() {
         emitExit(event) {
           if (entry.exited) throw new Error("onExit called twice")
           entry.exited = true
-          options.onExit(event)
+          return options.onExit(event)
         },
         cancel() {},
       }
@@ -238,13 +241,10 @@ pinnedTest(
 
     // Authoritative terminal failure observed by the real Pi terminal hook opens
     // the next generation through the engine's lease reconciliation.
-    runner.last.emitExit({
-      state: "failed",
-      hostAttemptId: piBoard.board.get(firstJobId).launch.hostAttemptId,
-      error: { code: "CHILD_FAILED", message: "native child exited 1" },
-    })
     // A transient reconciliation failure must not strand the admitted attempt on
-    // reuse: the next dispatch reconciles the authoritative Board failure.
+    // reuse: the next dispatch reconciles the authoritative Board failure. The
+    // fault is installed before settlement because the terminal hook runs from
+    // the settlement promise, not from the emit call itself.
     const originalRequeue = engine.requeueAttempt.bind(engine)
     let transientFailures = 1
     engine.requeueAttempt = async (input) => {
@@ -254,6 +254,11 @@ pinnedTest(
       }
       return originalRequeue(input)
     }
+    await await runner.last.emitExit({
+      state: "failed",
+      hostAttemptId: piBoard.board.get(firstJobId).launch.hostAttemptId,
+      error: { code: "CHILD_FAILED", message: "native child exited 1" },
+    })
     await research.terminal(piBoard.board.get(firstJobId))
     assert.equal(runner.started.length, 1, "a failed terminal reconcile must not start work")
     const second = await tool(api, "research_dispatch", { runId, dispatchId: "dispatch-1" }, ctx)
@@ -283,7 +288,7 @@ pinnedTest(
 
     // Terminal settlement drives trusted ingestion into the typed result writer.
     const newJob = piBoard.board.get(second.details.jobId)
-    runner.last.emitExit({
+    await await runner.last.emitExit({
       state: "completed",
       hostAttemptId: newJob.launch.hostAttemptId,
       resultSummary: "native completed",
@@ -425,7 +430,7 @@ pinnedTest("a real Python run reconciles a Pi terminal failure into generation 2
   // The real Pi terminal hook reconciles the authoritative failure and opens
   // generation 2 with a fresh host/job identity, preserving the lease attempts
   // the real Python engine assigned per remaining task.
-  runner.last.emitExit({
+  await runner.last.emitExit({
     state: "failed",
     hostAttemptId: piBoard.board.get(first.details.jobId).launch.hostAttemptId,
     error: { code: "CHILD_FAILED", message: "native child exited 1" },

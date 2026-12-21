@@ -133,17 +133,23 @@ export function createPiResearch({
     if (!runtimePromise) {
       runtimePromise = (async () => {
         const board = await ensureBoard()
-        if (
-          board?.durable !== true ||
-          board.artifacts === undefined ||
-          board.ownership === undefined
-        ) {
-          return { unsupported: "Trusted research requires the durable Pi profile Board owner" }
+        if (board?.durable !== true || board.artifacts === undefined) {
+          return { unsupported: "Trusted research requires the durable profile Board" }
+        }
+        // Registration files are profile-wide, so writing them requires the
+        // service-granted single research writer lease. A second process is
+        // refused instead of racing this one's registration writes.
+        const ownership =
+          typeof board.acquireResearchWriter === "function"
+            ? await board.acquireResearchWriter()
+            : undefined
+        if (!ownership) {
+          return { unsupported: "Trusted research requires the durable profile Board" }
         }
         const root = path.join(configDir, "omagents", "research")
         const registrations = core.createResearchRegistrationStore({
           root,
-          ownership: board.ownership,
+          ownership,
           mutationQueue: board.board.mutationQueue,
           clock,
           newRunId: () => `pi-${randomUUID().replace(/-/g, "")}`,

@@ -39,7 +39,10 @@ const FUTURE_BYTES = futureBytesFor(99)
 
 function makeConfigDir(t) {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-future-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(async () => {
+    await core.stopBoardService?.({ profileRoot: configDir }).catch(() => {})
+    fs.rmSync(configDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 })
+  })
   return configDir
 }
 
@@ -153,16 +156,16 @@ test("Pi latches an unsupported snapshot and refuses to launch or replay", async
   const { dataDirectory, boardPath } = seedFutureBoard(configDir)
   const runner = createFakeRunner()
 
-  // Count how often the Board store is even opened: a latched setup failure must
-  // not re-read (and certainly not rewrite) the newer file on every attempt.
+  // Count how often the Board Service client is even attempted: a latched setup
+  // failure must not re-read (and certainly not rewrite) the newer file on every
+  // attempt. The durable store now lives in the service, so the probe belongs at
+  // the RPC boundary.
   const opened = []
   const coreWithProbe = {
     ...core,
-    JsonJobStore: class extends core.JsonJobStore {
-      constructor(options) {
-        super(options)
-        opened.push(options.filePath)
-      }
+    createBoardServiceClient: async (options) => {
+      opened.push(options.profileRoot)
+      return core.createBoardServiceClient(options)
     },
   }
 
@@ -176,7 +179,7 @@ test("Pi latches an unsupported snapshot and refuses to launch or replay", async
   })
 
   await pi.handlers.get("session_start")({ reason: "startup" }, ctx)
-  assert.equal(opened.length, 1, "the profile store is inspected once")
+  assert.equal(opened.length, 1, "the profile Board is inspected once")
 
   const first = await pi.tools.subagent.execute(
     "call-1",
@@ -251,30 +254,27 @@ test("Pi latches an unsupported snapshot and refuses to launch or replay", async
   assert.equal(ctx.statuses.omagents, "board: unavailable")
 })
 
-test("an unsupported snapshot never coexists with a durable writer lock", async (t) => {
+test("an unsupported snapshot is refused without touching any writer state", async (t) => {
   const configDir = makeConfigDir(t)
   const { dataDirectory, boardPath } = seedFutureBoard(configDir)
 
-  // A stale legacy lock from a dead process must still be released when setup
-  // fails on the newer file: the next host must be able to take over.
+  // A legacy lock left by an older release is history: this refusal neither
+  // claims, rewrites, nor deletes it, and it creates no service or tenure state.
   const lockPath = path.join(dataDirectory, JOB_BOARD_LOCK)
-  fs.writeFileSync(
-    lockPath,
-    `${JSON.stringify({ pid: 2147483646, hostname: os.hostname(), acquiredAt: "2000-01-01T00:00:00.000Z" })}\n`,
-    { mode: 0o600 }
-  )
+  const lockBytes = `${JSON.stringify({ pid: 2147483646, hostname: os.hostname(), acquiredAt: "2000-01-01T00:00:00.000Z" })}\n`
+  fs.writeFileSync(lockPath, lockBytes, { mode: 0o600 })
 
   await assert.rejects(createPiBoard({ core, configDir, runner: createFakeRunner() }), {
     code: "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION",
   })
 
   assertFutureBytesPreserved(boardPath)
-  assert.equal(fs.existsSync(lockPath), false)
+  assert.equal(fs.readFileSync(lockPath, "utf8"), lockBytes)
   assert.equal(fs.existsSync(path.join(dataDirectory, "profile-tenure")), false)
+  assert.equal(fs.existsSync(path.join(dataDirectory, "board-service")), false)
 })
 
-test("a degraded store withdraws durable capabilities and keeps launches inline", async (t) => {
-  const fsPromises = (await import("node:fs/promises")).default
+test("a lost durable writer withdraws durable capabilities and refuses new launches", async (t) => {
   const configDir = makeConfigDir(t)
   const runner = createFakeRunner()
   const piBoard = await createPiBoard({
@@ -287,28 +287,27 @@ test("a degraded store withdraws durable capabilities and keeps launches inline"
   assert.equal(piBoard.capabilities.board.status, "durable")
   assert.equal(piBoard.capabilities.capabilities["keyed-dispatch"].status, "supported")
 
-  piBoard.launch({ parentSessionId: "p1", description: "first", prompt: "go" })
+  const first = await piBoard.launch({ parentSessionId: "p1", description: "first", prompt: "go" })
   assert.ok(runner.started.at(-1).options.artifacts, "a durable launch gets the shared store")
 
-  t.mock.method(fsPromises, "rename", async () => {
-    const error = new Error("injected replacement failure")
-    error.code = "EIO"
-    throw error
-  })
-  await assert.rejects(piBoard.board.flush(), /injected replacement failure/)
+  // The durable writer lives in the service now, so the failure is injected at
+  // the RPC boundary: the connection is dropped.
+  await piBoard.client.dispose()
+  await assert.rejects(piBoard.board.flush(), { code: "ERR_BOARD_SERVICE_CLOSED" })
 
-  // Durable admission, replay, and artifact writes are withdrawn, not guessed.
+  // Durable admission, replay, and artifact writes are withdrawn, never guessed.
   assert.equal(piBoard.capabilities.board.status, "inline")
   assert.equal(piBoard.capabilities.capabilities["keyed-dispatch"].status, "unsupported")
   assert.equal(piBoard.capabilities.capabilities["artifact-write"].status, "unsupported")
 
-  piBoard.launch({ parentSessionId: "p1", description: "second", prompt: "go" })
-  assert.equal(
-    runner.started.at(-1).options.artifacts,
-    undefined,
-    "a degraded launch writes no shared artifact"
+  const started = runner.started.length
+  await assert.rejects(
+    piBoard.launch({ parentSessionId: "p1", description: "second", prompt: "go" }),
+    { code: "ERR_BOARD_SERVICE_DEGRADED" }
   )
-  assert.equal(runner.started.at(-1).options.owner, undefined)
-  assert.match(piBoard.snapshotText("p1"), /second/)
+  assert.equal(runner.started.length, started, "no untracked child is started")
+
+  // The last known state stays readable, and disposal reports its failure.
+  assert.equal(piBoard.board.get(first.id).executionState, "running")
   await assert.rejects(piBoard.dispose())
 })

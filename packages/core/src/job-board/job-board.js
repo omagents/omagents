@@ -97,11 +97,15 @@ function mergeReaping(existing, incoming) {
   if (Object.keys(artifacts).length > 0) merged.artifacts = artifacts
 
   const supervisor = { ...(existing.supervisor ?? {}), ...(incoming.supervisor ?? {}) }
-  supervisor.ipc = strongerValue(
+  // `ipc` is optional evidence. Writing an unproven `undefined` would make the
+  // merged record non-JSON-safe and abort the whole commit, so an absent value
+  // simply stays absent.
+  const supervisorIpc = strongerValue(
     existing.supervisor?.ipc,
     incoming.supervisor?.ipc,
     REAPING_SUPERVISOR_RANK
   )
+  if (supervisorIpc !== undefined) supervisor.ipc = supervisorIpc
   if (existing.supervisor?.exit !== undefined) supervisor.exit = existing.supervisor.exit
   if (existing.supervisor?.deadman !== undefined) supervisor.deadman = existing.supervisor.deadman
   if (existing.supervisor?.error !== undefined) supervisor.error = existing.supervisor.error

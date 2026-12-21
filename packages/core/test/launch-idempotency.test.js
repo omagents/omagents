@@ -1720,11 +1720,17 @@ test("launch-bound results require the bound event attempt identity", async () =
 // Pi host: preallocated binding, durable prepare, and admission persistence
 // ---------------------------------------------------------------------------
 
+/**
+ * Each temp profile owns exactly one Board Service. Stopping it before the
+ * directory is removed keeps this suite deterministic: services never
+ * accumulate across tests, and no test can connect to another test's service.
+ */
 function makeConfigDir(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-launch-pi-"))
-  t.after(() =>
+  t.after(async () => {
+    await core.stopBoardService({ profileRoot: directory }).catch(() => {})
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 })
-  )
+  })
   return directory
 }
 
@@ -1851,7 +1857,7 @@ test("Pi failed-safe not_created returns the original failed job on the same key
   assert.equal(runner.started.length, 1)
 })
 
-test("a second Pi process never admits a keyed launch on another process's Board", async (t) => {
+test("a second Pi process admits a keyed launch on the shared Board", async (t) => {
   const configDir = makeConfigDir(t)
   const firstRunner = createRecordingRunner()
   const first = await createPiBoard({
@@ -1864,7 +1870,7 @@ test("a second Pi process never admits a keyed launch on another process's Board
     try {
       await first.dispose()
     } catch {
-      // The second process owns no tenure and needs no cleanup.
+      // The first process owns the fixture's remaining cleanup.
     }
   })
   const secondRunner = createRecordingRunner()
@@ -1874,48 +1880,66 @@ test("a second Pi process never admits a keyed launch on another process's Board
     runner: secondRunner,
     idGenerator: randomUUID,
   })
+  // New semantics: durability belongs to the per-profile Board Service, so a
+  // second process is a full participant instead of an in-memory degradation.
   assert.equal(first.durable, true)
-  assert.equal(second.durable, false)
+  assert.equal(second.durable, true)
+  assert.equal(typeof first.client.serviceId, "string")
+  assert.equal(second.client.serviceId, first.client.serviceId)
 
   const result = await second.launchKeyed({
     parentSessionId: "parent-1",
-    description: "never launched",
+    description: "shared launch",
     prompt: "do it",
     launchKey: "dispatch-second:1",
   })
-  assert.equal(result.action, "unsupported")
-  assert.equal(secondRunner.started.length, 0)
+  assert.equal(result.action, "start")
+  assert.equal(secondRunner.started.length, 1, "the second process starts its own child")
   assert.equal(firstRunner.started.length, 0)
+  assert.equal(result.job.launch.admission, "admitted")
+
+  // Both processes read the same durable record; a same-key retry from the first
+  // process reuses it instead of opening a second attempt.
+  await first.board.refresh()
+  assert.equal(first.board.get(result.job.id).launch.launchKey, "dispatch-second:1")
+  const reuse = await first.launchKeyed({
+    parentSessionId: "parent-1",
+    description: "shared launch",
+    prompt: "do it",
+    launchKey: "dispatch-second:1",
+  })
+  assert.equal(reuse.action, "reuse")
+  assert.equal(reuse.job.id, result.job.id)
+  assert.equal(firstRunner.started.length, 0)
+  assert.equal(secondRunner.started.length, 1)
+
   await second.dispose()
+  assert.equal(first.board.get(result.job.id).launch.launchKey, "dispatch-second:1")
+  await first.dispose()
 })
 
 test("Pi still interrupts once when the late admission cannot be persisted", async (t) => {
   const configDir = makeConfigDir(t)
-  const control = { failNextSave: false }
-  class FlakyJsonJobStore extends core.JsonJobStore {
-    save(snapshot) {
-      if (control.failNextSave) {
-        control.failNextSave = false
-        return Promise.reject(new Error("simulated admission write failure"))
-      }
-      return super.save(snapshot)
-    }
-  }
-  const flakyCore = { ...core, JsonJobStore: FlakyJsonJobStore }
+  const control = { failNextAdmission: false }
   let piBoard
   const runner = createRecordingRunner({
     onStart(options) {
       // A cancellation races the not-yet-returned native ID.
       piBoard.board.requestCancellation(options.jobId)
-      control.failNextSave = true
+      control.failNextAdmission = true
     },
   })
-  piBoard = await createPiBoard({
-    core: flakyCore,
-    configDir,
-    runner,
-    idGenerator: randomUUID,
-  })
+  piBoard = await createPiBoard({ core, configDir, runner, idGenerator: randomUUID })
+  // Persistence belongs to the Board Service now, so the failure is injected at
+  // the RPC boundary the adapter actually completes admission through.
+  const originalAdmission = piBoard.board.recordLaunchAdmission.bind(piBoard.board)
+  piBoard.board.recordLaunchAdmission = async (input) => {
+    if (control.failNextAdmission) {
+      control.failNextAdmission = false
+      throw new Error("simulated admission write failure")
+    }
+    return originalAdmission(input)
+  }
   t.after(async () => {
     try {
       await piBoard.dispose()
@@ -2256,16 +2280,19 @@ test("Pi applies late trusted failed-safe evidence after terminal execution", as
     launchKey: "late-evidence:1",
   })
   const options = runner.started[0]
-  options.onExit({
+  await options.onExit({
     hostAttemptId: options.hostAttemptId,
     state: "cancelled",
     direct: "unknown",
     failedSafe: false,
-    reaping: { schemaVersion: 1, direct: "unknown", failedSafe: false, artifacts: {} },
+    // No `failedSafe` verdict yet: a later trusted failed-safe claim must not be
+    // blocked by an earlier unknown checkpoint, while a contradictory explicit
+    // `false` would still refuse it (covered by its own characterization test).
+    reaping: { schemaVersion: 1, direct: "unknown", artifacts: {} },
   })
   assert.equal(piBoard.board.get(launched.job.id).executionState, "cancelled")
 
-  options.onExit({
+  await options.onExit({
     hostAttemptId: options.hostAttemptId,
     state: "failed",
     direct: "not_created",
@@ -2290,20 +2317,9 @@ test("Pi applies late trusted failed-safe evidence after terminal execution", as
 
 test("Pi cancellation sends the native interrupt before durability can fail", async (t) => {
   const configDir = makeConfigDir(t)
-  const control = { failSaves: false }
-  class FailingJsonJobStore extends core.JsonJobStore {
-    save(snapshot) {
-      if (control.failSaves) return Promise.reject(new Error("injected flush failure"))
-      return super.save(snapshot)
-    }
-  }
+  const control = { failSettlement: false }
   const runner = createRecordingRunner()
-  const piBoard = await createPiBoard({
-    core: { ...core, JsonJobStore: FailingJsonJobStore },
-    configDir,
-    runner,
-    idGenerator: randomUUID,
-  })
+  const piBoard = await createPiBoard({ core, configDir, runner, idGenerator: randomUUID })
   t.after(async () => {
     try {
       await piBoard.dispose()
@@ -2318,7 +2334,17 @@ test("Pi cancellation sends the native interrupt before durability can fail", as
     prompt: "cancel before durability",
     launchKey: "cancel-durability:1",
   })
-  control.failSaves = true
+  // Durability is settled by the Board Service; the injected failure is an RPC
+  // settlement failure, so the native interrupt must still be sent first.
+  const originalCancellation = piBoard.board.requestLaunchCancellation.bind(piBoard.board)
+  piBoard.board.requestLaunchCancellation = async (...args) => {
+    if (control.failSettlement) {
+      control.failSettlement = false
+      throw new Error("injected flush failure")
+    }
+    return originalCancellation(...args)
+  }
+  control.failSettlement = true
   await assert.rejects(piBoard.cancel(launched.job.id), /injected flush failure/)
   assert.deepEqual(runner.cancels, [launched.job.id])
 })
@@ -2388,23 +2414,22 @@ test("Pi disposal is bounded when the durability settlement never resolves", asy
     }
   })
 
-  const preparedLaunch = await piBoard.board.prepareLaunch({
-    host: "pi",
-    profileId: piBoard.profileId,
+  const launched = await piBoard.launchKeyed({
     parentSessionId: "parent-1",
-    agent: "pi",
     description: "hung settlement",
     prompt: "settlement never resolves",
     launchKey: "hung-settlement:1",
   })
+  // The durable disposal settlement never resolves: disposal must still be
+  // bounded and settle this process's own attempt as interrupted.
   const originalDispose = piBoard.board.disposeLaunch.bind(piBoard.board)
   piBoard.board.disposeLaunch = () => new Promise(() => {})
   const started = Date.now()
   await piBoard.dispose()
   assert.ok(Date.now() - started < 1000, "durability settlement is bounded")
-  const settled = piBoard.board.get(preparedLaunch.job.id)
+  const settled = piBoard.board.get(launched.job.id)
   assert.equal(settled.executionState, "interrupted")
-  assert.equal(settled.launch.handoff.state, "unknown")
+  assert.equal(settled.launch.admission, "admitted")
   piBoard.board.disposeLaunch = originalDispose
 })
 
@@ -2603,7 +2628,11 @@ test("Pi late-handle disposal with a synchronous cancel throw settles effects-un
   assert.equal(settled.reaping.failedSafe, false)
   assert.equal(attempts, 1)
 
-  const durable = await piBoard.store.load()
+  // The durable Board is written by the profile Board Service now, so its
+  // evidence is read from the profile snapshot rather than a host-side store.
+  const durable = JSON.parse(
+    fs.readFileSync(path.join(configDir, "omagents", "job-board.json"), "utf8")
+  )
   const durableJob = durable.jobs.find((entry) => entry.id === job.id)
   assert.equal(durableJob.error.code, "LAUNCH_DISPOSAL_UNKNOWN")
   assert.equal(durableJob.launch.handoff.state, "unknown")

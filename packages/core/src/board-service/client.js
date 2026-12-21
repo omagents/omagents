@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
+import fs from "node:fs/promises"
 import net from "node:net"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -21,15 +22,36 @@ const UNAVAILABLE_CODES = new Set([
   "EPIPE",
   "ETIMEDOUT",
   "ERR_BOARD_SERVICE_CLOSED",
+  "ERR_BOARD_SERVICE_UNAVAILABLE",
 ])
+
+/**
+ * Bounded startup polling, in milliseconds. A cold start downloads nothing, but
+ * the candidate must acquire the kernel lock, open the Board, and publish its
+ * endpoint; a fixed tight loop would burn CPU on every host start. The delays
+ * grow to a small ceiling and always stay inside the caller's deadline.
+ */
+const START_BACKOFF_MS = Object.freeze([5, 10, 20, 40, 80, 120])
+
+// A candidate that exits is not immediately fatal: another starter may have won
+// the kernel lock and be about to publish its endpoint. Exit evidence becomes
+// fatal only once the deadline expires with no service reachable.
+const START_SETTLE_MS = 250
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function serviceError(code, message) {
+function serviceError(code, message, details) {
   const error = new Error(message)
   error.code = code
+  if (details !== undefined) error.details = details
+  return error
+}
+
+function startFailure(code, message, details, cause) {
+  const error = serviceError(code, message, details)
+  if (cause !== undefined) error.cause = cause
   return error
 }
 
@@ -120,80 +142,162 @@ export async function stopBoardService({ profileRoot, timeoutMs = 5000 } = {}) {
   throw serviceError("ERR_BOARD_SERVICE_STOP", "Board Service did not stop before the deadline")
 }
 
-async function ensureFresh({ profileRoot, timeoutMs, spawnImpl, execPath, env }) {
+async function ensureFresh({
+  profileRoot,
+  timeoutMs,
+  spawnImpl,
+  execPath,
+  env,
+  backoffMs = START_BACKOFF_MS,
+}) {
   const paths = resolveBoardServicePaths(profileRoot)
   const startRequestId = randomUUID()
   const childEnvironment = buildRestrictedEnv({ base: env }).env
   let spawnFailure
   let candidateExit
-  const child = spawnImpl(
-    execPath,
-    [serviceEntry, "--profile-root", paths.profileRoot, "--start-request-id", startRequestId],
-    {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      shell: false,
-      env: childEnvironment,
-    }
-  )
-  child.once("error", (error) => {
+  let child
+  try {
+    child = spawnImpl(
+      execPath,
+      [serviceEntry, "--profile-root", paths.profileRoot, "--start-request-id", startRequestId],
+      {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        shell: false,
+        env: childEnvironment,
+      }
+    )
+  } catch (error) {
+    throw startFailure(
+      "ERR_BOARD_SERVICE_SPAWN_FAILED",
+      `Board Service candidate could not start: ${error?.message ?? String(error)}`,
+      { profileRoot: paths.profileRoot },
+      error
+    )
+  }
+  child.once?.("error", (error) => {
     spawnFailure = error
   })
-  child.once("exit", (code, signal) => {
+  child.once?.("exit", (code, signal) => {
     candidateExit = { code, signal }
   })
-  child.unref()
+  child.unref?.()
 
-  const deadline = Date.now() + timeoutMs
+  const startedAt = Date.now()
+  const deadline = startedAt + timeoutMs
   let reusableStatus
+  let attempt = 0
+
   while (Date.now() < deadline) {
     const remaining = deadline - Date.now()
     const status = await connectBoardService({
       profileRoot: paths.profileRoot,
-      timeoutMs: Math.max(1, Math.min(250, remaining)),
+      timeoutMs: Math.max(1, Math.min(backoffMs[backoffMs.length - 1], remaining)),
     })
     if (status?.startRequestId === startRequestId) {
       return { ...status, started: true, reused: false }
     }
     if (status) reusableStatus = status
 
-    // A reused candidate must have lost and exited before this call returns.
-    if (reusableStatus && (spawnFailure || candidateExit)) {
-      return { ...reusableStatus, started: false, reused: true }
-    }
-    if (spawnFailure) throw spawnFailure
-    if (candidateExit && candidateExit.code !== 0) {
-      throw serviceError(
-        "ERR_BOARD_SERVICE_START_FAILED",
-        `Board Service candidate exited with code ${candidateExit.code}`
+    if (spawnFailure) {
+      throw startFailure(
+        "ERR_BOARD_SERVICE_SPAWN_FAILED",
+        `Board Service candidate could not start: ${spawnFailure.message}`,
+        { profileRoot: paths.profileRoot },
+        spawnFailure
       )
     }
-    await delay(Math.min(25, Math.max(1, deadline - Date.now())))
+
+    // A losing candidate has already exited: the winner's endpoint answers, so
+    // reuse it rather than spawning a second service.
+    if (reusableStatus && candidateExit) {
+      return { ...reusableStatus, started: false, reused: true }
+    }
+
+    if (candidateExit && Date.now() - startedAt >= START_SETTLE_MS) {
+      // A non-zero exit is a service startup failure, never liveness evidence
+      // for another candidate (a live service would have answered above).
+      if (candidateExit.code !== 0) {
+        throw startFailure(
+          "ERR_BOARD_SERVICE_START_FAILED",
+          `Board Service candidate exited with code ${candidateExit.code}`,
+          { profileRoot: paths.profileRoot, exitCode: candidateExit.code }
+        )
+      }
+      // A zero exit is the documented losing-candidate path; keep polling for
+      // the winner until the deadline instead of claiming a service exists.
+    }
+
+    const backoff = backoffMs[Math.min(attempt, backoffMs.length - 1)]
+    attempt += 1
+    await delay(Math.max(1, Math.min(backoff, deadline - Date.now())))
   }
-  throw serviceError("ERR_BOARD_SERVICE_START_TIMEOUT", "Board Service startup timed out")
+
+  // One last probe: the deadline may have expired in the same tick the winning
+  // candidate published its endpoint.
+  const lastChance = await connectBoardService({
+    profileRoot: paths.profileRoot,
+    timeoutMs: 250,
+  })
+  if (lastChance) {
+    return {
+      ...lastChance,
+      started: lastChance.startRequestId === startRequestId,
+      reused: lastChance.startRequestId !== startRequestId,
+    }
+  }
+  throw startFailure("ERR_BOARD_SERVICE_START_TIMEOUT", "Board Service startup timed out", {
+    profileRoot: paths.profileRoot,
+    elapsedMs: Date.now() - startedAt,
+    candidateExited: candidateExit !== undefined,
+  })
 }
 
+/**
+ * Resolve one live per-profile service, starting it on demand.
+ *
+ * Starts are coalesced per canonical profile path inside this process: every
+ * concurrent caller shares one in-flight start, so a host that connects from
+ * several capabilities never spawns competing candidates.
+ */
 export function ensureBoardService({
   profileRoot,
   timeoutMs = 15000,
   spawnImpl = spawn,
   execPath = process.execPath,
   env = process.env,
+  backoffMs = START_BACKOFF_MS,
 } = {}) {
   const paths = resolveBoardServicePaths(profileRoot)
   const existing = pendingStarts.get(paths.profileRoot)
   if (existing) return existing
 
   const pending = (async () => {
-    const connected = await connectBoardService({ profileRoot: paths.profileRoot })
-    if (connected) return { ...connected, started: false, reused: true }
-    return ensureFresh({ profileRoot: paths.profileRoot, timeoutMs, spawnImpl, execPath, env })
+    try {
+      const connected = await connectBoardService({ profileRoot: paths.profileRoot })
+      if (connected) return { ...connected, started: false, reused: true }
+      return await ensureFresh({
+        profileRoot: paths.profileRoot,
+        timeoutMs,
+        spawnImpl,
+        execPath,
+        env,
+        backoffMs,
+      })
+    } finally {
+      // Clear the coalesced entry with the start itself, so a caller that
+      // observes the rejection also observes that no start is pending.
+      if (pendingStarts.get(paths.profileRoot) === pending) pendingStarts.delete(paths.profileRoot)
+    }
   })()
   pendingStarts.set(paths.profileRoot, pending)
-  return pending.finally(() => {
-    if (pendingStarts.get(paths.profileRoot) === pending) pendingStarts.delete(paths.profileRoot)
-  })
+  return pending
+}
+
+/** Number of in-flight starts in this process; test evidence for coalescing. */
+export function pendingBoardServiceStarts() {
+  return pendingStarts.size
 }
 
 function localInvocation(host, profileId, parentSessionId = "__board_service__", manageAll = true) {
@@ -211,22 +315,52 @@ function createRemoteBoard(client, management) {
     jobs: [],
     parents: [],
     deliveries: [],
+    gates: [],
     checkpoints: [],
     tombstones: [],
   }
   const listeners = new Set()
-  const gates = new Map()
+  // Safety intents are registered synchronously, before any await, exactly like
+  // the in-process Board: a cancellation or disposal that races a native start
+  // must be visible to the launcher immediately, even though the durable record
+  // arrives over RPC.
+  const localIntents = new Map()
+  const recordIntent = (jobId, intent) => {
+    const current = localIntents.get(jobId) ?? {}
+    localIntents.set(jobId, { ...current, [intent]: true })
+  }
   const call = (method, params = {}) =>
     client.request(method, { invocation: management, ...params })
-  const refresh = async () => {
-    snapshot = await call("board.snapshot")
-    if (Array.isArray(snapshot.diagnostics)) client.diagnostics = snapshot.diagnostics
-    for (const listener of [...listeners]) listener({ revision: snapshot.revision })
-    return snapshot
+
+  // Every read and mutation settles against the newest snapshot this client has
+  // observed. Concurrent refreshes are coalesced into one in-flight read, and a
+  // late response from an older revision can never replace a newer one: the
+  // service owns revision monotonicity, and the mirror only moves forward.
+  let inflightRefresh
+  let notificationJobId
+  const refresh = () => {
+    if (inflightRefresh) return inflightRefresh
+    const pending = (async () => {
+      const next = await call("board.snapshot")
+      if (next.revision < snapshot.revision) return snapshot
+      snapshot = next
+      if (Array.isArray(snapshot.diagnostics)) client.diagnostics = snapshot.diagnostics
+      const jobId = notificationJobId
+      notificationJobId = undefined
+      for (const listener of [...listeners]) {
+        listener({ revision: snapshot.revision, ...(jobId === undefined ? {} : { jobId }) })
+      }
+      return snapshot
+    })()
+    inflightRefresh = pending
+    return pending.finally(() => {
+      if (inflightRefresh === pending) inflightRefresh = undefined
+    })
   }
   client.refreshBoard = refresh
-  client.notifyBoard = () => {
-    for (const listener of [...listeners]) listener({ revision: snapshot.revision })
+  client.notifyBoard = (jobId) => {
+    if (jobId !== undefined) notificationJobId = jobId
+    return refresh()
   }
 
   const board = {
@@ -279,8 +413,18 @@ function createRemoteBoard(client, management) {
       return snapshot.deliveries.filter((event) => event.parentSessionId === parentSessionId)
     },
     getLaunchGate(jobId) {
-      const gate = gates.get(jobId)
-      return gate === undefined ? undefined : { ...gate }
+      // Read from the newest snapshot so intents recorded by another host
+      // process or by the service are visible here, and overlay this process's
+      // own synchronous intents, which are authoritative immediately.
+      const target = snapshot.jobs.find((job) => job.id === jobId || job.alias === jobId)
+      const id = target?.id ?? jobId
+      const entry = (snapshot.gates ?? []).find((candidate) => candidate.jobId === id)
+      const local = localIntents.get(id)
+      if (entry === undefined && local === undefined) return undefined
+      const gate = entry === undefined ? {} : structuredClone(entry.gate)
+      if (local?.cancel === true) gate.cancelIntent = true
+      if (local?.dispose === true) gate.disposeIntent = true
+      return gate
     },
     refresh,
     flush: async () => {
@@ -336,6 +480,7 @@ function createRemoteBoard(client, management) {
       return prepared
     },
     requestCancellation: async (idOrAlias) => {
+      recordIntent(board.get(idOrAlias)?.id ?? idOrAlias, "cancel")
       const job = await call("board.requestCancellation", { idOrAlias })
       await refresh()
       return board.get(job.id) ?? job
@@ -394,6 +539,7 @@ function createRemoteBoard(client, management) {
       return result
     },
     requestLaunchCancellation: async (jobId, attemptId, options = {}) => {
+      recordIntent(jobId, "cancel")
       const result = await call("board.requestLaunchCancellation", {
         jobId,
         args: [jobId, attemptId, options],
@@ -402,15 +548,20 @@ function createRemoteBoard(client, management) {
       return result
     },
     disposeLaunch: async (jobId, attemptId, options = {}) => {
+      recordIntent(jobId, "dispose")
       const result = await call("board.disposeLaunch", { jobId, args: [jobId, attemptId, options] })
       await refresh()
       return result
     },
     enterLaunchGate: async (jobId, attemptId, options = {}) => {
       const gate = await call("board.enterLaunchGate", { jobId, args: [jobId, attemptId, options] })
-      if (gate) gates.set(jobId, gate)
       await refresh()
       return gate
+    },
+    reconcileHostRestart: async (host, error) => {
+      const result = await call("board.reconcileHostRestart", { host, error })
+      await refresh()
+      return result
     },
   }
 
@@ -477,12 +628,18 @@ function createRemoteArtifacts(client) {
         },
       }
     },
-    importArtifact(owner, importKey, options) {
+    importArtifact(owner, importKey, options = {}) {
+      // Staging bytes cross the frame boundary as base64: a JSON round-trip of a
+      // Buffer is an object, and the service must never receive one as bytes.
+      const encoded =
+        options.bytes === undefined
+          ? options
+          : { ...options, bytes: Buffer.from(options.bytes).toString("base64"), encoding: "base64" }
       return client.request("artifact.import", {
         invocation: ownerInvocation(owner),
         owner,
         importKey,
-        options,
+        options: encoded,
       })
     },
     markReferenced(ids) {
@@ -502,6 +659,30 @@ function createRemoteArtifacts(client) {
   }
 }
 
+/**
+ * A profile root that cannot be addressed as a directory is an availability
+ * failure, not a corrupt Board: nothing durable exists to preserve, so the host
+ * keeps running with its bounded in-memory Board.
+ */
+async function assertUsableProfileRoot(profileRoot) {
+  try {
+    const stat = await fs.stat(profileRoot)
+    if (!stat.isDirectory()) {
+      throw serviceError(
+        "ERR_BOARD_SERVICE_UNAVAILABLE",
+        "The Board Service profile root is not a directory"
+      )
+    }
+  } catch (error) {
+    if (error?.code === "ENOENT") return
+    if (error?.code === "ERR_BOARD_SERVICE_UNAVAILABLE") throw error
+    throw serviceError(
+      "ERR_BOARD_SERVICE_UNAVAILABLE",
+      `The Board Service profile root is unusable (${error?.code ?? error?.message})`
+    )
+  }
+}
+
 /** Connect a host adapter to the shared service; no local Board fallback exists. */
 export async function createBoardServiceClient({
   profileRoot,
@@ -512,6 +693,7 @@ export async function createBoardServiceClient({
 } = {}) {
   if (typeof host !== "string" || host.length === 0) throw new TypeError("host is required")
   const paths = resolveBoardServicePaths(profileRoot)
+  await assertUsableProfileRoot(paths.profileRoot)
   const inspected = await inspectSnapshot(
     path.join(paths.profileRoot, "omagents", "job-board.json")
   )
@@ -529,6 +711,9 @@ export async function createBoardServiceClient({
   if (!endpoint)
     throw serviceError("ERR_BOARD_SERVICE_UNAVAILABLE", "Board Service endpoint is unavailable")
   const resolvedProfileId = profileId ?? paths.profileId
+  const admitting =
+    service.board === "durable" &&
+    (service.mutationAdmission === undefined || service.mutationAdmission === "exclusive")
   const client = {
     host,
     profileId: resolvedProfileId,
@@ -536,9 +721,16 @@ export async function createBoardServiceClient({
     serviceId: service.serviceId,
     servicePid: service.pid,
     service,
-    persistence: service.board === "durable" ? "durable" : "unavailable",
-    durable: service.board === "durable",
-    diagnostics: service.recovery?.requiresReconciliation ? [service.recovery] : [],
+    persistence: admitting ? "durable" : "unavailable",
+    durable: admitting,
+    mutationAdmission: service.mutationAdmission ?? "exclusive",
+    recovery: service.recovery,
+    diagnostics:
+      service.recovery?.requiresReconciliation === true
+        ? [{ ...service.recovery }]
+        : Array.isArray(service.diagnostics)
+          ? [...service.diagnostics]
+          : [],
     reconcileQuery: undefined,
     researchStartNative: undefined,
   }
@@ -562,8 +754,8 @@ export async function createBoardServiceClient({
       }
       throw serviceError("ERR_BOARD_SERVICE_CALLBACK", `Unsupported client callback: ${method}`)
     },
-    onNotification: (method) => {
-      if (method === "board.changed") void client.refreshBoard?.().catch(() => {})
+    onNotification: (method, params) => {
+      if (method === "board.changed") void client.refreshBoard?.(params?.jobId).catch(() => {})
     },
     onClose: () => client.disconnect?.(),
   })
@@ -620,7 +812,57 @@ export async function createBoardServiceClient({
   client.dispose = async () => {
     peer.close()
   }
-  await client.board.refresh()
-  await client.request("board.subscribe", { invocation: management })
+  client.close = client.dispose
+
+  /**
+   * Acquire the profile's single research writer lease.
+   *
+   * Research registration files live in the profile, and only one host process
+   * may write them. The service (the profile's tenure holder) grants the lease
+   * to exactly one live connection, so a second process is refused instead of
+   * racing the first one's registration writes.
+   */
+  client.acquireResearchWriter = async () => {
+    const { token } = await client.request("research_writer_acquire", {
+      invocation: management,
+    })
+    let lost
+    return {
+      status: "owned",
+      get admissionOpen() {
+        return lost === undefined
+      },
+      assertOwned() {
+        if (lost !== undefined) throw lost
+      },
+      async verify() {
+        try {
+          await client.request("research_writer_verify", { token })
+        } catch (error) {
+          lost = error
+          throw error
+        }
+      },
+      async close() {
+        await client.request("research_writer_release", { token }).catch(() => {})
+      },
+    }
+  }
+
+  if (admitting) {
+    // Subscribe before the first read: a mutation that commits between the
+    // initial snapshot and the subscription would otherwise be invisible until
+    // the next local mutation. A notification that arrives first only costs one
+    // extra (coalesced) refresh. A service that is not admitting mutations has
+    // no readable Board, so the caller keeps an empty mirror and the explicit
+    // recovery diagnostics instead.
+    try {
+      await client.request("board.subscribe", { invocation: management })
+      await client.board.refresh()
+    } catch (error) {
+      peer.close()
+      throw error
+    }
+  }
   return client
 }

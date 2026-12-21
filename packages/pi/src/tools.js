@@ -136,7 +136,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
         return textResult("Cannot start a subagent before the Pi session is initialized.", {}, true)
       }
 
-      const job = board.launch({
+      const job = await board.launch({
         parentSessionId,
         description: params.description,
         prompt: params.prompt,
@@ -205,9 +205,10 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
               reason:
                 typeof core.sanitizePublicText === "function"
                   ? core.sanitizePublicText(
-                      board.lockError?.message ?? "another Pi process owns the profile Job Board"
+                      board.lockError?.message ??
+                        "the profile Board Service is unavailable or not admitting mutations"
                     )
-                  : "the profile Job Board is unavailable or owned by another Pi process",
+                  : "the profile Board Service is unavailable or not admitting mutations",
             }
           : {}),
       }
