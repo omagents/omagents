@@ -103,6 +103,77 @@ test("materializes all 31 rendered Pi skills into a versioned cache", (t) => {
   }
 })
 
+test("materializes brainstorming root companions and a script byte-for-byte", (t) => {
+  const configDir = makeConfigDir(t)
+  const result = materializePiSkills({ configDir, core, version: "9.9.9" })
+  const definition = core
+    .listSkillDefinitions({ host: "pi" })
+    .find((skill) => skill.id === "brainstorming")
+  assert.ok(definition)
+  const delivered = path.join(result.skillPaths[0], "brainstorming")
+
+  assert.deepEqual(fs.readdirSync(delivered).sort(), [
+    "SKILL.md",
+    "builder-check-prompt.md",
+    "scripts",
+    "visual-companion.md",
+  ])
+  for (const relative of ["builder-check-prompt.md", "visual-companion.md", "scripts/helper.js"]) {
+    assert.deepEqual(
+      fs.readFileSync(path.join(delivered, ...relative.split("/"))),
+      fs.readFileSync(path.join(definition.directory, ...relative.split("/"))),
+      `${relative} must survive real Pi materialization byte-for-byte`
+    )
+  }
+})
+
+test("same-version asset digest changes refresh companions and scripts", (t) => {
+  const configDir = makeConfigDir(t)
+  const original = core
+    .listSkillDefinitions({ host: "pi" })
+    .find((skill) => skill.id === "brainstorming")
+  assert.ok(original)
+  const sourceDirectory = path.join(configDir, "brainstorming-source")
+  fs.cpSync(original.directory, sourceDirectory, { recursive: true })
+  const definition = {
+    ...original,
+    directory: sourceDirectory,
+    sharedPath: path.join(sourceDirectory, "SKILL.md"),
+    path: path.join(sourceDirectory, "SKILL.md"),
+  }
+  const isolatedCore = {
+    listSkillDefinitions: () => [definition],
+    renderSkillForHost: core.renderSkillForHost,
+  }
+  const version = "9.9.9"
+  const cacheDirectory = materializePiSkills({
+    configDir,
+    core: isolatedCore,
+    version,
+  }).skillPaths[0]
+  const manifestPath = path.join(cacheDirectory, ".manifest.json")
+
+  for (const relative of ["builder-check-prompt.md", "visual-companion.md", "scripts/helper.js"]) {
+    const previousDigest = JSON.parse(fs.readFileSync(manifestPath, "utf8")).skills.brainstorming
+    const source = path.join(sourceDirectory, ...relative.split("/"))
+    fs.appendFileSync(source, `\nsame-version digest fixture: ${relative}\n`)
+    const refreshed = materializePiSkills({ configDir, core: isolatedCore, version })
+
+    assert.deepEqual(
+      refreshed.written,
+      ["brainstorming"],
+      `${relative} must change the asset digest`
+    )
+    assert.deepEqual(
+      fs.readFileSync(path.join(cacheDirectory, "brainstorming", ...relative.split("/"))),
+      fs.readFileSync(source),
+      `${relative} must be refreshed under the same Core version`
+    )
+    const nextDigest = JSON.parse(fs.readFileSync(manifestPath, "utf8")).skills.brainstorming
+    assert.notEqual(nextDigest, previousDigest, `${relative} must change the manifest digest`)
+  }
+})
+
 test("a complete cache for the same version is reused without rewriting files", (t) => {
   const configDir = makeConfigDir(t)
   const version = "9.9.9"

@@ -35,6 +35,9 @@ Record one JSON object per replay with exactly this evidence surface:
   "model": "provider/model-id",
   "sessionId": "fresh-session-id",
   "promptId": "zh-office-surgical-edit",
+  "probeType": "natural",
+  "completion": "completed",
+  "incompleteReason": null,
   "catalogSha256": "<64 lowercase hex characters>",
   "policySha256": "<64 lowercase hex characters>",
   "loadedSkills": [
@@ -50,8 +53,31 @@ Record one JSON object per replay with exactly this evidence surface:
 ```
 
 - `phase` is `before` or `after`.
+- `probeType` is `natural` for the exact prompt without routing-only instructions,
+  or `explicit` when the user explicitly selects a skill or requests a
+  routing-only probe. Never pool these different evidence classes.
+- `completion` is `completed` only when the observation reaches a classifiable
+  routing outcome, or `incomplete` after a timeout, abort, or missing required
+  evidence. `incompleteReason` is `null` for a completed attempt and a concise,
+  explicit reason for an incomplete one. An incomplete attempt has `outcome` set to
+  `null`; it never receives a guessed terminal outcome.
 - `outcome` is `matched`, `wrong_skill`, `not_selected`, `body_not_loaded`, or
-  `tool_bypassed`, classified from observed events rather than assistant prose.
+  `tool_bypassed` for a completed attempt, classified from observed events
+  rather than assistant prose.
+- Preserve the raw events and observation record for every attempt, including
+  timeouts and other incomplete attempts. The incomplete reason and all raw
+  evidence already captured stay in the same ignored evidence directory; never
+  silently discard a failed or timed-out replay.
+- Accordingly, incomplete attempts are excluded from matched counts. Report
+  attempted, completed, incomplete, and matched totals; natural and explicit results are reported separately,
+  including any rates and their denominators.
+  An incomplete attempt remains visible in the attempt totals and is never
+  counted as matched.
+- Historical observations that predate these fields keep their original
+  limitations. They may enter a new assessment only with an inseparable per-attempt sidecar
+  that supplies the same probe/completion semantics and
+  incomplete reasons; otherwise they are historical context, not eligible for
+  new matched aggregates. Do not silently reclassify or pool them.
 - `argvRedacted` preserves only non-sensitive argument structure; redact paths,
   commands, content, credentials, and other string values. Raw event files stay
   in the same ignored local evidence directory.

@@ -165,9 +165,32 @@ function removeDirectory(directory) {
 }
 
 const ASSET_DIRECTORIES = ["scripts", "templates", "agents", "references", "prompts"]
+const ROOT_SKILL_DOCUMENT = /^SKILL(?:\.[A-Za-z0-9-]+)*\.md$/
 
 function collectAssetFiles(root) {
   const files = []
+  const addFile = (source) => {
+    const contents = fs.readFileSync(source)
+    files.push({
+      relative: path.relative(root, source).split(path.sep).join("/"),
+      source,
+      contents,
+      digest: hashContent(contents),
+    })
+  }
+
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (
+      !entry.isFile() ||
+      entry.name === MANIFEST_NAME ||
+      entry.name.endsWith(".pyc") ||
+      ROOT_SKILL_DOCUMENT.test(entry.name)
+    ) {
+      continue
+    }
+    addFile(path.join(root, entry.name))
+  }
+
   for (const directoryName of ASSET_DIRECTORIES) {
     const assetRoot = path.join(root, directoryName)
     if (!fs.existsSync(assetRoot)) continue
@@ -180,13 +203,7 @@ function collectAssetFiles(root) {
         if (entry.isDirectory()) {
           pending.push(source)
         } else if (entry.isFile() && !entry.name.endsWith(".pyc")) {
-          const contents = fs.readFileSync(source)
-          files.push({
-            relative: path.relative(root, source).split(path.sep).join("/"),
-            source,
-            contents,
-            digest: hashContent(contents),
-          })
+          addFile(source)
         }
       }
     }

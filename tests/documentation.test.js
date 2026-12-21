@@ -1736,6 +1736,28 @@ test("the routing guide pins effective metadata, task boundaries, evidence, and 
   }
 })
 
+test("observation evidence separates probe modes and retains incomplete attempts", () => {
+  for (const file of ["evals/skill-routing/README.md", "docs/skill-routing.md"]) {
+    const text = read(file)
+    for (const required of [
+      "`probeType`",
+      "`natural`",
+      "`explicit`",
+      "`completion`",
+      "`completed`",
+      "`incomplete`",
+      "`incompleteReason`",
+      "raw events",
+      "incomplete attempts are excluded from matched counts",
+      "natural and explicit results are reported separately",
+      "inseparable per-attempt sidecar",
+      "Historical observations",
+    ]) {
+      assert.ok(text.includes(required), `${file} omits observation-evidence rule: ${required}`)
+    }
+  }
+})
+
 test("all five README languages link the routing contract without claiming causal improvement", () => {
   const contracts = {
     "README.md": {

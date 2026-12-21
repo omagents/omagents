@@ -70,6 +70,54 @@ for (const definition of definitions) {
   assert.doesNotMatch(rendered.content, /subagent\([^\n)]*\bbackground\s*:/i)
   assert.doesNotMatch(rendered.content, /OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS/)
 }
+
+const effectiveCatalogs = new Map()
+for (const host of ["opencode-v1", "opencode-v2", "codex", "dsh", "pi"]) {
+  const renderedSkills = core
+    .listSkillDefinitions({ host })
+    .map((definition) => core.renderSkillForHost(definition, host))
+  assert.equal(renderedSkills.length, 31, host + " must render exactly 31 skills")
+  assert.equal(new Set(renderedSkills.map((skill) => skill.id)).size, 31, host + " IDs must be unique")
+  for (const rendered of renderedSkills) {
+    assert.equal(rendered.description, rendered.frontmatter.description, host + "/" + rendered.id + " effective description")
+    assert.ok(rendered.description, host + "/" + rendered.id + " must have an effective description")
+  }
+  effectiveCatalogs.set(host, new Map(renderedSkills.map((skill) => [skill.id, skill])))
+}
+function expectedSkill(host, id) {
+  const expected = effectiveCatalogs.get(host).get(id)
+  assert.ok(expected, host + " is missing expected skill " + id)
+  return expected
+}
+function assertEffectiveDocument(content, expected, label) {
+  const delivered = core.parseSkillFrontmatter(content)
+  assert.deepEqual(delivered.frontmatter, expected.frontmatter, label + " effective frontmatter")
+  assert.equal(delivered.frontmatter.description, expected.description, label + " effective description")
+}
+function assertEffectiveInfo(info, expected, label) {
+  assert.equal(info.name, expected.frontmatter.name, label + " effective name")
+  assert.equal(info.description, expected.frontmatter.description, label + " effective description")
+}
+const brainstormingSource = path.join(corePaths.superpowersDir, "skills", "brainstorming")
+const brainstormingAssets = ["builder-check-prompt.md", "visual-companion.md", "scripts/helper.js"]
+function assertBrainstormingResources(deliveredRoot, label) {
+  assert.equal(fs.lstatSync(deliveredRoot).isDirectory(), true, label + " resource root must be a directory")
+  assert.equal(fs.lstatSync(deliveredRoot).isSymbolicLink(), false, label + " resource root must not be a symlink")
+  const canonicalRoot = fs.realpathSync(deliveredRoot)
+  for (const relative of brainstormingAssets) {
+    const delivered = path.join(deliveredRoot, ...relative.split("/"))
+    assert.equal(fs.lstatSync(delivered).isFile(), true, label + "/" + relative + " must be a regular file")
+    assert.equal(fs.lstatSync(delivered).isSymbolicLink(), false, label + "/" + relative + " must not be a symlink")
+    const canonicalDelivered = fs.realpathSync(delivered)
+    const containment = path.relative(canonicalRoot, canonicalDelivered)
+    assert.ok(containment && !containment.startsWith(".." + path.sep) && !path.isAbsolute(containment), label + "/" + relative + " must stay beneath its resource root")
+    assert.deepEqual(
+      fs.readFileSync(delivered),
+      fs.readFileSync(path.join(brainstormingSource, ...relative.split("/"))),
+      label + "/" + relative + " must preserve the upstream bytes"
+    )
+  }
+}
 assert.equal(core.getVenvPython("C:\\release\\.venvs\\omagents", "win32"), "C:\\release\\.venvs\\omagents\\Scripts\\python.exe")
 assert.equal(core.getVenvPython("/opt/release", "linux"), path.join("/opt/release", "bin", "python"))
 
@@ -142,11 +190,13 @@ for (const definition of v1Definitions) {
   assert.equal(skill.source, definition.source, definition.id + " source")
   const content = fs.readFileSync(path.join(v1Directory, definition.id, "SKILL.md"), "utf8")
   assert.equal(skill.digest, crypto.createHash("sha256").update(content, "utf8").digest("hex"), definition.id + " digest")
+  assertEffectiveDocument(content, expectedSkill("opencode-v1", definition.id), "OpenCode V1/" + definition.id)
 }
 for (const [relative, digest] of Object.entries(manifest.resources)) {
   const content = fs.readFileSync(path.join(v1Directory, ...relative.split("/")))
   assert.equal(digest, crypto.createHash("sha256").update(content).digest("hex"), relative + " digest")
 }
+assertBrainstormingResources(path.join(v1Directory, "brainstorming"), "OpenCode V1 cache")
 assert.ok(v1Config.mcp.context7)
 assert.ok(v1Config.mcp.websearch)
 
@@ -175,8 +225,17 @@ const ctx = {
   event: { subscribe: () => ({ async *[Symbol.asyncIterator]() { await new Promise(() => {}) } }) },
 }
 const cleanup = await opencode.default.setup(ctx)
-assert.equal(captured.skills.filter((skill) => skill.id === "deep-research").length, 1)
-assert.ok(captured.skills.some((skill) => skill.id === "brainstorming"))
+assert.equal(captured.skills.length, 31, "OpenCode V2 must register exactly 31 skills")
+assert.deepEqual(captured.skills.map((skill) => skill.id).sort(), [...effectiveCatalogs.get("opencode-v2").keys()].sort())
+for (const skill of captured.skills) {
+  const expected = expectedSkill("opencode-v2", skill.id)
+  assertEffectiveInfo(skill, expected, "OpenCode V2 info/" + skill.id)
+  assert.equal(skill.content, expected.body, "OpenCode V2/" + skill.id + " must deliver the effective rendered body")
+  assert.equal(skill.path, expected.path, "OpenCode V2/" + skill.id + " must preserve its selected resource path")
+  assert.equal(fs.lstatSync(skill.path).isFile(), true, "OpenCode V2/" + skill.id + " path must be a regular file")
+}
+const v2Brainstorming = captured.skills.find((skill) => skill.id === "brainstorming")
+assertBrainstormingResources(path.dirname(v2Brainstorming.path), "OpenCode V2 info/path")
 assert.ok(captured.tools.has("parallel_status"))
 assert.ok(captured.tools.has("cancel_task"))
 assert.ok(captured.commands.some((command) => command.name === "ps"))
@@ -285,7 +344,22 @@ fs.mkdirSync(path.join(home, ".codex"), { recursive: true })
 runCli("@omagents/omagents-codex", "bin/install.js", codexSurface)
 const pluginRoot = path.join(home, ".codex", "plugins", "cache", "omagents", "omagents", "local")
 assert.equal(fs.existsSync(path.join(pluginRoot, ".codex-plugin", "plugin.json")), true)
-assert.equal(fs.existsSync(path.join(pluginRoot, "skills", "superpowers", "brainstorming", "SKILL.md")), true)
+const codexSkillsRoot = path.join(pluginRoot, "skills")
+const codexOmAgentsIds = fs.readdirSync(codexSkillsRoot, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && entry.name !== "_shared" && entry.name !== "superpowers")
+  .map((entry) => entry.name)
+const codexSuperpowersIds = fs.readdirSync(path.join(codexSkillsRoot, "superpowers"), { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name)
+assert.deepEqual([...codexOmAgentsIds, ...codexSuperpowersIds].sort(), [...effectiveCatalogs.get("codex").keys()].sort(), "Codex must copy exactly 31 skill directories")
+for (const [id, expected] of effectiveCatalogs.get("codex")) {
+  const skillDirectory = path.join(codexSkillsRoot, ...(expected.source === "superpowers" ? ["superpowers", id] : [id]))
+  const content = fs.readFileSync(path.join(skillDirectory, "SKILL.md"), "utf8")
+  assert.equal(content, expected.content, "Codex/" + id + " must deliver the exact effective rendered document")
+  assertEffectiveDocument(content, expected, "Codex/" + id)
+}
+const codexBrainstormingRoot = path.join(codexSkillsRoot, "superpowers", "brainstorming")
+assertBrainstormingResources(codexBrainstormingRoot, "Codex copy")
 assert.equal(fs.existsSync(path.join(pluginRoot, "skills", "_shared", "scripts", "loop_engine.py")), true)
 assert.match(fs.readFileSync(path.join(home, ".codex", "config.toml"), "utf8"), /\[plugins\."omagents@omagents"\]/)
 assert.match(
@@ -465,6 +539,7 @@ import fs from "node:fs"
 import http from "node:http"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
+import * as core from "@omagents/core"
 
 const profileDirectory = process.cwd()
 const dshHome = path.resolve(profileDirectory, "..", "..")
@@ -478,6 +553,24 @@ process.env.HOME = path.join(dshHome, "user-home")
 process.env.USERPROFILE = process.env.HOME
 fs.mkdirSync(process.env.HOME, { recursive: true })
 delete process.env.DEEPSEEK_API_KEY
+
+const dshExpected = new Map(
+  core.listSkillDefinitions({ host: "dsh" })
+    .map((definition) => core.renderSkillForHost(definition, "dsh"))
+    .map((skill) => [skill.id, skill])
+)
+assert.equal(dshExpected.size, 31)
+const brainstormingSource = path.join(core.getCorePaths().superpowersDir, "skills", "brainstorming")
+function assertDshBrainstormingResources(deliveredRoot) {
+  assert.equal(fs.existsSync(deliveredRoot), true, "DSH brainstorming resourceBase must exist")
+  assert.equal(fs.lstatSync(deliveredRoot).isDirectory(), true)
+  for (const relative of ["builder-check-prompt.md", "visual-companion.md", "scripts/helper.js"]) {
+    const delivered = path.join(deliveredRoot, ...relative.split("/"))
+    assert.equal(fs.existsSync(delivered), true, "DSH resourceBase is missing " + relative)
+    assert.equal(fs.lstatSync(delivered).isFile(), true)
+    assert.deepEqual(fs.readFileSync(delivered), fs.readFileSync(path.join(brainstormingSource, ...relative.split("/"))), "DSH resourceBase/" + relative + " must preserve upstream bytes")
+  }
+}
 
 let root
 let entry
@@ -519,6 +612,25 @@ for (const provider of skillProviders) {
   listedSkills.push(...(Array.isArray(observation) ? observation : observation.candidates))
 }
 assert.equal(listedSkills.length, 31)
+assert.deepEqual(listedSkills.map((skill) => skill.name).sort(), [...dshExpected.keys()].sort(), "DSH list() must expose exactly the 31 effective IDs")
+for (const candidate of listedSkills) {
+  const expected = dshExpected.get(candidate.name)
+  assert.ok(expected, "DSH list() returned unexpected skill " + candidate.name)
+  assert.equal(candidate.description, expected.frontmatter.description, "DSH list()/" + candidate.name + " effective description")
+  assert.equal(candidate.path, expected.path, "DSH list()/" + candidate.name + " selected path")
+  assert.equal(candidate.resourceBase.kind, "directory")
+  assert.equal(fs.realpathSync(candidate.resourceBase.path), fs.realpathSync(expected.directory), "DSH list()/" + candidate.name + " resourceBase")
+  const provider = skillProviders.find((entry) => entry.name === candidate.provider)
+  const loaded = await provider.get(candidate, {})
+  assert.ok(loaded, "DSH get() must load " + candidate.name)
+  assert.equal(loaded.name, expected.frontmatter.name, "DSH get()/" + candidate.name + " effective name")
+  assert.equal(loaded.description, expected.frontmatter.description, "DSH get()/" + candidate.name + " effective description")
+  assert.equal(loaded.content, expected.body, "DSH get()/" + candidate.name + " effective rendered body")
+  assert.equal(loaded.path, expected.path, "DSH get()/" + candidate.name + " selected path")
+  assert.equal(loaded.resourceBase.kind, "directory")
+  assert.equal(fs.realpathSync(loaded.resourceBase.path), fs.realpathSync(expected.directory), "DSH get()/" + candidate.name + " resourceBase")
+}
+assertDshBrainstormingResources(listedSkills.find((skill) => skill.name === "brainstorming").resourceBase.path)
 const nativeWorkflow = listedSkills.find((skill) => skill.name === "deep-research")
 assert.ok(nativeWorkflow)
 const loadedNativeWorkflow = await skillProviders.find((provider) => provider.name === nativeWorkflow.provider).get(nativeWorkflow, {})
@@ -569,6 +681,24 @@ fs.mkdirSync(configDir, { recursive: true })
 process.env.PI_CODING_AGENT_DIR = configDir
 process.env.OMAGENTS_PI_ROLE = ""
 
+const piExpected = new Map(
+  core.listSkillDefinitions({ host: "pi" })
+    .map((definition) => core.renderSkillForHost(definition, "pi"))
+    .map((skill) => [skill.id, skill])
+)
+assert.equal(piExpected.size, 31)
+const brainstormingSource = path.join(core.getCorePaths().superpowersDir, "skills", "brainstorming")
+function assertPiBrainstormingResources(deliveredRoot) {
+  assert.equal(fs.existsSync(deliveredRoot), true, "Pi brainstorming cache root must exist")
+  assert.equal(fs.lstatSync(deliveredRoot).isDirectory(), true)
+  for (const relative of ["builder-check-prompt.md", "visual-companion.md", "scripts/helper.js"]) {
+    const delivered = path.join(deliveredRoot, ...relative.split("/"))
+    assert.equal(fs.existsSync(delivered), true, "Pi cache is missing " + relative)
+    assert.equal(fs.lstatSync(delivered).isFile(), true)
+    assert.deepEqual(fs.readFileSync(delivered), fs.readFileSync(path.join(brainstormingSource, ...relative.split("/"))), "Pi cache/" + relative + " must preserve upstream bytes")
+  }
+}
+
 const { default: extension } = await import("@omagents/omagents-pi")
 assert.equal(typeof extension, "function", "packed Pi package must default-export its extension")
 
@@ -618,10 +748,20 @@ assert.equal(
 assert.ok(commands.ps)
 
 const discovered = await handlers.get("resources_discover")({ reason: "startup" })
+assert.equal(discovered.skillPaths.length, 1)
 const skillDirectories = fs
   .readdirSync(discovered.skillPaths[0], { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
 assert.equal(skillDirectories.length, 31)
+assert.deepEqual(skillDirectories.map((entry) => entry.name).sort(), [...piExpected.keys()].sort(), "Pi must materialize exactly the 31 effective IDs")
+for (const [id, expected] of piExpected) {
+  const content = fs.readFileSync(path.join(discovered.skillPaths[0], id, "SKILL.md"), "utf8")
+  assert.equal(content, expected.content, "Pi/" + id + " must deliver the exact effective rendered document")
+  const delivered = core.parseSkillFrontmatter(content)
+  assert.deepEqual(delivered.frontmatter, expected.frontmatter, "Pi/" + id + " effective frontmatter")
+  assert.equal(delivered.frontmatter.description, expected.description, "Pi/" + id + " effective description")
+}
+assertPiBrainstormingResources(path.join(discovered.skillPaths[0], "brainstorming"))
 assert.match(
   fs.readFileSync(path.join(discovered.skillPaths[0], "deep-research", "SKILL.md"), "utf8"),
   /Pi Deep Research/
