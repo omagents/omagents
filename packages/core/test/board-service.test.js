@@ -330,3 +330,43 @@ test("crash recovery never fabricates settlement or reopens mutation admission",
   assert.equal(corrupt.effects, "unknown")
   assert.equal(corrupt.requiresReconciliation, true)
 })
+
+test(
+  "a larger concurrent start storm still yields exactly one winning service",
+  { timeout: 40000 },
+  async (t) => {
+    const profile = makeProfile(t)
+    const results = await Promise.all(
+      Array.from({ length: 16 }, () => ensureInChild(profile.profileRoot))
+    )
+    for (const result of results) profile.track(result)
+
+    assert.equal(new Set(results.map((result) => result.serviceId)).size, 1)
+    assert.equal(new Set(results.map((result) => result.pid)).size, 1)
+    assert.equal(results.filter((result) => result.started).length, 1)
+    assert.equal(results.filter((result) => result.reused).length, 15)
+  }
+)
+
+test(
+  "an idle service exits on its own and a later client starts a fresh one",
+  { timeout: 30000 },
+  async (t) => {
+    const profile = makeProfile(t)
+    const first = profile.track(
+      await ensureBoardService({
+        profileRoot: profile.profileRoot,
+        env: { ...process.env, OMAGENTS_BOARD_SERVICE_IDLE_MS: "300" },
+      })
+    )
+    const paths = resolveBoardServicePaths(profile.profileRoot)
+    await waitFor(
+      () => !processAlive(first.pid) && !fs.existsSync(paths.endpointPath),
+      "idle service exit"
+    )
+
+    const second = profile.track(await ensureBoardService({ profileRoot: profile.profileRoot }))
+    assert.notEqual(second.serviceId, first.serviceId, "an exited service is not reused")
+    assert.equal(second.started, true)
+  }
+)

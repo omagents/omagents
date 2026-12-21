@@ -152,7 +152,16 @@ async function ensureFresh({
 }) {
   const paths = resolveBoardServicePaths(profileRoot)
   const startRequestId = randomUUID()
-  const childEnvironment = buildRestrictedEnv({ base: env }).env
+  const childEnvironment = buildRestrictedEnv({
+    base: env,
+    // The service is a trusted Core child: it needs only its own runtime knobs,
+    // never credentials or user-provided environment.
+    allow: [
+      "OMAGENTS_BOARD_SERVICE_IDLE_MS",
+      "OMAGENTS_SERVICE_PYTHON",
+      "OMAGENTS_PROFILE_MAINTENANCE_WINDOW",
+    ],
+  }).env
   let spawnFailure
   let candidateExit
   let child
