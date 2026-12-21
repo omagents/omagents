@@ -190,11 +190,11 @@ startup reconciliation never auto-wake. Wake acceptance is not acknowledgement.
   names another process, so a lost lock degrades that Board instead of overwriting the owner's
   file. Core tenure loss is a separate recovery condition and is not re-verified on each save. The
   claim is retried over a bounded window (about one second), so a second Pi started while the
-  first is still flushing or shutting down becomes the durable owner instead of degrading. A
-  second live Pi process that does not hold both locks keeps an in-memory Board for its own jobs
-  instead of reconciling or overwriting the profile file. An unwritable config directory falls
-  back to the same in-memory Board. Neither case prints anything: the footer chip and `/ps` are
-  where it shows up.
+  first is still flushing or shutting down becomes the durable owner instead of degrading. The
+  durable writer is now the per-profile Board Service: additional Pi processes connect to it and
+  share the same Board, so a second terminal is a full participant rather than an in-memory
+  fallback. An unwritable config directory still fails closed: the service refuses to start and
+  Pi reports it through the footer chip and `/ps` instead of printing at startup.
 - A parent restart reconciles unfinished jobs to `interrupted`; OmAgents never
   reattaches to an old process or infers success.
 - Terminal outcomes are injected once and marked `injected`. Pi has no
