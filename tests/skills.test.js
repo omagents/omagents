@@ -316,6 +316,111 @@ test("material DSH workflows use full overrides and native tool mappings", () =>
   assert.doesNotMatch(office, /load_skill|officecli\s+skill(?:\s|$)/)
 })
 
+function renderOfficecliSkill(host) {
+  const definition = listSkillDefinitions({ host }).find((skill) => skill.name === "officecli")
+  assert.ok(definition, `missing officecli for ${host}`)
+  return renderSkillForHost(definition, host)
+}
+
+test("officecli advertises the exact surgical-editing and Python capability boundary", () => {
+  const expectedDescription =
+    "Use when creating, inspecting, or modifying .docx/.xlsx/.pptx structure, formatting, rows, formulas, headings, TOC, highlights, or OpenXML. Prefer officecli for surgical edits. Not for Markdown extraction (markitdown-converter), explicit Python-library requests, or evaluation the installed CLI cannot perform."
+
+  for (const host of HOSTS) {
+    const rendered = renderOfficecliSkill(host)
+    assert.equal(
+      parseFrontmatter(rendered.content).description,
+      expectedDescription,
+      `officecli description drifted for ${host}`
+    )
+    assert.ok(
+      rendered.body.includes("Formula authoring and reference preservation belong to officecli."),
+      `formula authoring must stay with officecli for ${host}`
+    )
+    assert.ok(
+      rendered.body.includes(
+        "Explicit Python workflows and evaluation outside the installed CLI's capabilities belong to `agents-python-tools`."
+      ),
+      `unsupported evaluation and explicit Python must retain their boundary for ${host}`
+    )
+    assert.doesNotMatch(
+      rendered.body,
+      /for typed spreadsheet data or formula evaluation, use direct Python libraries/i,
+      `the broad formula-to-Python detour must be removed for ${host}`
+    )
+    assert.doesNotMatch(
+      rendered.body,
+      /(?:bulk|fall(?:ing)? back|fallback)[^\n.]*(?:python|openpyxl|librar)|(?:python|openpyxl|librar)[^\n.]*(?:bulk|fall(?:ing)? back|fallback)/i,
+      `officecli must not prescribe a bulk-only library fallback for ${host}`
+    )
+  }
+})
+
+test("officecli target replacement requires match cardinality and non-target run preservation", () => {
+  const body = renderOfficecliSkill("pi").body
+  assert.match(body, /narrowest cell, paragraph, or run scope with `get <file> <path> --json`/i)
+  assert.match(body, /explicit run for whole-run text/i)
+  assert.match(body, /narrowest help-confirmed find\/replace for substrings or cross-run text/i)
+  assert.match(body, /require the expected match count/i)
+  assert.match(body, /re-read and compare target and non-target run fields/i)
+  assert.match(body, /do not rebuild paragraph or cell `text` for surgical edits/i)
+})
+
+test("officecli color and run formatting preserve resolved and theme formatting", () => {
+  const body = renderOfficecliSkill("pi").body
+  assert.match(body, /select by direct color when present, otherwise resolved `effective\.color`/i)
+  assert.match(body, /preserve theme metadata, highlight, fill, and non-target runs/i)
+  assert.match(body, /scope font and highlight changes to the intended runs/i)
+  for (const property of ["font.latin", "font.ea", "font.cs", "size.cs"]) {
+    assert.ok(body.includes(`\`${property}\``), `missing script-specific property ${property}`)
+  }
+})
+
+test("officecli table edits use format-qualified paths and re-read structure", () => {
+  const body = renderOfficecliSkill("pi").body
+  assert.match(body, /DOCX `tr`\/`tc` paths from XLSX `row`\/A1 paths/)
+  assert.match(body, /re-read positional addresses after insertion or deletion/i)
+  assert.match(body, /verify content, merges, widths, references, and DOCX row-scoped `cantSplit`/i)
+})
+
+test("officecli formula evidence distinguishes evaluator agreement from cached values", () => {
+  const body = renderOfficecliSkill("pi").body
+  assert.match(body, /verify rewritten references and unaffected cells/i)
+  assert.match(body, /independently compute the expected result/i)
+  assert.match(body, /`computedValue` as officecli evaluator agreement only when present/i)
+  assert.match(body, /`cachedValue` as potentially stale/i)
+  assert.match(
+    body,
+    /OpenXML `validate` as an additional structural check rather than calculation proof/i
+  )
+})
+
+test("officecli headings and TOC distinguish construction from refreshed page numbers", () => {
+  const body = renderOfficecliSkill("pi").body
+  assert.match(body, /help-confirmed style IDs such as `Heading1`/i)
+  assert.match(body, /complex-field construction/i)
+  assert.match(body, /`updateFields` deferred update/i)
+  assert.match(body, /Windows\+Word `refresh`/i)
+  assert.match(body, /manual Word update/i)
+  assert.match(body, /never claim refreshed page numbers without refresh\/readback evidence/i)
+})
+
+test("officecli atomic batches and resident flushes fail closed at external boundaries", () => {
+  const body = renderOfficecliSkill("pi").body
+  assert.match(body, /use the default atomic batch for surgical edits/i)
+  assert.match(body, /reject any failed, rolled-back, or unexpected-skipped result/i)
+  assert.match(body, /perform a final readback/i)
+  assert.match(body, /save before an external reader/i)
+  assert.match(body, /close successfully before an external writer/i)
+  assert.match(body, /never set `OFFICECLI_NO_AUTO_RESIDENT=1` after a resident already exists/i)
+  assert.match(body, /before the first officecli command when nonresident operation is intended/i)
+  assert.doesNotMatch(
+    body,
+    /close\s+(?:only\s+)?after\s+(?:an\s+)?external writer/i,
+    "officecli must close before, never only after, an external writer"
+  )
+})
+
 test("DSH resolves bare Superpowers packaged scripts with normalized absolute paths and exact arguments", () => {
   const definitions = listSkillDefinitions({ host: "dsh" })
   const executing = definitions.find((skill) => skill.name === "executing-plans")
