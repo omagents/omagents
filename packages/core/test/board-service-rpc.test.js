@@ -216,3 +216,34 @@ test(
     assert.equal(service.reused, true)
   }
 )
+
+test("a Board mutation acknowledgement is already durable on disk", async (t) => {
+  const profileRoot = makeProfile(t)
+  const client = await createBoardServiceClient({ profileRoot, host: "pi" })
+  t.after(async () => {
+    await client.dispose()
+    await stopBoardService({ profileRoot }).catch(() => {})
+  })
+
+  const first = await client.board.registerLaunch({
+    host: "pi",
+    hostTaskId: "durable-1",
+    parentSessionId: "durable-parent",
+    agent: "pi",
+    description: "durable first",
+  })
+  const second = await client.board.registerLaunch({
+    host: "pi",
+    hostTaskId: "durable-2",
+    parentSessionId: "durable-parent",
+    agent: "pi",
+    description: "durable second",
+  })
+
+  // No flush and no wait: the service must have committed before it answered,
+  // otherwise overlapping RPC mutations can leave the file behind the hosts.
+  const stored = JSON.parse(
+    fs.readFileSync(path.join(profileRoot, "omagents", "job-board.json"), "utf8")
+  )
+  assert.deepEqual(new Set(stored.jobs.map((job) => job.id)), new Set([first.id, second.id]))
+})

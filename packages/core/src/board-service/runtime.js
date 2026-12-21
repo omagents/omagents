@@ -517,7 +517,18 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
     }
   }
 
-  async function execute(method, params = {}, { peer, writers } = {}) {
+  // Reads never need a flush; every other Board method does. `cancel_task` is
+  // the public tool alias for a Board mutation.
+  const BOARD_READ_METHODS = new Set([
+    "board.snapshot",
+    "board.captureCurrentDelivery",
+    "board.readbackLaunch",
+    "board.reconcileLaunchHandoffs",
+  ])
+  const isMutatingMethod = (method) =>
+    method === "cancel_task" || (method.startsWith("board.") && !BOARD_READ_METHODS.has(method))
+
+  async function executeUnfenced(method, params = {}, { peer, writers } = {}) {
     if (method === "parallel_status") {
       const invocation = invocationFrom(params.invocation)
       return buildScopedJobStatus(requiredBoard(runtime), invocation, {
@@ -879,6 +890,21 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
       }
     }
     throw failure("ERR_BOARD_SERVICE_METHOD", `Unsupported Board Service method: ${method}`)
+  }
+
+  /**
+   * A host-visible acknowledgement must mean durable. Core's synchronous Board
+   * mutations only schedule the store save (#commit -> #persist), so the service
+   * serializes the call through the mutation queue and flushes it before
+   * answering; otherwise two overlapping RPC mutations can leave the durable
+   * snapshot behind what the hosts were told.
+   */
+  async function execute(method, params = {}, context = {}) {
+    if (!isMutatingMethod(method)) return executeUnfenced(method, params, context)
+    const result = await runtime.mutationQueue.run(() => executeUnfenced(method, params, context))
+    const board = requiredBoard(runtime)
+    if (typeof board.flush === "function") await board.flush()
+    return result
   }
 
   runtime.releaseResearchWriter = (peer) => {
