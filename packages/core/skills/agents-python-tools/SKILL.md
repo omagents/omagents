@@ -1,6 +1,6 @@
 ---
 name: agents-python-tools
-description: "Use when choosing between the persistent OmAgents base Python environment for agent-only tools and the isolated project overlay for project-declared dependencies."
+description: "Use when choosing between the persistent OmAgents base Python environment and an isolated project overlay, or when an explicit Python-library workflow needs project dependencies. Not for surgical Office structure or formatting edits that officecli supports."
 ---
 
 # Agent Python Environments

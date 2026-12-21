@@ -1,6 +1,24 @@
 const SUPERPOWERS_DESCRIPTION_OVERRIDES = Object.freeze({
   brainstorming:
     "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan.",
+  "systematic-debugging":
+    "Use when investigating a code bug, test failure, or unexpected program behavior before proposing fixes. Not for diagnosing skill selection, session routing, or Superpowers itself (diagnosing-superpowers).",
+  "diagnosing-superpowers":
+    "Use when diagnosing why a Superpowers session or skill route went wrong, including missed skills, repeated work, or unexpected cost. Not for investigating code bugs or test failures (systematic-debugging).",
+  "writing-plans":
+    "Use when requirements or an approved design are ready to become a multi-step implementation plan. Not for open-ended requirements discovery (brainstorming), executing a plan (executing-plans), or independent subagent implementation (subagent-driven-development).",
+  "executing-plans":
+    "Use when implementing an existing plan yourself in the current session. Not for writing a new plan (writing-plans) or delegating independent plan tasks to subagents (subagent-driven-development).",
+  "subagent-driven-development":
+    "Use when executing an existing plan through independent tasks assigned to fresh subagents in the current session. Not for inline plan execution (executing-plans) or dispatching unrelated independent tasks (dispatching-parallel-agents).",
+  "dispatching-parallel-agents":
+    "Use when two or more independent tasks can proceed without shared state or sequential dependencies. Not for sequential phases of one plan (subagent-driven-development) or inline execution (executing-plans).",
+  "requesting-code-review":
+    "Use when implementation is complete and another reviewer should assess the changes before merge or PR. Not for processing feedback already received (receiving-code-review) or running release gates (pre-publish-review).",
+  "receiving-code-review":
+    "Use when evaluating and acting on code-review feedback already received. Not for requesting a new review (requesting-code-review).",
+  "verification-before-completion":
+    "Use when about to claim work is complete, fixed, or passing, before a commit or PR. Not for running declared publication and release-readiness gates (pre-publish-review).",
 })
 
 /** Return the host-neutral effective description declared for a skill, if any. */

@@ -1,11 +1,11 @@
 ---
 name: refactor
-description: "Behavior-preserving refactoring with typed findings, risk-aware approval, batched edits, fail-closed verification, and durable evidence. Trigger for 'refactor', 'restructure code', or structural cleanup that must not change behavior."
+description: "Use for behavior-preserving structural changes with typed findings, risk-aware approval, and fail-closed verification. Not for deleting unreachable code (remove-deadcode), cleaning generated-code quality issues (remove-ai-slops), or read-only audits (tech-debt-audit)."
 ---
 
 # Refactor
 
-Use this mode only for structural changes whose observable behavior, public contracts, and side effects stay unchanged. Bug fixes and features are not refactors. Dead-code removal and subjective cleanup use their own modes.
+Use this mode only for structural changes whose observable behavior, public contracts, and side effects stay unchanged. Bug fixes and features are not refactors. Use `remove-deadcode` for reachability-proven deletion, `remove-ai-slops` for evidence-backed generated-code cleanup, and `tech-debt-audit` for read-only assessment.
 
 ## Lifecycle
 

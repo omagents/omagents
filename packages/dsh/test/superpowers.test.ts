@@ -85,7 +85,7 @@ function createDeterministicBackend(tools) {
         /(?:\bbug\b|\bfix\b|test failure|unexpected behavior)/i.test(text)
       ) {
         match = catalogEntries.find((entry) =>
-          /bug, test failure, or unexpected behavior/i.test(entry.description)
+          /code bug, test failure, or unexpected program behavior/i.test(entry.description)
         )
       }
 

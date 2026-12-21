@@ -1,11 +1,11 @@
 ---
 name: remove-deadcode
-description: "Evidence-led dead-code removal with static and dynamic reachability, public API and entry-point classification, explicit approval for risky removals, and fail-closed batched verification. Trigger for 'remove dead code', 'clean unused code', or 'find unused'."
+description: "Use when removing code proven unreachable through static and dynamic reachability evidence, with explicit approval for risky removals. Not for general behavior-preserving restructuring (refactor), style cleanup (remove-ai-slops), or read-only audits (tech-debt-audit)."
 ---
 
 # Remove Dead Code
 
-A missing textual match is a lead, not proof. Removal requires reachability evidence and a typed risk decision. Preserve user work and never remove code solely because it is old, unfamiliar, or AI-generated.
+A missing textual match is a lead, not proof. Removal requires reachability evidence and a typed risk decision. Preserve user work and never remove code solely because it is old, unfamiliar, or AI-generated. Use `refactor` for general restructuring, `remove-ai-slops` for evidence-backed generated-code cleanup, and `tech-debt-audit` for read-only assessment.
 
 ## Required evidence
 

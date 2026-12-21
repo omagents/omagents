@@ -1,11 +1,11 @@
 ---
 name: tech-debt-audit
-description: "Read-only technical-debt assessment using independent collectors and versioned findings.json evidence for refactor, cleanup, or dead-code planning. Trigger for 'tech debt audit', 'audit code', or 'code health check'."
+description: "Use when performing a read-only technical-debt assessment with independent collectors and versioned findings evidence. Not for modifying code (refactor, remove-deadcode, or remove-ai-slops)."
 ---
 
 # Tech Debt Audit
 
-Assess without fixing. Source edits, dependency updates, formatting, automatic issue creation, and external writes are outside this mode. The durable deliverable is validated `findings.json` with collector provenance; the other maintenance modes can consume its findings after applying their own evidence and approval gates.
+Assess without fixing. Source edits, dependency updates, formatting, automatic issue creation, and external writes are outside this mode. The durable deliverable is validated `findings.json` with collector provenance; the other maintenance modes can consume its findings after applying their own evidence and approval gates. Route behavior-preserving edits to `refactor`, reachability-proven deletion to `remove-deadcode`, and generated-code quality cleanup to `remove-ai-slops`.
 
 ## Collector rules
 

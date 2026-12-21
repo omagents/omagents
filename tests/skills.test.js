@@ -12,6 +12,157 @@ const SKILLS_DIR = CORE_PATHS.skillsDir
 const HOSTS = ["opencode-v1", "opencode-v2", "codex", "dsh", "pi"]
 const BRAINSTORMING_DESCRIPTION =
   "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
+const HIGH_CONFLICT_DESCRIPTIONS = [
+  {
+    source: "superpowers",
+    id: "systematic-debugging",
+    description:
+      "Use when investigating a code bug, test failure, or unexpected program behavior before proposing fixes. Not for diagnosing skill selection, session routing, or Superpowers itself (diagnosing-superpowers).",
+  },
+  {
+    source: "superpowers",
+    id: "diagnosing-superpowers",
+    description:
+      "Use when diagnosing why a Superpowers session or skill route went wrong, including missed skills, repeated work, or unexpected cost. Not for investigating code bugs or test failures (systematic-debugging).",
+  },
+  {
+    source: "superpowers",
+    id: "writing-plans",
+    description:
+      "Use when requirements or an approved design are ready to become a multi-step implementation plan. Not for open-ended requirements discovery (brainstorming), executing a plan (executing-plans), or independent subagent implementation (subagent-driven-development).",
+  },
+  {
+    source: "superpowers",
+    id: "executing-plans",
+    description:
+      "Use when implementing an existing plan yourself in the current session. Not for writing a new plan (writing-plans) or delegating independent plan tasks to subagents (subagent-driven-development).",
+  },
+  {
+    source: "superpowers",
+    id: "subagent-driven-development",
+    description:
+      "Use when executing an existing plan through independent tasks assigned to fresh subagents in the current session. Not for inline plan execution (executing-plans) or dispatching unrelated independent tasks (dispatching-parallel-agents).",
+  },
+  {
+    source: "superpowers",
+    id: "dispatching-parallel-agents",
+    description:
+      "Use when two or more independent tasks can proceed without shared state or sequential dependencies. Not for sequential phases of one plan (subagent-driven-development) or inline execution (executing-plans).",
+  },
+  {
+    source: "superpowers",
+    id: "requesting-code-review",
+    description:
+      "Use when implementation is complete and another reviewer should assess the changes before merge or PR. Not for processing feedback already received (receiving-code-review) or running release gates (pre-publish-review).",
+  },
+  {
+    source: "superpowers",
+    id: "receiving-code-review",
+    description:
+      "Use when evaluating and acting on code-review feedback already received. Not for requesting a new review (requesting-code-review).",
+  },
+  {
+    source: "superpowers",
+    id: "verification-before-completion",
+    description:
+      "Use when about to claim work is complete, fixed, or passing, before a commit or PR. Not for running declared publication and release-readiness gates (pre-publish-review).",
+  },
+  {
+    source: "omagents",
+    id: "tech-debt-audit",
+    description:
+      "Use when performing a read-only technical-debt assessment with independent collectors and versioned findings evidence. Not for modifying code (refactor, remove-deadcode, or remove-ai-slops).",
+  },
+  {
+    source: "omagents",
+    id: "refactor",
+    description:
+      "Use for behavior-preserving structural changes with typed findings, risk-aware approval, and fail-closed verification. Not for deleting unreachable code (remove-deadcode), cleaning generated-code quality issues (remove-ai-slops), or read-only audits (tech-debt-audit).",
+  },
+  {
+    source: "omagents",
+    id: "remove-deadcode",
+    description:
+      "Use when removing code proven unreachable through static and dynamic reachability evidence, with explicit approval for risky removals. Not for general behavior-preserving restructuring (refactor), style cleanup (remove-ai-slops), or read-only audits (tech-debt-audit).",
+  },
+  {
+    source: "omagents",
+    id: "remove-ai-slops",
+    description:
+      "Use when cleaning evidence-backed redundancy or low-quality generated code without changing intended behavior or deleting user work on authorship alone. Not for reachability-based deletion (remove-deadcode), general restructuring (refactor), or read-only audits (tech-debt-audit).",
+  },
+  {
+    source: "omagents",
+    id: "markitdown-converter",
+    description:
+      "Use when extracting a local PDF, DOCX, PPTX, EPUB, or Outlook MSG document into Markdown for reading. Not for plain-text reads, live web pages, Office structure or formatting edits (officecli), or typed data/formula processing (agents-python-tools).",
+  },
+  {
+    source: "omagents",
+    id: "agents-python-tools",
+    description:
+      "Use when choosing between the persistent OmAgents base Python environment and an isolated project overlay, or when an explicit Python-library workflow needs project dependencies. Not for surgical Office structure or formatting edits that officecli supports.",
+  },
+  {
+    source: "omagents",
+    id: "pre-publish-review",
+    description:
+      "Use when asked for a pre-publish or release-readiness check using declared project gates and a side-effect-free publication plan. Not for general completion evidence before a commit or PR (verification-before-completion); never publish without explicit authorization.",
+  },
+]
+const FIXED_NOT_FOR_REFERENCES = {
+  "superpowers:systematic-debugging": ["diagnosing-superpowers"],
+  "superpowers:diagnosing-superpowers": ["systematic-debugging"],
+  "superpowers:writing-plans": ["brainstorming", "executing-plans", "subagent-driven-development"],
+  "superpowers:executing-plans": ["writing-plans", "subagent-driven-development"],
+  "superpowers:subagent-driven-development": ["executing-plans", "dispatching-parallel-agents"],
+  "superpowers:dispatching-parallel-agents": ["subagent-driven-development", "executing-plans"],
+  "superpowers:requesting-code-review": ["receiving-code-review", "pre-publish-review"],
+  "superpowers:receiving-code-review": ["requesting-code-review"],
+  "superpowers:verification-before-completion": ["pre-publish-review"],
+  "omagents:tech-debt-audit": ["refactor", "remove-deadcode", "remove-ai-slops"],
+  "omagents:refactor": ["remove-deadcode", "remove-ai-slops", "tech-debt-audit"],
+  "omagents:remove-deadcode": ["refactor", "remove-ai-slops", "tech-debt-audit"],
+  "omagents:remove-ai-slops": ["remove-deadcode", "refactor", "tech-debt-audit"],
+  "omagents:markitdown-converter": ["officecli", "agents-python-tools"],
+  "omagents:agents-python-tools": ["officecli"],
+  "omagents:pre-publish-review": ["verification-before-completion"],
+}
+const EXPECTED_CATALOG_IDS = [
+  "omagents:agents-python-tools",
+  "omagents:ast-grep",
+  "omagents:deep-research",
+  "omagents:github-triage",
+  "omagents:hyperplan",
+  "omagents:init-deep",
+  "omagents:markitdown-converter",
+  "omagents:officecli",
+  "omagents:playwright-web-scraping",
+  "omagents:pre-publish-review",
+  "omagents:privilege-escalation",
+  "omagents:refactor",
+  "omagents:remove-ai-slops",
+  "omagents:remove-deadcode",
+  "omagents:tech-debt-audit",
+  "omagents:work-with-pr",
+  "superpowers:brainstorming",
+  "superpowers:diagnosing-superpowers",
+  "superpowers:dispatching-parallel-agents",
+  "superpowers:executing-plans",
+  "superpowers:finishing-a-development-branch",
+  "superpowers:receiving-code-review",
+  "superpowers:requesting-code-review",
+  "superpowers:subagent-driven-development",
+  "superpowers:systematic-debugging",
+  "superpowers:test-driven-development",
+  "superpowers:using-git-worktrees",
+  "superpowers:using-superpowers",
+  "superpowers:verification-before-completion",
+  "superpowers:writing-plans",
+  "superpowers:writing-skills",
+]
+const LANGUAGE_ROUTING =
+  /\b(?:english|chinese|japanese|korean|turkish|multilingual|locale(?:-specific)?|language-specific|user'?s language|same language)\b/i
 
 function getSkillDirs() {
   return fs
@@ -165,6 +316,63 @@ test("brainstorming discovery and rendering share the exact effective descriptio
     assert.equal(parseFrontmatter(rendered.content).description, BRAINSTORMING_DESCRIPTION, host)
     assert.equal(discovered.directory, upstreamDirectory, host)
     assert.equal(rendered.directory, upstreamDirectory, host)
+  }
+})
+
+test("declared high-conflict descriptions are exact on all five hosts", () => {
+  for (const host of HOSTS) {
+    const definitions = listSkillDefinitions({ host })
+    for (const { source, id, description } of HIGH_CONFLICT_DESCRIPTIONS) {
+      const discovered = definitions.find((skill) => skill.source === source && skill.id === id)
+      assert.ok(discovered, `${host} must discover ${source}/${id}`)
+      const rendered = renderSkillForHost(discovered, host)
+      assert.equal(discovered.id, id, host)
+      assert.equal(discovered.name, id, host)
+      assert.equal(discovered.description, description, `${host}/${id} discovery`)
+      assert.equal(rendered.description, description, `${host}/${id} rendered metadata`)
+      assert.equal(
+        parseFrontmatter(rendered.content).description,
+        description,
+        `${host}/${id} rendered frontmatter`
+      )
+    }
+  }
+})
+
+test("declared Not for boundaries retain their fixed references on all five hosts", () => {
+  for (const host of HOSTS) {
+    const definitions = listSkillDefinitions({ host })
+    for (const { source, id } of HIGH_CONFLICT_DESCRIPTIONS) {
+      const discovered = definitions.find((skill) => skill.source === source && skill.id === id)
+      assert.ok(discovered, `${host} must discover ${source}/${id}`)
+      const boundaryIndex = discovered.description.indexOf("Not for ")
+      assert.ok(boundaryIndex >= 0, `${host}/${id} must declare a Not for boundary`)
+      const boundary = discovered.description.slice(boundaryIndex)
+      for (const reference of FIXED_NOT_FOR_REFERENCES[`${source}:${id}`]) {
+        assert.ok(
+          boundary.includes(reference),
+          `${host}/${id} must exclude ${reference} through its Not for boundary`
+        )
+      }
+    }
+  }
+})
+
+test("all five hosts preserve the 31 IDs and language-neutral descriptions", () => {
+  for (const host of HOSTS) {
+    const definitions = listSkillDefinitions({ host })
+    assert.deepEqual(
+      definitions.map((skill) => `${skill.source}:${skill.id}`).sort(),
+      EXPECTED_CATALOG_IDS,
+      host
+    )
+    for (const skill of definitions) {
+      assert.doesNotMatch(
+        skill.description,
+        LANGUAGE_ROUTING,
+        `${host}/${skill.id} must not route by language or locale`
+      )
+    }
   }
 })
 

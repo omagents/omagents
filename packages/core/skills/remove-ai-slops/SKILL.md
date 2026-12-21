@@ -1,11 +1,11 @@
 ---
 name: remove-ai-slops
-description: "Evidence-based cleanup that separates deterministic autofixes, model-proposed edits, and manual-only behavior risk. Trigger for 'clean AI code', 'remove slops', or reviewing low-quality generated code without deleting user work on authorship alone."
+description: "Use when cleaning evidence-backed redundancy or low-quality generated code without changing intended behavior or deleting user work on authorship alone. Not for reachability-based deletion (remove-deadcode), general restructuring (refactor), or read-only audits (tech-debt-audit)."
 ---
 
 # Remove AI Slops
 
-Remove concrete defects or redundancy, not merely code that looks AI-generated. Authorship, style dislike, or a declaration-only heuristic is never sufficient evidence. Preserve copyright/license headers, comments explaining why, domain terminology, and every pre-existing user change.
+Remove concrete defects or redundancy, not merely code that looks AI-generated. Authorship, style dislike, or a declaration-only heuristic is never sufficient evidence. Preserve copyright/license headers, comments explaining why, domain terminology, and every pre-existing user change. Use `remove-deadcode` for reachability-proven deletion, `refactor` for general restructuring, and `tech-debt-audit` for read-only assessment.
 
 ## Cleanup classes
 

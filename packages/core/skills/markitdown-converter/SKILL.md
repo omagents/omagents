@@ -1,6 +1,6 @@
 ---
 name: markitdown-converter
-description: "Use when extracting a local document (PDF, DOCX, PPTX, EPUB, or Outlook MSG) into Markdown for reading; not for plain-text reads, live web pages, Office editing, or typed data/formula processing."
+description: "Use when extracting a local PDF, DOCX, PPTX, EPUB, or Outlook MSG document into Markdown for reading. Not for plain-text reads, live web pages, Office structure or formatting edits (officecli), or typed data/formula processing (agents-python-tools)."
 ---
 
 # MarkItDown Document Extraction

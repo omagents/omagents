@@ -1,6 +1,6 @@
 ---
 name: pre-publish-review
-description: "Use when the user asks for a pre-publish or release-readiness check; run the project's declared release gates and a side-effect-free publication plan, never a substitute LLM checklist or unauthorized publish."
+description: "Use when asked for a pre-publish or release-readiness check using declared project gates and a side-effect-free publication plan. Not for general completion evidence before a commit or PR (verification-before-completion); never publish without explicit authorization."
 ---
 
 # Pre-Publish Review: Invoke the Project's Real Gates
