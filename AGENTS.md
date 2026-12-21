@@ -385,6 +385,11 @@ Dispatch actions expose `prompts[<host>]` (or `instructions[<host>]` for discove
 
 - **Build:** Core, OpenCode, Codex, and Pi are plain JavaScript (ESM) with no product build step; skills are plain Markdown + optional Python. DSH Host/Client source is TypeScript/TSX and builds with `npm run build --workspace @omagents/omagents-dsh` (Host ESM/declarations plus the tsdown lazy-CJS Client).
 - **Syntax check:** `node --check packages/opencode/src/index.js && node --check packages/core/mcp-servers/lsp/index.mjs`
+- **Committed build output:** `packages/dsh/dist/` is tracked so a fresh checkout runs the DSH tests
+  without building. The release gate builds that workspace and then requires the tracked paths to be
+  unchanged (`staleBuildOutput()` in `scripts/release-utils.js`), so a source change merged without the
+  rebuilt artifacts fails with the drifting files listed; `tests/release-dist-drift.test.js` pins the
+  decision and the gate ordering.
 - **DSH typecheck:** `npm run typecheck --workspace @omagents/omagents-dsh`
 - **Python check:** `python -m compileall -q packages/core/skills/deep-research/scripts && python -m compileall -q packages/core/skills/_shared/scripts` (directory-based and Windows-safe).
 - **Unit tests:** `npm test` first runs root tests (`tests/*.test.js`) and the tooling tests (`scripts/*.test.js`), then `npm test --workspaces --if-present` exactly once (Core, Codex installation, OpenCode, and all Pi/DSH suites). Every test-bearing workspace declares its own `test` script so suites cannot be skipped silently. Deep-research tests also run Python unittest through `OMAGENTS_TEST_PYTHON` when an isolated Jinja2-enabled interpreter is supplied.

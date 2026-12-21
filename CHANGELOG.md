@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The release gate now fails when committed build output is stale.** `packages/dsh/dist/` stays tracked so a fresh checkout can run the DSH tests without building, and the pre-flight clean-tree check still ignores it. After its build the gate now requires those paths to be unchanged, so merging a source change without the rebuilt artifacts fails with the drifting files listed instead of leaving the repository testing code that no longer exists. A same-compiler cross-checkout probe produced byte-identical output, so the comparison is a real signal rather than per-checkout noise.
+
 - **The DSH host line is pinned to `0.3.0-rc.4`.** All 35 `@deepseek-ai/*` dependencies and `engines.dsh` moved together, because the host's own plugin versions must match the profile copies. rc.4 is a dependency change, not only a version alignment: `@deepseek-ai/dsh-subagent` now depends on `@deepseek-ai/dsh-agent-preset-registry`, which pulls an `ajv`/`chokidar`/`compression` subtree into the production closure. The governance surface and supply-chain baselines are regenerated from that reviewed tree, and the DSH loader fixture resolves the pinned Ralph tool through Node instead of the retired nested layout. The offline cache seed now falls back to the public registry for a single locked fixture that a mirror cannot serve, so a lagging mirror cannot block a seed.
 
 ### Changed

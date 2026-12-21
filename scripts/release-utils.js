@@ -136,10 +136,10 @@ export function staleBuildOutput(
 export function assertCleanWorkingTree(root = ROOT, gitStatus = readGitStatus) {
   const status = gitStatus(root)
   // packages/dsh/dist is git-tracked build output (kept so a fresh checkout can
-  // run the DSH tests without a build step). The release prepack rebuilds it,
-  // and tsc output is not byte-stable across checkouts, so a rebuilt dist is
-  // not a source change and must not fail the clean-tree gate. Every other
-  // path is still checked.
+  // run the DSH tests without a build step). It is exempt here because the
+  // pre-flight check cannot tell a rebuild from a stale artifact; the gate
+  // builds first and then requires staleBuildOutput() to be empty, which is the
+  // check that actually matters. Every other path is checked here.
   const meaningful = status
     .split("\n")
     .filter((line) => line.trim() && !line.includes("packages/dsh/dist/"))
