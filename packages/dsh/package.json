@@ -75,7 +75,7 @@
     "directory": "packages/dsh"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-agent": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.4",
     "@deepseek-ai/dsh-api-remote-access": "0.3.0-rc.3",
     "@deepseek-ai/dsh-home-paths": "0.3.0-rc.3",
     "@deepseek-ai/dsh-mcp-client": "0.3.0-rc.3",
