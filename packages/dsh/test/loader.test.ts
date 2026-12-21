@@ -1,5 +1,6 @@
 import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
+import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
@@ -116,15 +117,21 @@ async function loadPinnedRalphTool() {
   const require = createRequire(import.meta.url)
   // `@deepseek-ai/dsh` exports no bare main; its manifest is exported and names
   // the package root the pinned tool packages are installed under.
+  // The tool resolves through the normal Node lookup (hoisted or nested);
+  // the nested path is only the legacy layout fallback.
+  const candidates: string[] = []
+  try {
+    const toolDirectory = dirname(require.resolve("@deepseek-ai/dsh-tool-ralph/package.json"))
+    candidates.push(join(toolDirectory, "lib", "index.js"))
+  } catch {
+    // Fall back to the layout used before the tool was hoisted.
+  }
   const dshDirectory = dirname(require.resolve("@deepseek-ai/dsh/package.json"))
-  const entry = join(
-    dshDirectory,
-    "node_modules",
-    "@deepseek-ai",
-    "dsh-tool-ralph",
-    "lib",
-    "index.js"
+  candidates.push(
+    join(dshDirectory, "node_modules", "@deepseek-ai", "dsh-tool-ralph", "lib", "index.js")
   )
+  const entry = candidates.find((candidate) => existsSync(candidate))
+  assert.ok(entry, "the pinned Ralph tool must resolve from the installed DSH line")
   const ralph = await import(pathToFileURL(entry).href)
   const registered: any[] = []
   const workflowStarts: any[] = []

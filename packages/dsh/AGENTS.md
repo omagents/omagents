@@ -8,7 +8,7 @@
 dsh plugin --profile web add @omagents/omagents-dsh
 ```
 
-The package supports Node.js `^24.22.3 || >=26.13.1` and DSH `>=0.3.0-rc.3 <0.3.1-0`. Do not broaden that range without exercising the added versions — the pinned `@deepseek-ai/*` dependency versions must match the host's own plugin versions, because a mismatch makes the older profile copy shadow the host's core plugins. Users install built artifacts and never compile TypeScript or React source. Core is an automatic dependency.
+The package supports Node.js `^24.22.3 || >=26.13.1` and DSH `>=0.3.0-rc.4 <0.3.1-0`. Do not broaden that range without exercising the added versions — the pinned `@deepseek-ai/*` dependency versions must match the host's own plugin versions, because a mismatch makes the older profile copy shadow the host's core plugins. Users install built artifacts and never compile TypeScript or React source. Core is an automatic dependency.
 
 ## Package Surfaces
 

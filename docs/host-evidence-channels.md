@@ -59,14 +59,16 @@ Interface findings:
 
 Before any future enablement, Codex must provide a working, version-audited host interface that proves one stdio connection per session and supplies bounded host-derived session, role, and canonical root values. Static MCP `env` configuration is not that proof. Mutation would separately require a real trust decision, an exact host grant, and a verified secure mutation primitive; trusted research would separately require the durable pre-start barrier. None is enabled by this probe.
 
-### DSH `0.3.0-rc.3`
+### DSH `0.3.0-rc.4`
 
 Interface findings:
 
-- No global `dsh` command is on `PATH`, but the local package's `lib/bin.js` entry successfully reports `0.3.0-rc.3`; CLI/package, API declarations, and the `@deepseek-ai/dsh/profile-boot` exports are **available**.
+- No global `dsh` command is on `PATH`, but the local package's `lib/bin.js` entry successfully reports `0.3.0-rc.4`; CLI/package, API declarations, and the `@deepseek-ai/dsh/profile-boot` exports are **available**.
 - `@deepseek-ai/dsh-agent` exposes `Agent.id: SessionId`, the live `Agent.session`, and tool execution's `exec.agent`. `@deepseek-ai/dsh-session` exposes the durable `Session.header`, its documented canonical absolute `cwd`, and `origin?: SessionOrigin` with the explicit `subagent` classification. These are **available** session, root, and role channel contracts.
 - The config schema is **unproven** (`config-schema-failed`): the isolated schema command exits unsuccessfully in this environment. No schema field is promoted to evidence.
-- The inspected native tool path derives identity per call; it does not establish a Codex-style stdio connection attestation. No host-proven project trust, LSP mutation/recovery grant, or durable research pre-start barrier was verified.
+- Re-running the probe against `0.3.0-rc.4` reproduces every finding above unchanged: the version, entry point, and
+  `profile-boot` exports stay **available**, session/root/role stay **supported**, and the config schema stays
+  **unproven** (`config-schema-failed`). The inspected native tool path derives identity per call; it does not establish a Codex-style stdio connection attestation. No host-proven project trust, LSP mutation/recovery grant, or durable research pre-start barrier was verified.
 
 | Channel / evaluation         | Finding                                                                                              |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------- |

@@ -38,7 +38,7 @@ npx @omagents/omagents-pi
 
 Kurulumdan sonra ortamı yeniden başlatın. `@omagents/core` bağımlılık olarak otomatik kurulur; **ayrı bir eklenti olarak kurmayın**. Mevcut sürüm adayı beş paketin tamamını **0.24.0** sürümünde hizalar.
 
-Python tabanlı beceriler için PATH üzerinde Python 3.11+ bulunmalıdır. DSH, Node.js `^24.22.3 || >=26.13.1` ve DSH `>=0.3.0-rc.3 <0.3.1-0` gerektirir. Pi için Pi `>=1.10.0 <2` gerekir.
+Python tabanlı beceriler için PATH üzerinde Python 3.11+ bulunmalıdır. DSH, Node.js `^24.22.3 || >=26.13.1` ve DSH `>=0.3.0-rc.4 <0.3.1-0` gerektirir. Pi için Pi `>=1.10.0 <2` gerekir.
 
 ## Destek Matrisi
 

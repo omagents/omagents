@@ -31,7 +31,7 @@ function writeFixture(root, relativePath, content) {
   return target
 }
 
-function dshFixture(t, { version = "0.3.0-rc.3", workspace = true } = {}) {
+function dshFixture(t, { version = "0.3.0-rc.4", workspace = true } = {}) {
   const root = temporaryDirectory(t)
   const manifests = {
     "@deepseek-ai/dsh/package.json": writeFixture(
@@ -297,7 +297,7 @@ test("DSH package entry and real Agent/Session declarations prove only their exa
     runProcess: async (command, args) => {
       if (command === "dsh") missingCommand()
       const key = args.slice(1).join(" ")
-      if (key === "--version") return { code: 0, stdout: "0.3.0-rc.3\n", stderr: "" }
+      if (key === "--version") return { code: 0, stdout: "0.3.0-rc.4\n", stderr: "" }
       if (key === "--help") {
         return { code: 0, stdout: "--dump-config-schema\n", stderr: "" }
       }
@@ -317,7 +317,7 @@ test("DSH package entry and real Agent/Session declarations prove only their exa
     env: { OMAGENTS_LSP_TRUST: "trusted", PRIVATE_PROBE_VALUE: "do-not-report" },
   })
 
-  assert.equal(report.version, "0.3.0-rc.3")
+  assert.equal(report.version, "0.3.0-rc.4")
   assert.equal(report.interfaces.cli.status, "available")
   assert.equal(report.interfaces.cli.source, "package-entry")
   assert.equal(report.interfaces.package.status, "available")
@@ -365,7 +365,7 @@ test("DSH an incomplete workspace declaration cannot be inferred from the other 
     runProcess: async (command, args) => {
       if (command === "dsh") missingCommand()
       const key = args.slice(1).join(" ")
-      if (key === "--version") return { code: 0, stdout: "0.3.0-rc.3\n", stderr: "" }
+      if (key === "--version") return { code: 0, stdout: "0.3.0-rc.4\n", stderr: "" }
       if (key === "--help") return { code: 0, stdout: "no schema command\n", stderr: "" }
       throw new Error(`unexpected package command: ${key}`)
     },

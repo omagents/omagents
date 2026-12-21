@@ -23,7 +23,7 @@ export const CLEAN_ROOM_SUMMARY = path.join(ARTIFACT_ROOT, "clean-room.json")
 export const OFFLINE_CACHE = path.join(ARTIFACT_ROOT, "offline-npm-cache")
 export const CACHE_SEAL = path.join(OFFLINE_CACHE, "omagents-seed.json")
 export const OFFLINE_SEAL_SCHEMA_VERSION = 2
-export const DSH_VERSION = "0.3.0-rc.3"
+export const DSH_VERSION = "0.3.0-rc.4"
 const MCP_NAMES = ["agentmemory", "codegraph", "context7", "grep_app"]
 
 export const CLEAN_ROOM_PREFIX = "omagents-clean-room-"
@@ -588,6 +588,16 @@ export function refreshOfflineCacheSeal({
  * Explicit network preparation. It is the only cache command allowed to fetch
  * from a registry; every verification path uses verifyOfflineCacheSeal instead.
  */
+/**
+ * The registries to try for one locked spec, in order: the lockfile origin
+ * first, then the public registry. A mirror may lag or omit a locked test
+ * fixture, and a missing fixture must not block an otherwise valid seed.
+ */
+export function seedRegistries(registry) {
+  const fallback = "https://registry.npmjs.org"
+  return registry === fallback ? [fallback] : [registry, fallback]
+}
+
 export async function seedOfflineCache({
   root = ROOT,
   cacheDir = OFFLINE_CACHE,
@@ -626,14 +636,23 @@ export async function seedOfflineCache({
     while (cursor < allDependencies.length) {
       const index = cursor++
       const dependency = allDependencies[index]
-      try {
-        await runNpmCommand(
-          ["cache", "add", dependency.spec, "--cache", cacheDir, "--registry", registry],
+      const seed = async (target) =>
+        runNpmCommand(
+          ["cache", "add", dependency.spec, "--cache", cacheDir, "--registry", target],
           { env: { ...process.env, npm_config_audit: "false", npm_config_fund: "false" } }
         )
-      } catch (error) {
-        failures.push(`${dependency.spec}: ${error.message}`)
+      const targets = seedRegistries(registry)
+      let lastError
+      for (const target of targets) {
+        try {
+          await seed(target)
+          lastError = undefined
+          break
+        } catch (error) {
+          lastError = error
+        }
       }
+      if (lastError) failures.push(`${dependency.spec}: ${lastError.message}`)
       if (echo && (index + 1) % 50 === 0) {
         console.log(`  seeded ${index + 1}/${allDependencies.length}`)
       }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { cleanRoomProblem } from "./packed-harness.js"
+import { cleanRoomProblem, seedRegistries } from "./packed-harness.js"
 
 // The clean room is validated by comparing recorded fingerprints with computed
 // ones. Packing and installing are the expensive parts, so these tests exercise
@@ -73,4 +73,13 @@ test("restoring the edited content makes the recorded summary reusable again", (
     expected({ packSha256: "pack-c" })
   )
   assert.equal(unchanged, undefined, "an unchanged current install is reused")
+})
+
+test("a mirror seed falls back to the public registry for one missing spec", () => {
+  assert.deepEqual(seedRegistries("https://mirrors.cloud.tencent.com"), [
+    "https://mirrors.cloud.tencent.com",
+    "https://registry.npmjs.org",
+  ])
+  // A lockfile already resolved against the public registry never retries it.
+  assert.deepEqual(seedRegistries("https://registry.npmjs.org"), ["https://registry.npmjs.org"])
 })

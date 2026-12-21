@@ -17,10 +17,10 @@ updates:
         patterns:
           - "@deepseek-ai/*"
     # packages/dsh targets the DSH 0.3.0 host line, which requires React
-    # 19; the pinned @deepseek-ai/* 0.3.0-rc.3 client-ui packages peer
+    # 19; the pinned @deepseek-ai/* 0.3.0-rc.4 client-ui packages peer
     # React 19, so React major updates are no longer ignored.
     ignore:
-      # The pinned @deepseek-ai/dsh-* 0.3.0-rc.3 runtime packages depend
+      # The pinned @deepseek-ai/dsh-* 0.3.0-rc.4 runtime packages depend
       # on exactly zod@4.6.6 (no range). The root override pins zod to
       # 4.6.6 to keep a single shared zod instance; bumping it desyncs the
       # offline clean-room lock (npm ci cannot satisfy the exact runtime

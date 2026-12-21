@@ -170,7 +170,7 @@ Advisory records have four scoped states:
 - `not-inventoried`: the record explicitly says why the package/closure is
   outside the repository lockfile audit. This is visibility, not a safety claim.
 
-The current record marks `@deepseek-ai/dsh-mcp-client@0.3.0-rc.3` as affected by
+The current record marks `@deepseek-ai/dsh-mcp-client@0.3.0-rc.4` as affected by
 `GHSA-6prh-2h8m-c8cw` through its locked MCP client dependency. It also marks
 the host-provided `@earendil-works/pi-coding-agent@1.10.0` peer as affected by
 `GHSA-3924-r96c-gp9w` and `GHSA-rfgr-cjwv-66j6` through its locked minimatch
