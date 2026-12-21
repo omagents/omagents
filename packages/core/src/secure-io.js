@@ -59,6 +59,18 @@ function unsupportedBackend(platform) {
   })
 }
 
+/**
+ * Research-only placeholder for a future native macOS or Windows backend.
+ * It implements the complete backend surface as unsupported operations: the
+ * experimental marker is not capability evidence and never enables path I/O.
+ */
+function experimentalUnsupportedBackend(platform) {
+  return Object.freeze({
+    ...unsupportedBackend(platform),
+    experimental: true,
+  })
+}
+
 function procRootIsDirectory() {
   try {
     return fs.statSync(PROC_FD_ROOT).isDirectory()
@@ -84,6 +96,9 @@ function ioFailure(operation, cause) {
  */
 export function createSecureIoBackend({ platform = process.platform } = {}) {
   if (platform !== "linux" || process.platform !== "linux") {
+    if (platform === "darwin" || platform === "win32") {
+      return experimentalUnsupportedBackend(platform)
+    }
     return unsupportedBackend(platform)
   }
 

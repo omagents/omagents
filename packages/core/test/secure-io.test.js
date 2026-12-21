@@ -185,6 +185,43 @@ test(
   }
 )
 
+test(
+  "Linux secure I/O retains its descriptor-relative contract",
+  { skip: LINUX_ONLY },
+  async (t) => {
+    const backend = await linuxBackend()
+    assert.equal(backend.experimental, undefined)
+    const root = makeTempDir(t)
+    writeFile(path.join(root, "a.ts"), "linux\n")
+
+    const directoryFd = backend.openDirectory(root)
+    let fileFd
+    try {
+      assert.equal(fs.realpathSync(backend.readDescriptorLink(directoryFd)), fs.realpathSync(root))
+      assert.equal(
+        backend.childPath(directoryFd, "a.ts"),
+        path.join("/proc/self/fd", String(directoryFd), "a.ts")
+      )
+      assert.equal(backend.lstatBeneath(directoryFd, "a.ts").isFile(), true)
+      fileFd = backend.openBeneath(directoryFd, "a.ts")
+      assert.equal(fs.readFileSync(fileFd, "utf8"), "linux\n")
+    } finally {
+      if (fileFd !== undefined) fs.closeSync(fileFd)
+      fs.closeSync(directoryFd)
+    }
+
+    const directory = await backend.openPinnedDirectory(root)
+    let handle
+    try {
+      handle = await backend.openPinnedFile(directory.fd, "a.ts")
+      assert.equal((await handle.readFile()).toString("utf8"), "linux\n")
+    } finally {
+      if (handle !== undefined) await handle.close()
+      await directory.close()
+    }
+  }
+)
+
 test("darwin and Windows consumers fail closed with unsupported", async () => {
   const moduleUrls = {
     secureIo: pathToFileURL(path.join(CORE_SRC, "secure-io.js")).href,
@@ -194,18 +231,54 @@ test("darwin and Windows consumers fail closed with unsupported", async () => {
 
   for (const platform of ["darwin", "win32"]) {
     const script = `
-      Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} })
       const assert = (await import("node:assert/strict")).default
+      const fs = (await import("node:fs")).default
+      const os = (await import("node:os")).default
+      const path = (await import("node:path")).default
+      Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} })
       const { createSecureIoBackend } = await import(${JSON.stringify(moduleUrls.secureIo)})
       const { openAuthorizedFile } = await import(${JSON.stringify(moduleUrls.paths)})
       const { readPinnedFile } = await import(${JSON.stringify(moduleUrls.research)})
       const backend = createSecureIoBackend()
+      assert.equal(backend.experimental, true)
       assert.equal(backend.supported, false)
       assert.equal(backend.pinnedReadsSupported, false)
-      assert.throws(() => backend.openDirectory("/unused"), { code: "ERR_SECURE_IO_UNSUPPORTED" })
-      await assert.rejects(backend.openPinnedDirectory("/unused"), {
-        code: "ERR_SECURE_IO_UNSUPPORTED",
-      })
+      assert.equal(Object.isFrozen(backend), true)
+
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-unsupported-io-"))
+      fs.writeFileSync(path.join(root, "secret.txt"), "must not be read")
+      const directoryFd = fs.openSync(root, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY ?? 0))
+      try {
+        const synchronous = [
+          ["open-directory", () => backend.openDirectory(root)],
+          ["read-descriptor-link", () => backend.readDescriptorLink(directoryFd)],
+          ["child-path", () => backend.childPath(directoryFd, "secret.txt")],
+          ["lstat-beneath", () => backend.lstatBeneath(directoryFd, "secret.txt")],
+          ["open-beneath", () => backend.openBeneath(directoryFd, "secret.txt")],
+        ]
+        for (const [operation, call] of synchronous) {
+          assert.throws(call, {
+            code: "ERR_SECURE_IO_UNSUPPORTED",
+            platform: ${JSON.stringify(platform)},
+            operation,
+          })
+        }
+        const asynchronous = [
+          ["open-pinned-directory", () => backend.openPinnedDirectory(root)],
+          ["open-pinned-file", () => backend.openPinnedFile(directoryFd, "secret.txt")],
+        ]
+        for (const [operation, call] of asynchronous) {
+          await assert.rejects(call(), {
+            code: "ERR_SECURE_IO_UNSUPPORTED",
+            platform: ${JSON.stringify(platform)},
+            operation,
+          })
+        }
+      } finally {
+        fs.closeSync(directoryFd)
+        fs.rmSync(root, { recursive: true, force: true })
+      }
+
       const selfAttestedLinux = createSecureIoBackend({ platform: "linux" })
       assert.equal(selfAttestedLinux.supported, false)
       assert.equal(selfAttestedLinux.pinnedReadsSupported, false)
