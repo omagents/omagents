@@ -16,14 +16,7 @@ function optionalMap(value, label) {
   return value
 }
 
-/**
- * Validate and canonicalize one MCP route. Generic catalogs use command arrays;
- * host JSON adapters may opt into their command/args and env spellings.
- */
-export function normalizeMcpServerDefinition(
-  definition,
-  { source, allowOverride = false, allowStringCommand = false } = {}
-) {
+function validateMcpServerShape(definition) {
   if (!plainObject(definition)) throw invalid("MCP server definition must be a plain object")
   if (definition.enabled !== undefined && typeof definition.enabled !== "boolean") {
     throw invalid("MCP enabled must be a boolean")
@@ -35,24 +28,32 @@ export function normalizeMcpServerDefinition(
   ) {
     throw invalid("MCP type must be local or remote")
   }
+}
 
+function validateMcpServerRoute(definition, allowOverride) {
   const hasCommand = definition.command !== undefined
   const hasUrl = definition.url !== undefined
   if (hasCommand && hasUrl) throw invalid("MCP server cannot declare both command and url")
   if (!hasCommand && !hasUrl && (!allowOverride || definition.type !== undefined)) {
     throw invalid("MCP server requires a local command or remote url")
   }
-  if (definition.args !== undefined) {
-    if (
-      !Array.isArray(definition.args) ||
-      definition.args.some((argument) => typeof argument !== "string")
-    ) {
-      throw invalid("MCP args must be an array of strings")
-    }
-    if (hasCommand && typeof definition.command !== "string") {
-      throw invalid("MCP args are valid only with a string command")
-    }
+  return { hasCommand, hasUrl }
+}
+
+function validateMcpServerArgs(definition, hasCommand) {
+  if (definition.args === undefined) return
+  if (
+    !Array.isArray(definition.args) ||
+    definition.args.some((argument) => typeof argument !== "string")
+  ) {
+    throw invalid("MCP args must be an array of strings")
   }
+  if (hasCommand && typeof definition.command !== "string") {
+    throw invalid("MCP args are valid only with a string command")
+  }
+}
+
+function normalizeSharedMcpServerFields(definition, source) {
   if (definition.env !== undefined && definition.environment !== undefined) {
     throw invalid("MCP server cannot declare both env and environment")
   }
@@ -66,58 +67,85 @@ export function normalizeMcpServerDefinition(
         ? { source: String(definition.source) }
         : {}),
   }
+  return { common, environment, headers }
+}
 
-  if (hasCommand) {
-    if (definition.type === "remote") throw invalid("A remote MCP server cannot have a command")
-    if (headers !== undefined) throw invalid("A local MCP server cannot declare headers")
-    let command
-    if (Array.isArray(definition.command)) {
-      if (
-        definition.command.length === 0 ||
-        definition.command.some((part) => typeof part !== "string") ||
-        !definition.command[0].trim()
-      ) {
-        throw invalid("MCP local command must be a non-empty string array")
-      }
-      command = [...definition.command]
-    } else if (allowStringCommand && typeof definition.command === "string") {
-      if (!definition.command.trim()) throw invalid("MCP local command must not be empty")
-      command = [definition.command, ...(definition.args ?? [])]
-    } else {
+function normalizeLocalMcpServerDefinition(
+  definition,
+  { common, environment, headers },
+  allowStringCommand
+) {
+  if (definition.type === "remote") throw invalid("A remote MCP server cannot have a command")
+  if (headers !== undefined) throw invalid("A local MCP server cannot declare headers")
+  let command
+  if (Array.isArray(definition.command)) {
+    if (
+      definition.command.length === 0 ||
+      definition.command.some((part) => typeof part !== "string") ||
+      !definition.command[0].trim()
+    ) {
       throw invalid("MCP local command must be a non-empty string array")
     }
-    return {
-      ...common,
-      type: "local",
-      command,
-      ...(environment !== undefined ? { environment } : {}),
-      ...(definition.oauth !== undefined ? { oauth: definition.oauth } : {}),
-    }
+    command = [...definition.command]
+  } else if (allowStringCommand && typeof definition.command === "string") {
+    if (!definition.command.trim()) throw invalid("MCP local command must not be empty")
+    command = [definition.command, ...(definition.args ?? [])]
+  } else {
+    throw invalid("MCP local command must be a non-empty string array")
   }
-
-  if (hasUrl) {
-    if (definition.type === "local") throw invalid("A local MCP server cannot have a url")
-    if (typeof definition.url !== "string" || !definition.url.trim()) {
-      throw invalid("MCP remote url must be a non-empty string")
-    }
-    if (definition.args !== undefined || environment !== undefined) {
-      throw invalid("A remote MCP server cannot declare args or environment")
-    }
-    return {
-      ...common,
-      type: "remote",
-      url: definition.url,
-      ...(headers !== undefined ? { headers } : {}),
-      ...(definition.oauth !== undefined ? { oauth: definition.oauth } : {}),
-    }
+  return {
+    ...common,
+    type: "local",
+    command,
+    ...(environment !== undefined ? { environment } : {}),
+    ...(definition.oauth !== undefined ? { oauth: definition.oauth } : {}),
   }
+}
 
+function normalizeRemoteMcpServerDefinition(definition, { common, environment, headers }) {
+  if (definition.type === "local") throw invalid("A local MCP server cannot have a url")
+  if (typeof definition.url !== "string" || !definition.url.trim()) {
+    throw invalid("MCP remote url must be a non-empty string")
+  }
+  if (definition.args !== undefined || environment !== undefined) {
+    throw invalid("A remote MCP server cannot declare args or environment")
+  }
+  return {
+    ...common,
+    type: "remote",
+    url: definition.url,
+    ...(headers !== undefined ? { headers } : {}),
+    ...(definition.oauth !== undefined ? { oauth: definition.oauth } : {}),
+  }
+}
+
+function normalizeMcpServerOverrideFields(definition, { common, environment, headers }) {
   return {
     ...common,
     ...(definition.args !== undefined ? { args: [...definition.args] } : {}),
     ...(environment !== undefined ? { environment } : {}),
     ...(headers !== undefined ? { headers } : {}),
   }
+}
+
+/**
+ * Validate and canonicalize one MCP route. Generic catalogs use command arrays;
+ * host JSON adapters may opt into their command/args and env spellings.
+ */
+export function normalizeMcpServerDefinition(
+  definition,
+  { source, allowOverride = false, allowStringCommand = false } = {}
+) {
+  validateMcpServerShape(definition)
+  const { hasCommand, hasUrl } = validateMcpServerRoute(definition, allowOverride)
+  validateMcpServerArgs(definition, hasCommand)
+  const shared = normalizeSharedMcpServerFields(definition, source)
+
+  if (hasCommand) {
+    return normalizeLocalMcpServerDefinition(definition, shared, allowStringCommand)
+  }
+  if (hasUrl) return normalizeRemoteMcpServerDefinition(definition, shared)
+  return normalizeMcpServerOverrideFields(definition, shared)
 }
 
 /** Apply an enabled/args/env/headers-only override without losing its base route. */

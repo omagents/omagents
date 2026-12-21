@@ -1119,7 +1119,7 @@ export class JobBoard {
     return this.#mutationQueue.run(() => this.#recordLaunchAdmission(input))
   }
 
-  async #recordLaunchAdmission(input) {
+  #validateLaunchAdmissionInput(input) {
     const job = input.jobId !== undefined ? this.#find(input.jobId) : undefined
     if (!job) throw new TypeError(`Unknown launch job: ${input.jobId}`)
     if (typeof input.attemptId !== "string" || job.launch?.hostAttemptId !== input.attemptId) {
@@ -1138,95 +1138,97 @@ export class JobBoard {
     }
     const currentAdmission = job.launch?.admission ?? "admitted"
     assertAdmissionTransition(currentAdmission, input.state, job.id)
+    return job
+  }
 
-    const snapshot = this.snapshot()
-    const target = snapshot.jobs.find((entry) => entry.id === job.id)
-    const launch = target.launch
-    const timestamp = this.now()
-    let interruptRequired = false
+  #applyStartingLaunchAdmission(launch) {
+    if (launch.admission === "prepared" || launch.admission === "starting") {
+      launch.admission = "starting"
+    }
+  }
 
-    if (input.state === "failed-safe") {
-      if (!isTrustedFailedSafeEvidence(input.evidence)) {
+  #applyAdmittedLaunchAdmission({ input, target, launch, timestamp }) {
+    const hostTaskId = input.hostTaskId ?? target.hostTaskId
+    if (typeof hostTaskId !== "string" || hostTaskId.length === 0) {
+      throw new TypeError("admitted launch requires a non-empty hostTaskId")
+    }
+    if (hostTaskId !== target.hostTaskId) {
+      if (launch.binding !== "host-assigned" || target.hostTaskId !== input.attemptId) {
         throw new LaunchError(
-          LAUNCH_ERROR_CODES.NOT_FAILED_SAFE,
-          "failed-safe requires structured ENOENT, no-spawn, no-creation, and no-artifact evidence",
-          { jobId: job.id, attemptId: input.attemptId }
+          LAUNCH_ERROR_CODES.ATTEMPT_CONFLICT,
+          "A host-native ID cannot replace another launch identity",
+          { jobId: target.id, attemptId: input.attemptId }
         )
       }
-      if (target.reaping !== undefined) {
-        const noArtifacts = Object.keys(target.reaping.artifacts ?? {}).length === 0
-        if (
-          target.reaping.direct !== "not_created" ||
-          target.reaping.failedSafe !== true ||
-          !noArtifacts
-        ) {
-          throw new LaunchError(
-            LAUNCH_ERROR_CODES.NOT_FAILED_SAFE,
-            "persisted reaping evidence contradicts the failed-safe claim",
-            { jobId: job.id, attemptId: input.attemptId }
-          )
-        }
+      target.hostTaskId = hostTaskId
+    }
+    launch.admission = "admitted"
+    launch.admittedAt = timestamp
+    if (input.handoff !== undefined) {
+      launch.handoff = mergeLaunchHandoff(launch.handoff, input.handoff)
+    }
+    if (launch.handoff?.intent === "cancel" && target.executionState === "running") {
+      target.executionState = "cancelling"
+      target.cancelRequestedAt = timestamp
+    }
+    if (launch.handoff?.intent === "dispose" && !isTerminalState(target.executionState)) {
+      target.executionState = "interrupted"
+      target.terminalAt = timestamp
+      target.notificationState = "pending"
+    }
+    return launch.handoff?.intent !== undefined && !this.#interruptedAttempts.has(input.attemptId)
+  }
+
+  #applyUnknownLaunchAdmission({ input, launch }) {
+    launch.admission = "unknown"
+    launch.nativeProcess = input.nativeProcess ?? "unknown"
+    if (input.handoff !== undefined) {
+      launch.handoff = mergeLaunchHandoff(launch.handoff, input.handoff)
+    } else if (launch.handoff === undefined) {
+      launch.handoff = { state: "unknown" }
+    }
+  }
+
+  #validateFailedSafeLaunchAdmission({ input, target }) {
+    if (!isTrustedFailedSafeEvidence(input.evidence)) {
+      throw new LaunchError(
+        LAUNCH_ERROR_CODES.NOT_FAILED_SAFE,
+        "failed-safe requires structured ENOENT, no-spawn, no-creation, and no-artifact evidence",
+        { jobId: target.id, attemptId: input.attemptId }
+      )
+    }
+    if (target.reaping !== undefined) {
+      const noArtifacts = Object.keys(target.reaping.artifacts ?? {}).length === 0
+      if (
+        target.reaping.direct !== "not_created" ||
+        target.reaping.failedSafe !== true ||
+        !noArtifacts
+      ) {
+        throw new LaunchError(
+          LAUNCH_ERROR_CODES.NOT_FAILED_SAFE,
+          "persisted reaping evidence contradicts the failed-safe claim",
+          { jobId: target.id, attemptId: input.attemptId }
+        )
       }
     }
+  }
 
-    if (input.state === "starting") {
-      if (launch.admission === "prepared" || launch.admission === "starting") {
-        launch.admission = "starting"
-      }
-    } else if (input.state === "admitted") {
-      const hostTaskId = input.hostTaskId ?? target.hostTaskId
-      if (typeof hostTaskId !== "string" || hostTaskId.length === 0) {
-        throw new TypeError("admitted launch requires a non-empty hostTaskId")
-      }
-      if (hostTaskId !== target.hostTaskId) {
-        if (launch.binding !== "host-assigned" || target.hostTaskId !== input.attemptId) {
-          throw new LaunchError(
-            LAUNCH_ERROR_CODES.ATTEMPT_CONFLICT,
-            "A host-native ID cannot replace another launch identity",
-            { jobId: job.id, attemptId: input.attemptId }
-          )
-        }
-        target.hostTaskId = hostTaskId
-      }
-      launch.admission = "admitted"
-      launch.admittedAt = timestamp
-      if (input.handoff !== undefined) {
-        launch.handoff = mergeLaunchHandoff(launch.handoff, input.handoff)
-      }
-      if (launch.handoff?.intent === "cancel" && target.executionState === "running") {
-        target.executionState = "cancelling"
-        target.cancelRequestedAt = timestamp
-      }
-      if (launch.handoff?.intent === "dispose" && !isTerminalState(target.executionState)) {
-        target.executionState = "interrupted"
-        target.terminalAt = timestamp
-        target.notificationState = "pending"
-      }
-      interruptRequired =
-        launch.handoff?.intent !== undefined && !this.#interruptedAttempts.has(input.attemptId)
-    } else if (input.state === "unknown") {
-      launch.admission = "unknown"
-      launch.nativeProcess = input.nativeProcess ?? "unknown"
-      if (input.handoff !== undefined) {
-        launch.handoff = mergeLaunchHandoff(launch.handoff, input.handoff)
-      } else if (launch.handoff === undefined) {
-        launch.handoff = { state: "unknown" }
-      }
-    } else if (input.state === "failed-safe") {
-      launch.admission = "failed-safe"
-      launch.nativeProcess = "not_created"
-      if (!isTerminalState(target.executionState)) {
-        target.executionState = "failed"
-        target.terminalAt = timestamp
-        target.notificationState = "pending"
-        target.error = {
-          code: "LAUNCH_NOT_CREATED",
-          message:
-            "The host proved no native process was created, so this attempt is failed-safe and is never restarted automatically",
-        }
+  #applyFailedSafeLaunchAdmission({ target, launch, timestamp }) {
+    launch.admission = "failed-safe"
+    launch.nativeProcess = "not_created"
+    if (!isTerminalState(target.executionState)) {
+      target.executionState = "failed"
+      target.terminalAt = timestamp
+      target.notificationState = "pending"
+      target.error = {
+        code: "LAUNCH_NOT_CREATED",
+        message:
+          "The host proved no native process was created, so this attempt is failed-safe and is never restarted automatically",
       }
     }
+  }
 
+  async #commitLaunchAdmission({ snapshot, target, job, input, timestamp, interruptRequired }) {
     target.updatedAt = timestamp
     snapshot.revision = this.#revision + 1
     target.revision = snapshot.revision
@@ -1245,6 +1247,38 @@ export class JobBoard {
     }
     if (interruptRequired) this.#interruptedAttempts.add(input.attemptId)
     return { job: this.#jobs.get(job.id), interruptRequired }
+  }
+
+  async #recordLaunchAdmission(input) {
+    const job = this.#validateLaunchAdmissionInput(input)
+    const snapshot = this.snapshot()
+    const target = snapshot.jobs.find((entry) => entry.id === job.id)
+    const launch = target.launch
+    const timestamp = this.now()
+    let interruptRequired = false
+
+    if (input.state === "failed-safe") {
+      this.#validateFailedSafeLaunchAdmission({ input, target })
+    }
+
+    if (input.state === "starting") {
+      this.#applyStartingLaunchAdmission(launch)
+    } else if (input.state === "admitted") {
+      interruptRequired = this.#applyAdmittedLaunchAdmission({ input, target, launch, timestamp })
+    } else if (input.state === "unknown") {
+      this.#applyUnknownLaunchAdmission({ input, launch })
+    } else if (input.state === "failed-safe") {
+      this.#applyFailedSafeLaunchAdmission({ target, launch, timestamp })
+    }
+
+    return this.#commitLaunchAdmission({
+      snapshot,
+      target,
+      job,
+      input,
+      timestamp,
+      interruptRequired,
+    })
   }
 
   /** Record at-most-once delivery state for a native cancellation handoff. */

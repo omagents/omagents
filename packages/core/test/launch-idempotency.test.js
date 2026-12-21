@@ -184,6 +184,28 @@ function failCode(code) {
   }
 }
 
+function exactLaunchError({ name = "LaunchError", code, message, ...details }) {
+  return (error) => {
+    assert.equal(error.name, name)
+    if (code !== undefined) assert.equal(error.code, code)
+    assert.equal(error.message, message)
+    for (const [key, value] of Object.entries(details)) assert.deepEqual(error[key], value)
+    return true
+  }
+}
+
+function admissionInput(launch, state, overrides = {}) {
+  return {
+    jobId: launch.job.id,
+    attemptId: launch.attemptId,
+    requestHash: launch.requestHash,
+    state,
+    ...(state === "admitted" ? { hostTaskId: launch.job.hostTaskId } : {}),
+    ...(state === "failed-safe" ? { evidence: FAILED_SAFE_EVIDENCE } : {}),
+    ...overrides,
+  }
+}
+
 // ---------------------------------------------------------------------------
 // canonicalLaunchRequest
 // ---------------------------------------------------------------------------
@@ -446,6 +468,355 @@ test("dispose before start settles interrupted/not_created and suppresses the sp
 // ---------------------------------------------------------------------------
 // admission outcomes
 // ---------------------------------------------------------------------------
+
+test("launch admission characterizes public and keyed input validation", async () => {
+  const { board, store, ownership } = await openBoard()
+  const launch = await prepared(board)
+  const initialSaves = store.saveCalls.length
+
+  for (const input of [undefined, null, {}, { state: "prepared" }, { state: "invalid" }]) {
+    await assert.rejects(
+      board.recordLaunchAdmission(input),
+      exactLaunchError({
+        name: "TypeError",
+        message: "recordLaunchAdmission requires starting, admitted, unknown, or failed-safe",
+      })
+    )
+  }
+
+  await assert.rejects(
+    board.recordLaunchAdmission(admissionInput(launch, "starting", { jobId: "missing-job" })),
+    exactLaunchError({ name: "TypeError", message: "Unknown launch job: missing-job" })
+  )
+  await assert.rejects(
+    board.recordLaunchAdmission(admissionInput(launch, "starting", { attemptId: "other" })),
+    exactLaunchError({
+      code: "LAUNCH_ATTEMPT_CONFLICT",
+      message: "Launch admission does not match the current attempt",
+      jobId: launch.job.id,
+      attemptId: "other",
+    })
+  )
+  await assert.rejects(
+    board.recordLaunchAdmission(
+      admissionInput(launch, "starting", { requestHash: "0".repeat(64) })
+    ),
+    exactLaunchError({
+      code: "LAUNCH_REQUEST_HASH_MISMATCH",
+      message: "The mutation requires the current canonical requestHash",
+      jobId: launch.job.id,
+    })
+  )
+
+  ownership.lose()
+  await assert.rejects(
+    board.recordLaunchAdmission(admissionInput(launch, "starting")),
+    exactLaunchError({
+      code: "LAUNCH_UNSUPPORTED",
+      message: "profile ownership is no longer open for admission",
+      reason: "profile ownership is no longer open for admission",
+    })
+  )
+  assert.equal(store.saveCalls.length, initialSaves, "validation failures never durable-write")
+})
+
+test("launch admission characterizes every allowed state transition and return shape", async () => {
+  const allowed = {
+    prepared: ["starting", "admitted", "unknown", "failed-safe"],
+    starting: ["starting", "admitted", "unknown", "failed-safe"],
+    admitted: ["admitted", "unknown", "failed-safe"],
+    unknown: ["unknown", "admitted", "failed-safe"],
+    "failed-safe": ["failed-safe"],
+  }
+
+  for (const [current, nextStates] of Object.entries(allowed)) {
+    for (const next of nextStates) {
+      const label = `${current} -> ${next}`
+      const { board, store } = await openBoard()
+      const launch = await prepared(board)
+      if (current !== "prepared") {
+        await board.recordLaunchAdmission(admissionInput(launch, current))
+      }
+      const previous = structuredClone(board.get(launch.job.id))
+      const savesBefore = store.saveCalls.length
+
+      const result = await board.recordLaunchAdmission(admissionInput(launch, next))
+
+      assert.deepEqual(Object.keys(result), ["job", "interruptRequired"], label)
+      assert.equal(result.interruptRequired, false, label)
+      assert.equal(result.job, board.get(launch.job.id), label)
+      assert.equal(result.job.launch.admission, next, label)
+      assert.equal(result.job.revision, previous.revision + 1, label)
+      assert.equal(store.saveCalls.length, savesBefore + 1, label)
+      const durable = store.snapshot.jobs.find((job) => job.id === launch.job.id)
+      assert.equal(durable.launch.admission, next, label)
+      assert.equal(durable.revision, result.job.revision, label)
+    }
+  }
+})
+
+test("launch admission characterizes every reachable illegal transition", async () => {
+  const illegal = [
+    ["admitted", "starting"],
+    ["unknown", "starting"],
+    ["failed-safe", "starting"],
+    ["failed-safe", "admitted"],
+    ["failed-safe", "unknown"],
+  ]
+
+  for (const [current, next] of illegal) {
+    const { board, store } = await openBoard()
+    const launch = await prepared(board)
+    await board.recordLaunchAdmission(admissionInput(launch, current))
+    const savesBefore = store.saveCalls.length
+
+    await assert.rejects(
+      board.recordLaunchAdmission(admissionInput(launch, next)),
+      exactLaunchError({
+        code: "LAUNCH_ILLEGAL_TRANSITION",
+        message: `Launch admission cannot move from ${current} to ${next}`,
+        jobId: launch.job.id,
+        from: current,
+        to: next,
+      }),
+      `${current} -> ${next}`
+    )
+    assert.equal(store.saveCalls.length, savesBefore)
+    assert.equal(board.get(launch.job.id).launch.admission, current)
+  }
+})
+
+test("admitted launch characterizes hostTaskId and identity validation", async () => {
+  const { board, store } = await openBoard()
+  const launch = await prepared(board)
+  const initialSaves = store.saveCalls.length
+
+  for (const hostTaskId of ["", 0, false]) {
+    await assert.rejects(
+      board.recordLaunchAdmission(admissionInput(launch, "admitted", { hostTaskId })),
+      exactLaunchError({
+        name: "TypeError",
+        message: "admitted launch requires a non-empty hostTaskId",
+      })
+    )
+  }
+  await assert.rejects(
+    board.recordLaunchAdmission(
+      admissionInput(launch, "admitted", { hostTaskId: "native-replacement" })
+    ),
+    exactLaunchError({
+      code: "LAUNCH_ATTEMPT_CONFLICT",
+      message: "A host-native ID cannot replace another launch identity",
+      jobId: launch.job.id,
+      attemptId: launch.attemptId,
+    })
+  )
+  assert.equal(store.saveCalls.length, initialSaves)
+  assert.equal(board.get(launch.job.id).launch.admission, "prepared")
+})
+
+test("admitted launch characterizes cancellation, rebinding, timestamps, and interrupt deduplication", async () => {
+  const { board, store, clock } = await openBoard()
+  const launch = await prepared(board, { binding: "host-assigned" })
+  clock.set(12_000)
+
+  const admitted = await board.recordLaunchAdmission(
+    admissionInput(launch, "admitted", {
+      hostTaskId: "native-session",
+      handoff: { state: "pending", intent: "cancel" },
+    })
+  )
+
+  assert.equal(admitted.interruptRequired, true)
+  assert.equal(admitted.job.hostTaskId, "native-session")
+  assert.equal(admitted.job.executionState, "cancelling")
+  assert.equal(admitted.job.cancelRequestedAt, 12_000)
+  assert.equal(admitted.job.terminalAt, undefined)
+  assert.equal(admitted.job.launch.admittedAt, 12_000)
+  assert.deepEqual(admitted.job.launch.handoff, { state: "pending", intent: "cancel" })
+  assert.equal(store.snapshot.jobs[0].launch.admittedAt, 12_000)
+
+  clock.set(13_000)
+  const repeated = await board.recordLaunchAdmission(
+    admissionInput(launch, "admitted", {
+      hostTaskId: "native-session",
+      handoff: { state: "pending", intent: "cancel" },
+    })
+  )
+  assert.equal(repeated.interruptRequired, false)
+  assert.equal(repeated.job.launch.admittedAt, 13_000)
+  assert.equal(repeated.job.cancelRequestedAt, 12_000)
+
+  const savesBefore = store.saveCalls.length
+  await assert.rejects(
+    board.recordLaunchAdmission(admissionInput(launch, "admitted", { hostTaskId: "native-other" })),
+    exactLaunchError({
+      code: "LAUNCH_ATTEMPT_CONFLICT",
+      message: "A host-native ID cannot replace another launch identity",
+      jobId: launch.job.id,
+      attemptId: launch.attemptId,
+    })
+  )
+  assert.equal(store.saveCalls.length, savesBefore)
+})
+
+test("admitted launch characterizes disposal terminal and notification transitions", async () => {
+  const { board, clock } = await openBoard()
+  const launch = await prepared(board, { binding: "host-assigned" })
+  clock.set(14_000)
+
+  const admitted = await board.recordLaunchAdmission(
+    admissionInput(launch, "admitted", {
+      hostTaskId: "native-session",
+      handoff: { state: "pending", intent: "dispose" },
+    })
+  )
+
+  assert.equal(admitted.interruptRequired, true)
+  assert.equal(admitted.job.executionState, "interrupted")
+  assert.equal(admitted.job.terminalAt, 14_000)
+  assert.equal(admitted.job.notificationState, "pending")
+
+  clock.set(15_000)
+  const repeated = await board.recordLaunchAdmission(
+    admissionInput(launch, "admitted", {
+      hostTaskId: "native-session",
+      handoff: { state: "pending", intent: "dispose" },
+    })
+  )
+  assert.equal(repeated.interruptRequired, false)
+  assert.equal(repeated.job.executionState, "interrupted")
+  assert.equal(repeated.job.terminalAt, 14_000)
+  assert.equal(repeated.job.notificationState, "pending")
+})
+
+test("unknown launch characterizes native-process defaults, handoff retention, and unchanged execution", async () => {
+  const { board } = await openBoard()
+  const launch = await prepared(board)
+  const notificationState = board.get(launch.job.id).notificationState
+
+  const unknown = await board.recordLaunchAdmission(
+    admissionInput(launch, "unknown", {
+      nativeProcess: "exited",
+      handoff: { state: "pending", intent: "cancel" },
+    })
+  )
+  assert.equal(unknown.interruptRequired, false)
+  assert.equal(unknown.job.launch.admission, "unknown")
+  assert.equal(unknown.job.launch.nativeProcess, "exited")
+  assert.deepEqual(unknown.job.launch.handoff, { state: "pending", intent: "cancel" })
+  assert.equal(unknown.job.executionState, "running")
+  assert.equal(unknown.job.notificationState, notificationState)
+  assert.equal(unknown.job.terminalAt, undefined)
+
+  const repeated = await board.recordLaunchAdmission(admissionInput(launch, "unknown"))
+  assert.equal(repeated.job.launch.nativeProcess, "unknown")
+  assert.deepEqual(repeated.job.launch.handoff, { state: "pending", intent: "cancel" })
+  assert.equal(repeated.job.executionState, "running")
+
+  const defaulted = await openBoard()
+  const defaultedLaunch = await prepared(defaulted.board)
+  const result = await defaulted.board.recordLaunchAdmission(
+    admissionInput(defaultedLaunch, "unknown")
+  )
+  assert.equal(result.job.launch.nativeProcess, "unknown")
+  assert.deepEqual(result.job.launch.handoff, { state: "unknown" })
+})
+
+test("failed-safe launch characterizes trusted evidence validation", async () => {
+  for (const evidence of [undefined, { ...FAILED_SAFE_EVIDENCE, creationError: "EACCES" }]) {
+    const { board, store } = await openBoard()
+    const launch = await prepared(board)
+    const savesBefore = store.saveCalls.length
+    await assert.rejects(
+      board.recordLaunchAdmission(admissionInput(launch, "failed-safe", { evidence })),
+      exactLaunchError({
+        code: "LAUNCH_NOT_FAILED_SAFE",
+        message:
+          "failed-safe requires structured ENOENT, no-spawn, no-creation, and no-artifact evidence",
+        jobId: launch.job.id,
+        attemptId: launch.attemptId,
+      })
+    )
+    assert.equal(store.saveCalls.length, savesBefore)
+    assert.equal(board.get(launch.job.id).launch.admission, "prepared")
+  }
+})
+
+test("failed-safe launch characterizes contradictory persisted reaping evidence", async () => {
+  const reapingCases = [
+    { schemaVersion: 1, direct: "exited", failedSafe: true, artifacts: {} },
+    {
+      schemaVersion: 1,
+      direct: "not_created",
+      failedSafe: true,
+      artifacts: { stdout: "a".repeat(64) },
+    },
+  ]
+
+  for (const reaping of reapingCases) {
+    const { board, store } = await openBoard()
+    const launch = await prepared(board)
+    await board.updateReaping(launch.job.id, reaping)
+    const savesBefore = store.saveCalls.length
+    await assert.rejects(
+      board.recordLaunchAdmission(admissionInput(launch, "failed-safe")),
+      exactLaunchError({
+        code: "LAUNCH_NOT_FAILED_SAFE",
+        message: "persisted reaping evidence contradicts the failed-safe claim",
+        jobId: launch.job.id,
+        attemptId: launch.attemptId,
+      })
+    )
+    assert.equal(store.saveCalls.length, savesBefore)
+    assert.equal(board.get(launch.job.id).launch.admission, "prepared")
+  }
+})
+
+test("failed-safe launch characterizes terminal, notification, error, and durable-write rules", async () => {
+  const { board, store, clock } = await openBoard()
+  const launch = await prepared(board)
+  clock.set(16_000)
+
+  const failed = await board.recordLaunchAdmission(admissionInput(launch, "failed-safe"))
+  const expectedError = {
+    code: "LAUNCH_NOT_CREATED",
+    message:
+      "The host proved no native process was created, so this attempt is failed-safe and is never restarted automatically",
+  }
+  assert.equal(failed.interruptRequired, false)
+  assert.equal(failed.job.executionState, "failed")
+  assert.equal(failed.job.notificationState, "pending")
+  assert.equal(failed.job.terminalAt, 16_000)
+  assert.equal(failed.job.updatedAt, 16_000)
+  assert.deepEqual(failed.job.error, expectedError)
+  assert.equal(failed.job.launch.admission, "failed-safe")
+  assert.equal(failed.job.launch.nativeProcess, "not_created")
+  assert.deepEqual(store.snapshot.jobs[0].error, expectedError)
+
+  clock.set(17_000)
+  const repeated = await board.recordLaunchAdmission(admissionInput(launch, "failed-safe"))
+  assert.equal(repeated.job.executionState, "failed")
+  assert.equal(repeated.job.notificationState, "pending")
+  assert.equal(repeated.job.terminalAt, 16_000)
+  assert.equal(repeated.job.updatedAt, 17_000)
+  assert.deepEqual(repeated.job.error, expectedError)
+
+  const late = await openBoard()
+  const lateLaunch = await prepared(late.board)
+  late.clock.set(18_000)
+  late.board.markTerminal(lateLaunch.job.id, { state: "cancelled" })
+  late.clock.set(19_000)
+  const lateResult = await late.board.recordLaunchAdmission(
+    admissionInput(lateLaunch, "failed-safe")
+  )
+  assert.equal(lateResult.job.executionState, "cancelled")
+  assert.equal(lateResult.job.notificationState, "pending")
+  assert.equal(lateResult.job.terminalAt, 18_000)
+  assert.equal(lateResult.job.updatedAt, 19_000)
+  assert.equal(lateResult.job.error, undefined)
+  assert.equal(lateResult.job.launch.admission, "failed-safe")
+})
 
 test("failed-safe not_created is idempotent for the same key and never restarts", async () => {
   const { board } = await openBoard()

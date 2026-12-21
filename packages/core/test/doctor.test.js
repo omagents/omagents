@@ -12,6 +12,7 @@ const {
   DOCTOR_STATUSES,
   createCommandVersionProbe,
   createFileBoardProbe,
+  normalizeMcpServerDefinition,
   redact,
   redactText,
   repairDoctor,
@@ -671,6 +672,267 @@ test("bounded process cancellation preserves its first reason when timeout follo
   )
   controller.abort(new Error("first cancellation"))
   await rejection
+})
+
+function invalidMcpDefinition(message) {
+  return (error) => {
+    assert.ok(error instanceof TypeError)
+    assert.equal(error.code, "INVALID_MCP_SERVER")
+    assert.equal(error.message, message)
+    return true
+  }
+}
+
+test("MCP normalization characterizes every validation diagnostic", () => {
+  const cases = [
+    {
+      label: "null definition",
+      definition: null,
+      message: "MCP server definition must be a plain object",
+    },
+    {
+      label: "array definition",
+      definition: [],
+      message: "MCP server definition must be a plain object",
+    },
+    {
+      label: "custom prototype definition",
+      definition: Object.create({}),
+      message: "MCP server definition must be a plain object",
+    },
+    {
+      label: "non-boolean enabled",
+      definition: { command: ["node"], enabled: "false" },
+      message: "MCP enabled must be a boolean",
+    },
+    {
+      label: "unknown type",
+      definition: { command: ["node"], type: "stdio" },
+      message: "MCP type must be local or remote",
+    },
+    {
+      label: "command and url",
+      definition: { command: ["node"], url: "https://example.test/mcp" },
+      message: "MCP server cannot declare both command and url",
+    },
+    {
+      label: "missing route",
+      definition: {},
+      message: "MCP server requires a local command or remote url",
+    },
+    {
+      label: "typed route-less override",
+      definition: { type: "local" },
+      options: { allowOverride: true },
+      message: "MCP server requires a local command or remote url",
+    },
+    {
+      label: "non-array args",
+      definition: { command: ["node"], args: "--verbose" },
+      message: "MCP args must be an array of strings",
+    },
+    {
+      label: "non-string arg",
+      definition: { command: ["node"], args: ["--verbose", 1] },
+      message: "MCP args must be an array of strings",
+    },
+    {
+      label: "args with array command",
+      definition: { command: ["node"], args: ["--verbose"] },
+      message: "MCP args are valid only with a string command",
+    },
+    {
+      label: "env and environment",
+      definition: { command: ["node"], env: {}, environment: {} },
+      message: "MCP server cannot declare both env and environment",
+    },
+    {
+      label: "non-object environment",
+      definition: { command: ["node"], env: [] },
+      message: "MCP environment must be an object",
+    },
+    {
+      label: "non-object headers",
+      definition: { url: "https://example.test/mcp", headers: [] },
+      message: "MCP headers must be an object",
+    },
+    {
+      label: "remote command",
+      definition: { type: "remote", command: ["node"] },
+      message: "A remote MCP server cannot have a command",
+    },
+    {
+      label: "local headers",
+      definition: { command: ["node"], headers: {} },
+      message: "A local MCP server cannot declare headers",
+    },
+    {
+      label: "empty command array",
+      definition: { command: [] },
+      message: "MCP local command must be a non-empty string array",
+    },
+    {
+      label: "blank command executable",
+      definition: { command: ["  "] },
+      message: "MCP local command must be a non-empty string array",
+    },
+    {
+      label: "non-string command part",
+      definition: { command: ["node", 1] },
+      message: "MCP local command must be a non-empty string array",
+    },
+    {
+      label: "string command without opt-in",
+      definition: { command: "node server.js" },
+      message: "MCP local command must be a non-empty string array",
+    },
+    {
+      label: "blank string command with opt-in",
+      definition: { command: "  " },
+      options: { allowStringCommand: true },
+      message: "MCP local command must not be empty",
+    },
+    {
+      label: "local url",
+      definition: { type: "local", url: "https://example.test/mcp" },
+      message: "A local MCP server cannot have a url",
+    },
+    {
+      label: "blank remote url",
+      definition: { url: "  " },
+      message: "MCP remote url must be a non-empty string",
+    },
+    {
+      label: "non-string remote url",
+      definition: { url: null },
+      message: "MCP remote url must be a non-empty string",
+    },
+    {
+      label: "remote args",
+      definition: { url: "https://example.test/mcp", args: [] },
+      message: "A remote MCP server cannot declare args or environment",
+    },
+    {
+      label: "remote env",
+      definition: { url: "https://example.test/mcp", env: {} },
+      message: "A remote MCP server cannot declare args or environment",
+    },
+    {
+      label: "remote environment",
+      definition: { url: "https://example.test/mcp", environment: {} },
+      message: "A remote MCP server cannot declare args or environment",
+    },
+  ]
+
+  for (const { label, definition, options, message } of cases) {
+    assert.throws(
+      () => normalizeMcpServerDefinition(definition, options),
+      invalidMcpDefinition(message),
+      label
+    )
+  }
+})
+
+test("MCP normalization characterizes local array commands and shared fields", () => {
+  const command = ["node", "server.js"]
+  const definition = {
+    enabled: false,
+    source: 17,
+    type: "local",
+    command,
+    environment: { TOKEN: "secret" },
+    oauth: { provider: "fixture" },
+    ignored: "not part of the route",
+  }
+
+  const normalized = normalizeMcpServerDefinition(definition)
+
+  assert.deepEqual(normalized, {
+    enabled: false,
+    source: "17",
+    type: "local",
+    command: ["node", "server.js"],
+    environment: { TOKEN: "secret" },
+    oauth: { provider: "fixture" },
+  })
+  assert.notEqual(normalized.command, command)
+  assert.deepEqual(command, ["node", "server.js"])
+})
+
+test("MCP normalization characterizes string commands, args, env, and source precedence", () => {
+  const normalized = normalizeMcpServerDefinition(
+    {
+      command: "node",
+      args: ["server.js", "--verbose"],
+      env: { TOKEN: "secret" },
+      oauth: null,
+      source: "definition-source",
+    },
+    { allowStringCommand: true, source: "explicit-source" }
+  )
+
+  assert.deepEqual(normalized, {
+    source: "explicit-source",
+    type: "local",
+    command: ["node", "server.js", "--verbose"],
+    environment: { TOKEN: "secret" },
+    oauth: null,
+  })
+})
+
+test("MCP normalization characterizes remote routes without trimming or extra fields", () => {
+  const normalized = normalizeMcpServerDefinition({
+    enabled: true,
+    source: 0,
+    url: "  https://example.test/mcp  ",
+    headers: { Authorization: "Bearer token" },
+    oauth: false,
+    ignored: true,
+  })
+
+  assert.deepEqual(normalized, {
+    enabled: true,
+    type: "remote",
+    url: "  https://example.test/mcp  ",
+    headers: { Authorization: "Bearer token" },
+    oauth: false,
+  })
+})
+
+test("MCP normalization characterizes route-less override fields and empty overrides", () => {
+  const args = ["--verbose"]
+  const normalized = normalizeMcpServerDefinition(
+    {
+      enabled: false,
+      source: 42,
+      args,
+      env: { TOKEN: "secret" },
+      headers: { "X-Fixture": "yes" },
+      oauth: { provider: "not-retained-without-a-route" },
+    },
+    { allowOverride: true }
+  )
+
+  assert.deepEqual(normalized, {
+    enabled: false,
+    source: "42",
+    args: ["--verbose"],
+    environment: { TOKEN: "secret" },
+    headers: { "X-Fixture": "yes" },
+  })
+  assert.notEqual(normalized.args, args)
+  assert.deepEqual(normalizeMcpServerDefinition({}, { allowOverride: true }), {})
+  assert.deepEqual(normalizeMcpServerDefinition({ environment: null }, { allowOverride: true }), {})
+  assert.deepEqual(normalizeMcpServerDefinition({}, { allowOverride: true, source: null }), {
+    source: null,
+  })
+})
+
+test("MCP normalization accepts null-prototype definitions and returns plain routes", () => {
+  const definition = Object.assign(Object.create(null), { command: ["node"] })
+  const normalized = normalizeMcpServerDefinition(definition)
+  assert.deepEqual(normalized, { type: "local", command: ["node"] })
+  assert.equal(Object.getPrototypeOf(normalized), Object.prototype)
 })
 
 test("malformed MCP server definitions cannot produce route health", async () => {
