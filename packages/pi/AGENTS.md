@@ -61,11 +61,12 @@ and `packages/core/AGENTS.md` first.
   A child that produces no outcome within `OMAGENTS_PI_TASK_TIMEOUT_MS` (default one
   hour; non-positive disables) is `failed` with `CHILD_TIMEOUT`: the deadline records
   the failure and sends `SIGTERM`, then `SIGKILL` five seconds later.
-- One durable writer per config directory: opening the Board claims
-  `omagents/job-board.lock`, published atomically from a temporary hard link, and then Core's profile tenure directory. Only both locks together make a durable owner, and they are released in reverse order after the queue drains; a tenure failure releases the legacy file immediately, so old and new Pi writers cannot each hold one lock and enter the durable path. A second
-  live Pi process keeps an in-memory Board for its own children and never reconciles
-  or writes the profile file. An unwritable config directory falls back to the same
-  in-memory Board instead of removing the Board. An unreadable or empty lock is held
+- One durable writer per config directory: the per-profile Board Service claims
+  `omagents/job-board.lock`, published atomically from a temporary hard link, and then Core's profile tenure directory. Only both locks together make a durable owner, and they are released in reverse order after the queue drains; a tenure failure releases the legacy file immediately, so old and new Pi writers cannot each hold one lock and enter the durable path. Every Pi process
+  connects to that service, so a second live Pi process shares the durable Board
+  instead of keeping an in-memory one. If the service cannot start or own the
+  profile — including an unwritable config directory — Pi keeps only its
+  instance-local, non-durable Board. An unreadable or empty lock is held
   for a short grace window before takeover. Every save re-reads the lock and refuses
   to write when it names another process, so a lost lock degrades that Board instead
   of clobbering the owner's file. Ownership compares host before PID, because a shared

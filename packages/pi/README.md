@@ -180,21 +180,21 @@ startup reconciliation never auto-wake. Wake acceptance is not acknowledgement.
   while descendant status stays `unknown`.
 - Cancellation sends `SIGTERM`, escalates to `SIGKILL` after five seconds, and stays
   `cancelling` until the child exits; cancellation admission alone is not `cancelled`.
-- The profile has one durable writer: opening the Board claims the legacy
+- The profile Board has one durable writer: the per-profile Board Service claims the legacy
   `omagents/job-board.lock` and then the Core `omagents/profile-tenure` directory, releasing
-  both in reverse order. A legacy lock whose owner is gone may be taken over, but that alone
-  never restores durability: a leftover or unreadable Core tenure leaves the Board read-only in
-  `recovery_required` until an operator confirms a quiescent maintenance window with every
-  writer stopped and explicitly clears the tenure. Deleting only `job-board.lock` is not
-  recovery. Every save re-reads the legacy compatibility lock and refuses to write when it
-  names another process, so a lost lock degrades that Board instead of overwriting the owner's
-  file. Core tenure loss is a separate recovery condition and is not re-verified on each save. The
-  claim is retried over a bounded window (about one second), so a second Pi started while the
-  first is still flushing or shutting down becomes the durable owner instead of degrading. The
-  durable writer is now the per-profile Board Service: additional Pi processes connect to it and
-  share the same Board, so a second terminal is a full participant rather than an in-memory
-  fallback. An unwritable config directory still fails closed: the service refuses to start and
-  Pi reports it through the footer chip and `/ps` instead of printing at startup.
+  both in reverse order. Every Pi process connects to that service, so a second terminal is a
+  full participant rather than an in-memory fallback. A legacy lock whose owner is gone may be
+  taken over, but that alone never restores durability: a leftover or unreadable Core tenure
+  leaves durable state read-only in `recovery_required` until an operator confirms a quiescent
+  maintenance window with every writer stopped and explicitly clears the tenure. Deleting only
+  `job-board.lock` is not recovery. Every durable save re-reads the legacy compatibility lock and
+  refuses to write when it names another process, so a lost lock degrades that Board instead of
+  overwriting the owner's file. Core tenure loss is a separate recovery condition and is not
+  re-verified on each save. The claim is retried over a bounded window (about one second), so a
+  second Pi started while the first is still flushing or shutting down becomes the durable owner
+  instead of degrading. When the service cannot start or own the profile, Pi keeps only an
+  instance-local, non-durable Board and reports it through the footer chip and `/ps` instead of
+  printing at startup.
 - A parent restart reconciles unfinished jobs to `interrupted`; OmAgents never
   reattaches to an old process or infers success.
 - Terminal outcomes are injected once and marked `injected`. Pi has no

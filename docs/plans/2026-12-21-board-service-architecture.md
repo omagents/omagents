@@ -9,6 +9,7 @@
 **Tech Stack:** Node.js ESM（Core 与各宿主）、本地 socket/named pipe RPC、POSIX `flock()` 与 Windows 等效内核锁（`LockFileEx`/命名互斥体）、现有 `JsonJobStore`/Board/tenure 语义。
 
 **Spec / 输入证据:**
+
 - Session：`~/.pi/agent/sessions/--home-duanhongyi-Sources-workflow--/2026-12-21T01-28-36-200Z_01a29636-fe67-769d-9710-4e597bc250de.jsonl`
 - 现有实现：`packages/pi/src/board.js`（非 owner → instance-local in-memory Board）、`AGENTS.md`（profile 单写者 tenure 契约）
 
@@ -66,6 +67,7 @@ Board Service（每个 OmAgents profile 一个）
 - 获得锁后再清理残留的 socket/pipe/锁文件，避免把“锁文件存在”误判为“service 存活”。
 
 意外关机处理：
+
 - 锁文件和 socket 文件可能仍在磁盘上，但内核锁已自动释放；
 - 下次启动仍能重新获得锁，随后清理残留文件并启动新 service。
 
@@ -93,16 +95,16 @@ Board Service（每个 OmAgents profile 一个）
 
 ## 4. 实施阶段（Task 拆分）
 
-- [ ] **Task 1 — Board Service 进程与 flock 内核锁**
+- [x] **Task 1 — Board Service 进程与 flock 内核锁**
   - 新增 `packages/core/src/board-service/`：service 进程模型、按需启动/复用、flock 内核锁（POSIX `flock()` + Windows 等效）、残留清理。
   - 测试：启动/复用、崩溃后锁自动释放与残留清理、并发启动仅一个 service 生效。
-- [ ] **Task 2 — 本地 RPC 与客户端接入**
+- [x] **Task 2 — 本地 RPC 与客户端接入**
   - 版本化 JSON-RPC over socket/named pipe；`parallel_status`、`cancel_task`、`read_artifact`、`research_*`、`lsp` 经 RPC；保持 `JobDto` 与授权边界。
   - 各宿主 adapter 从直接持有 Board 改为连接 Board Service；`JobBoard`/artifact/research 逻辑留在 service。
-- [ ] **Task 3 — 意外关机恢复与跨平台兼容**
+- [x] **Task 3 — 意外关机恢复与跨平台兼容**
   - 崩溃/`kill -9`/断电场景的锁自动释放、残留清理、效果 `unknown` 与 reconciliation。
   - POSIX `flock()` 与 Windows 等效实现的对抗测试；不启用未证明的平台路径。
-- [ ] **Task 4 — 迁移与完整验证**
+- [x] **Task 4 — 迁移与完整验证**
   - 现有 profile 单写者 → Board Service 的迁移路径与兼容（旧 `job-board.lock`/`profile-tenure` 处理）。
   - 完整 `release:check`（format、build、全测试、eval all、pack、packed、browser）。
 
@@ -123,4 +125,4 @@ Board Service（每个 OmAgents profile 一个）
 
 ---
 
-**本计划自所有者批准 Phase 4 及对应 Task 后实施；批准前不修改产品代码。**
+**状态：Tasks 1–4 已实施、独立验证并通过完整发布门；Pi、DSH、OpenCode 均经共享 Board Service。**

@@ -101,20 +101,20 @@ OpenCode, DSH, Pi는 간결한 가이드 라우팅과 현재 Board/상태 안내
 
 ## 주요 기능
 
-| 기능                        | 제공 내용                                                                                                                    |
-| :-------------------------- | :--------------------------------------------------------------------------------------------------------------------------- |
-| **Loop Engineering**        | 반복 skills를 위한 영구 작업 큐, 재시도, 검증 및 재개 가능한 상태                                                            |
-| **Superpowers**             | Brainstorming, TDD, 체계적 debugging, plan, code review, worktree 및 검증                                                    |
-| **Deep Research**           | 엄격한 예산의 `auto`/`quick`/`standard`/`deep` 모드, lease 기반 안전한 재개, 소스 기반 증거, 결정론적 audit 및 Jinja2 보고서 |
-| **Parallel Execution**      | OpenCode, DSH, Pi에서 공유 Core 실행 모델을 사용하는 호스트 네이티브 백그라운드 에이전트                                     |
-| **Durable Job Board**       | profile당 단일 writer, 범위 지정 `read_artifact` 접근, 타입화된 결과 식별자, 명시적 복구/미지원 상태                             |
-| **DSH Web Job Board**       | 네이티브 React 필터, 세부 정보, 알림 상태, 확인 기반 취소, 재연결 및 health 표시                                             |
-| **Pi 백그라운드 Subagents** | 실제 `pi` 자식 프로세스, 즉시 Job Board ID, 취소 escalation, 재시작 조정                                                     |
-| **내장 MCPs**               | agentmemory, codegraph, context7, websearch/keenable/youdotcom, github/grep_app                                              |
-| **Python Tooling**          | 영구 agent base와 온디맨드 project overlay를 제공하며 기존 project `.venv`를 수정하지 않음                                   |
-| **문서 및 Web 도구**        | MarkItDown 변환, OfficeCLI 문서, Playwright scraping                                                                         |
+| 기능                        | 제공 내용                                                                                                                              |
+| :-------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- |
+| **Loop Engineering**        | 반복 skills를 위한 영구 작업 큐, 재시도, 검증 및 재개 가능한 상태                                                                      |
+| **Superpowers**             | Brainstorming, TDD, 체계적 debugging, plan, code review, worktree 및 검증                                                              |
+| **Deep Research**           | 엄격한 예산의 `auto`/`quick`/`standard`/`deep` 모드, lease 기반 안전한 재개, 소스 기반 증거, 결정론적 audit 및 Jinja2 보고서           |
+| **Parallel Execution**      | OpenCode, DSH, Pi에서 공유 Core 실행 모델을 사용하는 호스트 네이티브 백그라운드 에이전트                                               |
+| **Durable Job Board**       | profile당 단일 writer, 범위 지정 `read_artifact` 접근, 타입화된 결과 식별자, 명시적 복구/미지원 상태                                   |
+| **DSH Web Job Board**       | 네이티브 React 필터, 세부 정보, 알림 상태, 확인 기반 취소, 재연결 및 health 표시                                                       |
+| **Pi 백그라운드 Subagents** | 실제 `pi` 자식 프로세스, 즉시 Job Board ID, 취소 escalation, 재시작 조정                                                               |
+| **내장 MCPs**               | agentmemory, codegraph, context7, websearch/keenable/youdotcom, github/grep_app                                                        |
+| **Python Tooling**          | 영구 agent base와 온디맨드 project overlay를 제공하며 기존 project `.venv`를 수정하지 않음                                             |
+| **문서 및 Web 도구**        | MarkItDown 변환, OfficeCLI 문서, Playwright scraping                                                                                   |
 | **Code Intelligence**       | 공유 네이티브 `lsp` 도구(Codex는 `mcp__lsp__lsp`), 미리보기 우선 편집, MCP를 통한 codegraph, grep fallback이 있는 AST 인식 검색/재작성 |
-| **Hyperplan 및 Refactor**   | 0-3명의 유용한 독립 reviewer를 선택하는 위험 적응형 plan review와 증거 기반 동작 보존 refactoring                            |
+| **Hyperplan 및 Refactor**   | 0-3명의 유용한 독립 reviewer를 선택하는 위험 적응형 plan review와 증거 기반 동작 보존 refactoring                                      |
 
 ## Python 환경
 
@@ -157,7 +157,7 @@ Pi는 신뢰된 research 경로를 네이티브 도구로도 노출합니다. `r
 
 ### Board 소유권과 범위 지정 결과
 
-영속 profile Board의 owner는 항상 하나이며 Core tenure 디렉터리로 획득합니다. tenure를 획득한 runtime이 영구 기록자입니다. profile별 Board Service가 DSH와 Pi를 위해 그 tenure를 보유하므로 같은 profile의 모든 DSH 또는 Pi 프로세스가 같은 영속 Board를 읽고 씁니다. DSH는 프로세스 내 profile 경로마다 참조 카운트 singleton 하나를 사용하므로 두 번째 loader는 경쟁하지 않고 같은 Board에 참여합니다. service가 시작하지 못하거나 profile을 소유하지 못하면 DSH는 fail closed로 동작합니다. 호스트 로컬 메모리 Board를 만들지 않고 영속화 health로 저하를 보고하며 Board와 Remote 작업을 사용할 수 없게 합니다. 자체 프로세스에서 소유권을 얻는 호스트(OpenCode)는 그곳의 영구 기록자입니다. tenure를 획득하지 못한 runtime은 자신의 unkeyed child를 위한 인스턴스 로컬 메모리 Board만 유지하고 유계 inline 결과를 반환합니다. 공유 Board 쓰기, 공유 artifact 쓰기나 GC, keyed/research 작업 시작은 하지 않습니다. 크래시, owner 파일을 읽을 수 없음, 소유권 불확실은 영속 상태를 읽기 전용 `recovery_required`로 만듭니다. 이 rollout에는 자동 stale lock/tenure 복구가 없습니다. 복구에는 모든 가능한 writer가 중지되었음을 operator가 확인한 유지보수 창에서 tenure를 명시적으로 지워야 합니다. Pi는 먼저 기존 `job-board.lock`을 획득한 뒤 같은 `profile-tenure` 디렉터리를 획득하고, 역순으로 해제합니다. 두 lock을 모두 보유할 때만 영구 기록자이며, 기존 lock만 삭제해도 tenure 실패 후 영속성이 복구되지 않습니다. 버전이 섞인 동시 writer는 모든 호스트에서 지원되지 않습니다.
+영속 profile Board의 owner는 항상 하나이며 Core tenure 디렉터리로 획득합니다. tenure를 획득한 runtime이 영구 기록자입니다. profile별 Board Service가 그 tenure를 보유하며 OpenCode·DSH·Pi의 유일한 영구 기록자이므로, 같은 profile의 모든 호스트 프로세스가 리비전 RPC 미러를 통해 같은 영속 Board를 읽고 씁니다. DSH는 프로세스 내 profile 경로마다 참조 카운트 singleton 하나를 사용하므로 두 번째 loader는 경쟁하지 않고 같은 Board에 참여합니다. service가 시작하지 못하거나 profile을 소유하지 못하면 OpenCode와 DSH는 fail closed로 동작합니다. 영속적으로 보이는 호스트 로컬 Board를 만들지 않고 영속화 health로 저하를 보고하며 Board와 Remote 작업을 사용할 수 없게 합니다. Pi는 자신의 unkeyed child를 위한 인스턴스 로컬 비영속 Board만 유지하고 유계 inline 결과를 반환합니다. 공유 Board 쓰기, 공유 artifact 쓰기나 GC, keyed/research 작업 시작은 하지 않습니다. 크래시, owner 파일을 읽을 수 없음, 소유권 불확실은 영속 상태를 읽기 전용 `recovery_required`로 만듭니다. 이 rollout에는 자동 stale lock/tenure 복구가 없습니다. 복구에는 모든 가능한 writer가 중지되었음을 operator가 확인한 유지보수 창에서 tenure를 명시적으로 지워야 합니다. service가 먼저 Pi의 기존 `job-board.lock`을 획득한 뒤 같은 `profile-tenure` 디렉터리를 획득하고 둘을 역순으로 해제합니다. 기존 lock만 삭제해도 tenure 실패 후 영속성이 복구되지 않습니다. 버전이 섞인 동시 writer는 모든 호스트에서 지원되지 않습니다.
 
 결과는 불투명 ID로 artifact를 참조할 수 있고 OpenCode·DSH·Pi에서는 `read_artifact`로 읽습니다. offset은 바이트 단위이며 한 번의 호출은 최대 64 KiB를 반환하고, 호출마다 job scope를 다시 확인하며, 없는 ID와 scope 밖 ID는 동일한 not-found를 반환합니다. 타입화된 결과는 content hash로 식별되므로 같은 summary의 다른 payload는 다시 전달되고 기존 summary가 덮어쓰지 않습니다. 최종 상태는 프로세스 트리 회수를 증명하지 않습니다. Pi는 직접 leader의 증거를 기록하고 descendant 상태는 `unknown`으로 유지합니다.
 
@@ -244,7 +244,7 @@ Pi 패키지는 `subagent`, `wait_for_jobs`, `parallel_status`, `cancel_task`, `
 
 `wait_for_jobs`는 현재 세션의 jobs를 기다리며 기본 제한 시간은 120000밀리초이고 `settled`, `timeout`, `aborted`, `no-active`를 반환합니다. 제한 시간 초과가 자식 작업의 실패를 뜻하지는 않습니다. Board 변경과 15초 heartbeat는 partial result로 도구 행을 갱신하며 이 갱신은 대화에 들어가지 않습니다. 결과 본문은 계속 Board note로 전달됩니다. 대기를 중단해도 자식은 취소되지 않습니다. 명시적 join에 사용하거나 TUI에서 턴을 끝내고 wake-on-idle이 워크플로를 재개하도록 할 수 있습니다. 네이티브 `agent_start`/`agent_settled`는 pending outcomes가 있는 유휴 TUI 부모에게만 중복 없는 경량 `omagents-board-wakeup` 하나를 보냅니다. 여기에는 별칭과 상태만 있고 결과 본문은 없습니다. 바쁘거나 대기 중인 부모는 일반 Board note를 사용하며 비TUI 세션과 시작 조정은 자동으로 깨우지 않습니다. `sleep` 폴링은 항상 금지됩니다.
 
-실제 자식 프로세스 결과가 완료를 결정하며 비활성 상태만으로 작업이 완료되지 않습니다. 자식이 명시적인 `OMAGENTS_PI_TASK_TIMEOUT_MS` 기한(기본 1시간, 0 이하는 비활성) 안에 결과를 내지 않으면 `CHILD_TIMEOUT` 실패로 기록합니다. 기한에는 `SIGTERM`이, 5초 후에는 `SIGKILL`이 실행됩니다. 취소 역시 `SIGTERM` 후 5초 뒤 `SIGKILL`로 escalate하며 자식이 종료될 때까지 `cancelling` 상태를 유지합니다. 취소 접수만으로 `cancelled`가 되지는 않습니다. profile마다 영구 기록자는 하나뿐입니다. Job Board를 열면 먼저 기존 `omagents/job-board.lock`을 획득하고 Core의 `omagents/profile-tenure` 디렉터리를 획득하며, 둘을 역순으로 해제합니다. 기존 lock은 소유자가 사라진 경우 인계될 수 있지만 그것만으로 영속성이 복구되지는 않습니다. 남아 있거나 읽을 수 없는 Core tenure가 있으면 모든 writer가 중지된 정지 유지보수 창을 operator가 확인하고 tenure를 명시적으로 지울 때까지 Board는 읽기 전용 `recovery_required`로 유지됩니다. `job-board.lock`만 삭제하는 것은 복구가 아닙니다. 두 lock을 모두 보유하지 않는 두 번째 실행 중 Pi 프로세스는 자신의 job만 메모리 Board로 다루고 profile 파일을 조정하거나 덮어쓰지 않습니다. config 디렉터리에 쓸 수 없으면 동일한 메모리 Board로 폴백합니다. 부모 재시작은 미완료 job을 `interrupted`로 조정합니다. OmAgents는 이전 프로세스에 다시 연결하거나 성공을 추론하지 않습니다. Pi에는 acknowledgement 경계가 없으므로 종료 결과는 한 번만 주입되고 `injected`로 유지됩니다. `parallel_status`가 권위 있는 전체 읽기입니다.
+실제 자식 프로세스 결과가 완료를 결정하며 비활성 상태만으로 작업이 완료되지 않습니다. 자식이 명시적인 `OMAGENTS_PI_TASK_TIMEOUT_MS` 기한(기본 1시간, 0 이하는 비활성) 안에 결과를 내지 않으면 `CHILD_TIMEOUT` 실패로 기록합니다. 기한에는 `SIGTERM`이, 5초 후에는 `SIGKILL`이 실행됩니다. 취소 역시 `SIGTERM` 후 5초 뒤 `SIGKILL`로 escalate하며 자식이 종료될 때까지 `cancelling` 상태를 유지합니다. 취소 접수만으로 `cancelled`가 되지는 않습니다. profile Board는 profile별 Board Service가 소유합니다. service가 먼저 기존 `omagents/job-board.lock`을 획득하고 Core의 `omagents/profile-tenure` 디렉터리를 획득하며, 둘을 역순으로 해제합니다. 기존 lock은 소유자가 사라진 경우 인계될 수 있지만 그것만으로 영속성이 복구되지는 않습니다. 남아 있거나 읽을 수 없는 Core tenure가 있으면 모든 writer가 중지된 정지 유지보수 창을 operator가 확인하고 tenure를 명시적으로 지울 때까지 Board는 읽기 전용 `recovery_required`로 유지됩니다. `job-board.lock`만 삭제하는 것은 복구가 아닙니다. 두 번째 실행 중 Pi 프로세스는 같은 service에 연결해 영속 Board를 공유합니다. service가 시작하지 못하거나 profile을 소유하지 못하면 Pi는 자신의 job만 인스턴스 로컬 비영속 Board로 다룹니다. 부모 재시작은 미완료 job을 `interrupted`로 조정합니다. OmAgents는 이전 프로세스에 다시 연결하거나 성공을 추론하지 않습니다. Pi에는 acknowledgement 경계가 없으므로 종료 결과는 한 번만 주입되고 `injected`로 유지됩니다. `parallel_status`가 권위 있는 전체 읽기입니다.
 
 ## 아키텍처
 

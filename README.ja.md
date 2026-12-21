@@ -101,20 +101,20 @@ OpenCode、DSH、Piは、コンパクトなガイド付きルーティングと�
 
 ## 主な機能
 
-| 機能                        | 内容                                                                                                                             |
-| :-------------------------- | :------------------------------------------------------------------------------------------------------------------------------- |
-| **Loop Engineering**        | 反復skills向けの永続タスクキュー、retry、検証、再開可能な状態                                                                    |
-| **Superpowers**             | Brainstorming、TDD、体系的debugging、plan、code review、worktree、検証                                                           |
-| **Deep Research**           | 厳密な予算の`auto`/`quick`/`standard`/`deep`モード、leaseによる安全な再開、ソース裏付けのある証拠、決定論的audit、Jinja2レポート |
-| **Parallel Execution**      | OpenCode、DSH、Piで共有Core実行モデルを使うホストネイティブbackground agents                                                     |
+| 機能                        | 内容                                                                                                                                   |
+| :-------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- |
+| **Loop Engineering**        | 反復skills向けの永続タスクキュー、retry、検証、再開可能な状態                                                                          |
+| **Superpowers**             | Brainstorming、TDD、体系的debugging、plan、code review、worktree、検証                                                                 |
+| **Deep Research**           | 厳密な予算の`auto`/`quick`/`standard`/`deep`モード、leaseによる安全な再開、ソース裏付けのある証拠、決定論的audit、Jinja2レポート       |
+| **Parallel Execution**      | OpenCode、DSH、Piで共有Core実行モデルを使うホストネイティブbackground agents                                                           |
 | **Durable Job Board**       | profileごとに単一writer、スコープ付き`read_artifact`アクセス、typed result同一性、明示的なrecovery/unsupported状態                     |
-| **DSH Web Job Board**       | ネイティブReactのフィルター、詳細、通知状態、確認付きキャンセル、再接続、health表示                                              |
-| **Pi Background Subagents** | 実際の`pi`子プロセス、即時のJob Board ID、キャンセル昇格、再起動照合                                                             |
-| **組み込みMCPs**            | agentmemory、codegraph、context7、websearch/keenable/youdotcom、github/grep_app                                                  |
-| **Python Tooling**          | 永続agent baseとオンデマンドproject overlay。既存project `.venv`は変更しません                                                   |
-| **文書・Webツール**         | MarkItDown変換、OfficeCLI文書、Playwright scraping                                                                               |
+| **DSH Web Job Board**       | ネイティブReactのフィルター、詳細、通知状態、確認付きキャンセル、再接続、health表示                                                    |
+| **Pi Background Subagents** | 実際の`pi`子プロセス、即時のJob Board ID、キャンセル昇格、再起動照合                                                                   |
+| **組み込みMCPs**            | agentmemory、codegraph、context7、websearch/keenable/youdotcom、github/grep_app                                                        |
+| **Python Tooling**          | 永続agent baseとオンデマンドproject overlay。既存project `.venv`は変更しません                                                         |
+| **文書・Webツール**         | MarkItDown変換、OfficeCLI文書、Playwright scraping                                                                                     |
 | **Code Intelligence**       | 共有のネイティブ`lsp`ツール（Codexは`mcp__lsp__lsp`）、プレビュー優先編集、MCP経由のcodegraph、grepフォールバック付きAST検索・書き換え |
-| **HyperplanとRefactor**     | 0-3人の有用な独立reviewerを選ぶリスク適応型plan reviewと、証拠に基づく挙動保持refactoring                                        |
+| **HyperplanとRefactor**     | 0-3人の有用な独立reviewerを選ぶリスク適応型plan reviewと、証拠に基づく挙動保持refactoring                                              |
 
 ## Python環境
 
@@ -157,7 +157,7 @@ Piは信頼済みresearch経路をネイティブツールとしても公開し�
 
 ### Boardの所有権とスコープ付き結果
 
-永続profile Boardのownerは常に1つで、Core tenureディレクトリとして取得します。tenureを取得したruntimeが永続ライターです。profileごとのBoard ServiceがDSHとPiのためにそのtenureを保持するため、同じprofile上のすべてのDSHまたはPiプロセスが同じ永続Boardを読み書きします。DSHはプロセス内のprofileパスごとに参照カウント付きsingletonを1つ使うため、2番目のloaderは競合せず同じBoardに参加します。serviceが起動できない、またはprofileを所有できない場合、DSHはfail closedで動作します。ホストローカルのメモリBoardを作らず、永続化healthで劣化を報告し、BoardとRemoteの操作を利用不可にします。自身のプロセス内で所有権を取得するホスト（OpenCode）はそこで永続ライターです。tenureを取得できなかったruntimeは、自身のunkeyed child用にインスタンスローカルのメモリBoardだけを保持し、有界のinline結果を返します。共有Boardへの書き込み、共有artifactの書き込みやGC、keyed/research作業の開始は行いません。クラッシュ、ownerファイルが読めない場合、所有権が不明な場合は、永続状態は読み取り専用の`recovery_required`になります。このrolloutには自動のstale lock/tenure回復はありません。回復には、すべての可能性のあるwriterが停止したことをoperatorが確認したメンテナンスウィンドウでtenureを明示的にクリアする必要があります。Piはまず従来の`job-board.lock`を取得し、次に同じ`profile-tenure`ディレクトリを取得し、逆順に解放します。両方のlockを保持する場合だけが永続ライターで、従来lockだけを削除してもtenure失敗後の永続性は回復しません。混在バージョンの同時writerはどのホストでもサポートされません。
+永続profile Boardのownerは常に1つで、Core tenureディレクトリとして取得します。tenureを取得したruntimeが永続ライターです。profileごとのBoard Serviceがそのtenureを保持し、OpenCode・DSH・Piの唯一の永続ライターであるため、同じprofile上のすべてのホストプロセスがリビジョン付きRPCミラーを通じて同じ永続Boardを読み書きします。DSHはプロセス内のprofileパスごとに参照カウント付きsingletonを1つ使うため、2番目のloaderは競合せず同じBoardに参加します。serviceが起動できない、またはprofileを所有できない場合、OpenCodeとDSHはfail closedで動作します。永続的に見えるホストローカルBoardを作らず、永続化healthで劣化を報告し、BoardとRemoteの操作を利用不可にします。Piは自身のunkeyed child用にインスタンスローカルの非永続Boardだけを保持し、有界のinline結果を返します。共有Boardへの書き込み、共有artifactの書き込みやGC、keyed/research作業の開始は行いません。クラッシュ、ownerファイルが読めない場合、所有権が不明な場合は、永続状態は読み取り専用の`recovery_required`になります。このrolloutには自動のstale lock/tenure回復はありません。回復には、すべての可能性のあるwriterが停止したことをoperatorが確認したメンテナンスウィンドウでtenureを明示的にクリアする必要があります。serviceがまずPiの従来`job-board.lock`を取得し、次に同じ`profile-tenure`ディレクトリを取得して両方を逆順に解放します。従来lockだけを削除してもtenure失敗後の永続性は回復しません。混在バージョンの同時writerはどのホストでもサポートされません。
 
 結果は不透明IDでartifactを参照でき、OpenCode・DSH・Piでは`read_artifact`で読み取ります。offsetはバイト単位で、1回の呼び出しは最大64 KiB、呼び出しごとにjob scopeを再確認し、存在しないIDとscope外のIDは同じnot-foundを返します。typed resultはcontent hashで識別されるため、同じsummaryで異なるpayloadは再配信され、従来のsummaryが上書きすることはありません。終端状態はプロセスツリーの回収を証明しません。Piは直接leaderの証拠を記録し、descendantの状態は`unknown`のままです。
 
@@ -244,7 +244,7 @@ Piパッケージは`subagent`、`wait_for_jobs`、`parallel_status`、`cancel_t
 
 `wait_for_jobs`は現在のセッションのjobsを待機し、既定のタイムアウトは120000ミリ秒で、`settled`、`timeout`、`aborted`、`no-active`を返します。タイムアウトは子タスクの失敗ではありません。Boardの変化と15秒のheartbeatがpartial resultでツール行を更新しますが、それらは会話に入らず、結果本文は引き続きBoard noteで配信されます。待機を中止しても子プロセスはキャンセルされません。明示的なjoinに使うことも、TUIでターンを終了してwake-on-idleにワークフローの再開を任せることもできます。ネイティブの`agent_start`/`agent_settled`は、pending outcomesがあるアイドル状態のTUI親にだけ、重複しない軽量な`omagents-board-wakeup`を1件送ります。内容はエイリアスと状態だけで結果本文は含みません。busyまたは待機中の親は通常のBoard noteを使い、非TUIと起動時の照合では自動wakeしません。`sleep`ポーリングは常に禁止です。
 
-実際の子プロセスの結果が完了を決定し、無活動だけでタスクが完了になることはありません。子プロセスが明示的な`OMAGENTS_PI_TASK_TIMEOUT_MS`の期限（既定は1時間、0以下で無効）以内に結果を出さない場合は`CHILD_TIMEOUT`の失敗として記録されます。期限で`SIGTERM`を送り、5秒後に`SIGKILL`を送ります。キャンセルは`SIGTERM`を送り、5秒後に`SIGKILL`へ昇格し、子プロセスが終了するまで`cancelling`のままです。受理だけでは`cancelled`になりません。profileごとに永続ライターは1つだけです。Job Boardを開くとまず従来の`omagents/job-board.lock`を取得し、次にCoreの`omagents/profile-tenure`ディレクトリを取得し、両方を逆順に解放します。従来lockは所有者が消えた場合に引き継がれることがありますが、それだけでは永続性は回復しません。残存または読み取れないCore tenureがある場合、すべてのwriterが停止した静止メンテナンスウィンドウをoperatorが確認してtenureを明示的にクリアするまで、Boardは読み取り専用の`recovery_required`のままです。`job-board.lock`だけを削除しても回復ではありません。両方のlockを保持しない2つ目の稼働中Piプロセスは、自分のjobだけをメモリ上のBoardで扱い、profileファイルを照合も上書きもしません。configディレクトリに書き込めない場合は同じメモリ上のBoardにフォールバックします。親の再起動は未完了jobを`interrupted`に照合します。OmAgentsは古いプロセスへ再接続したり、成功を推測したりしません。Piにはacknowledgement境界がないため、終端結果は一度だけ注入され`injected`のままです。`parallel_status`が権威ある完全な読み取り手段です。
+実際の子プロセスの結果が完了を決定し、無活動だけでタスクが完了になることはありません。子プロセスが明示的な`OMAGENTS_PI_TASK_TIMEOUT_MS`の期限（既定は1時間、0以下で無効）以内に結果を出さない場合は`CHILD_TIMEOUT`の失敗として記録されます。期限で`SIGTERM`を送り、5秒後に`SIGKILL`を送ります。キャンセルは`SIGTERM`を送り、5秒後に`SIGKILL`へ昇格し、子プロセスが終了するまで`cancelling`のままです。受理だけでは`cancelled`になりません。profile BoardはprofileごとのBoard Serviceが所有します。serviceがまず従来の`omagents/job-board.lock`を取得し、次にCoreの`omagents/profile-tenure`ディレクトリを取得し、両方を逆順に解放します。従来lockは所有者が消えた場合に引き継がれることがありますが、それだけでは永続性は回復しません。残存または読み取れないCore tenureがある場合、すべてのwriterが停止した静止メンテナンスウィンドウをoperatorが確認してtenureを明示的にクリアするまで、Boardは読み取り専用の`recovery_required`のままです。`job-board.lock`だけを削除しても回復ではありません。2つ目の稼働中Piプロセスは同じserviceに接続して永続Boardを共有します。serviceが起動できない、またはprofileを所有できない場合、Piは自分のjobだけをインスタンスローカルの非永続Boardで扱います。親の再起動は未完了jobを`interrupted`に照合します。OmAgentsは古いプロセスへ再接続したり、成功を推測したりしません。Piにはacknowledgement境界がないため、終端結果は一度だけ注入され`injected`のままです。`parallel_status`が権威ある完全な読み取り手段です。
 
 ## アーキテクチャ
 

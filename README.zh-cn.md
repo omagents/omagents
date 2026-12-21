@@ -101,20 +101,20 @@ OpenCode、DSH 和 Pi 在保留紧凑引导路由以及当前 Board/状态指引
 
 ## 核心特性
 
-| 功能                      | 提供的能力                                                                                                   |
-| :------------------------ | :----------------------------------------------------------------------------------------------------------- |
-| **Loop Engineering**      | 为迭代 skills 提供持久任务队列、重试、验证和可恢复状态                                                       |
-| **Superpowers**           | Brainstorming、TDD、系统化调试、计划、代码审查、worktrees 和验证                                             |
-| **Deep Research**         | 有硬性预算的 `auto`/`quick`/`standard`/`deep` 模式、lease 安全恢复、来源支撑的证据、确定性审计和 Jinja2 报告 |
-| **Parallel Execution**    | 在 OpenCode、DSH 和 Pi 上通过共享 Core 执行模型使用宿主原生后台 agents                                       |
-| **持久 Job Board**        | 每个 profile 单一 writer、受限 `read_artifact` 访问、类型化结果身份，以及显式的恢复/不支持状态               |
-| **DSH Web Job Board**     | 原生 React 筛选、详情、通知状态、确认取消、重连和健康状态显示                                                |
-| **Pi 后台 Subagents**     | 真实 `pi` 子进程、即时 Job Board ID、取消升级和重启核对                                                      |
-| **内置 MCPs**             | agentmemory、codegraph、context7、websearch/keenable/youdotcom 和 github/grep_app                            |
-| **Python 工具链**         | 持久 agent base 和按需项目 overlay，不修改已有项目 `.venv`                                                   |
-| **文档与 Web 工具**       | MarkItDown 转换、OfficeCLI 文档和 Playwright 抓取                                                            |
+| 功能                      | 提供的能力                                                                                                                       |
+| :------------------------ | :------------------------------------------------------------------------------------------------------------------------------- |
+| **Loop Engineering**      | 为迭代 skills 提供持久任务队列、重试、验证和可恢复状态                                                                           |
+| **Superpowers**           | Brainstorming、TDD、系统化调试、计划、代码审查、worktrees 和验证                                                                 |
+| **Deep Research**         | 有硬性预算的 `auto`/`quick`/`standard`/`deep` 模式、lease 安全恢复、来源支撑的证据、确定性审计和 Jinja2 报告                     |
+| **Parallel Execution**    | 在 OpenCode、DSH 和 Pi 上通过共享 Core 执行模型使用宿主原生后台 agents                                                           |
+| **持久 Job Board**        | 每个 profile 单一 writer、受限 `read_artifact` 访问、类型化结果身份，以及显式的恢复/不支持状态                                   |
+| **DSH Web Job Board**     | 原生 React 筛选、详情、通知状态、确认取消、重连和健康状态显示                                                                    |
+| **Pi 后台 Subagents**     | 真实 `pi` 子进程、即时 Job Board ID、取消升级和重启核对                                                                          |
+| **内置 MCPs**             | agentmemory、codegraph、context7、websearch/keenable/youdotcom 和 github/grep_app                                                |
+| **Python 工具链**         | 持久 agent base 和按需项目 overlay，不修改已有项目 `.venv`                                                                       |
+| **文档与 Web 工具**       | MarkItDown 转换、OfficeCLI 文档和 Playwright 抓取                                                                                |
 | **Code Intelligence**     | 共享原生 `lsp` 工具（Codex 为 `mcp__lsp__lsp`），先预览后应用编辑，通过 MCP 使用 codegraph，以及带 grep 回退的 AST 感知搜索/重写 |
-| **Hyperplan 与 Refactor** | 风险自适应计划审查（0-3 个有价值的独立 reviewer）和证据约束的行为保持重构                                    |
+| **Hyperplan 与 Refactor** | 风险自适应计划审查（0-3 个有价值的独立 reviewer）和证据约束的行为保持重构                                                        |
 
 ## Python 环境
 
@@ -157,7 +157,7 @@ Pi 还将受信任的研究路径暴露为原生工具：`research_create_run` �
 
 ### Board 所有权与受限结果
 
-每个持久化 profile Board 只有一个 owner，通过 Core tenure 目录获取。获得该 tenure 的 runtime 是持久写入者。每个 profile 的 Board Service 为 DSH 和 Pi 持有该 tenure，因此同一 profile 上的所有 DSH 或 Pi 进程读写同一个持久化 Board；DSH 在同一进程内对每个 profile 路径使用一个带引用计数的 singleton，因此第二个 loader 会加入同一 Board 而不是争用。当该 service 无法启动或无法拥有 profile 时，DSH 失败关闭：不创建宿主本地的内存 Board，通过持久化健康状况报告降级，并使 Board 与 Remote 操作不可用。仍在自身进程内获取所有权的宿主（OpenCode）在那里就是持久写入者；未能获取 tenure 的 runtime 仅保留实例本地的内存 Board 来运行 unkeyed 子任务，并返回有界 inline 结果；它不会写入共享 Board、写入或回收共享工件，也不会启动 keyed 或 research 工作。崩溃、owner 文件不可读或所有权不确定时，持久状态保持只读并进入 `recovery_required`；本次 rollout 不支持自动接管陈旧锁或陈旧 tenure。恢复需要在所有可能的 writer 都已停止的、由操作者确认的维护窗口内显式清除 tenure。Pi 先获取旧的 `job-board.lock`，再获取同一个 `profile-tenure` 目录，并按相反顺序释放；只有同时持有两把锁才是持久写入者，仅删除旧锁绝不能在 tenure 失败后恢复持久性。所有宿主都不支持混版本并发 writer。
+每个持久化 profile Board 只有一个 owner，通过 Core tenure 目录获取。获得该 tenure 的 runtime 是持久写入者。每个 profile 的 Board Service 持有该 tenure，是 OpenCode、DSH 和 Pi 的唯一持久写入者，因此同一 profile 上的所有宿主进程都通过带版本的 RPC 镜像读写同一个持久化 Board；DSH 在同一进程内对每个 profile 路径使用一个带引用计数的 singleton，因此第二个 loader 会加入同一 Board 而不是争用。当该 service 无法启动或无法拥有 profile 时，OpenCode 和 DSH 失败关闭：不创建看似持久的宿主本地 Board，通过持久化健康状况报告降级，并使 Board 与 Remote 操作不可用；Pi 仅保留实例本地的非持久 Board 来运行自己的 unkeyed 子任务并返回有界 inline 结果，它不会写入共享 Board、写入或回收共享工件，也不会启动 keyed 或 research 工作。崩溃、owner 文件不可读或所有权不确定时，持久状态保持只读并进入 `recovery_required`；本次 rollout 不支持自动接管陈旧锁或陈旧 tenure。恢复需要在所有可能的 writer 都已停止的、由操作者确认的维护窗口内显式清除 tenure。该 service 先获取 Pi 旧的 `job-board.lock`，再获取同一个 `profile-tenure` 目录，并按相反顺序释放两者，仅删除旧锁绝不能在 tenure 失败后恢复持久性。所有宿主都不支持混版本并发 writer。
 
 结果可以通过不透明 ID 引用工件，OpenCode、DSH 和 Pi 通过 `read_artifact` 读取：偏移按字节计算，单次调用最多返回 64 KiB，每次调用都重新检查 job scope，缺失与越界 ID 返回相同的 not-found。类型化结果由 content hash 标识，因此相同 summary 的不同 payload 会再次投递，旧版 summary 也永远不会覆盖它。终态并不证明进程树已被回收：Pi 记录直接 leader 的证据，并将后代状态保持为 `unknown`。
 
@@ -244,7 +244,7 @@ Pi 软件包注册 `subagent`、`wait_for_jobs`、`parallel_status`、`cancel_ta
 
 `wait_for_jobs` 会等待当前会话的后台任务，默认超时为 120000 毫秒，并返回 `settled`、`timeout`、`aborted` 或 `no-active`；超时不代表子任务失败。Board 变化和 15 秒心跳通过 partial result 更新工具行，这些更新不会进入对话；结果正文仍由 Board note 投递。中止等待绝不会取消子任务。需要同步点时可显式调用它，也可以在 TUI 中结束回合，由 wake-on-idle 恢复工作流。原生 `agent_start`/`agent_settled` 只向有待处理结果的空闲 TUI 父会话发送一次去重后的轻量 `omagents-board-wakeup`，其中只有别名和状态，没有结果正文。忙碌或正在等待的父会话继续使用普通 Board note；非 TUI 会话和启动核对不会自动唤醒。始终禁止 `sleep` 轮询。
 
-实际子进程结果决定任务是否完成，空闲本身绝不会把任务标记为完成。若子进程在显式的 `OMAGENTS_PI_TASK_TIMEOUT_MS` 截止时间（默认一小时，非正值禁用）内没有产生结果，则记录为 `CHILD_TIMEOUT` 失败：截止时间发送 `SIGTERM`，五秒后再发送 `SIGKILL`。取消会发送 `SIGTERM`，五秒后升级为 `SIGKILL`，并在子进程退出前保持 `cancelling`；仅接受取消请求并不等于 `cancelled`。每个 profile 只有一个持久写入者：打开 Job Board 时先占用旧的 `omagents/job-board.lock`，再占用 Core 的 `omagents/profile-tenure` 目录，并按相反顺序释放两者。旧的锁在持有者消失后可能被接管，但这本身绝不恢复持久性：遗留或不可读的 Core tenure 会让 Board 保持只读并进入 `recovery_required`，直到操作者在所有 writer 停止的静止维护窗口内确认并显式清除 tenure；仅删除 `job-board.lock` 不是恢复。未同时持有两把锁的第二个仍在运行的 Pi 进程只为自己的任务维护内存 Board，不会核对或覆盖 profile 文件。若 config 目录不可写，则同样回退到内存 Board。父进程重启会将未完成任务核对为 `interrupted`；OmAgents 绝不会重新附着旧进程或推断成功。Pi 没有确认边界，因此终态结果只注入一次并保持 `injected`；`parallel_status` 是权威完整读取接口。
+实际子进程结果决定任务是否完成，空闲本身绝不会把任务标记为完成。若子进程在显式的 `OMAGENTS_PI_TASK_TIMEOUT_MS` 截止时间（默认一小时，非正值禁用）内没有产生结果，则记录为 `CHILD_TIMEOUT` 失败：截止时间发送 `SIGTERM`，五秒后再发送 `SIGKILL`。取消会发送 `SIGTERM`，五秒后升级为 `SIGKILL`，并在子进程退出前保持 `cancelling`；仅接受取消请求并不等于 `cancelled`。profile Board 由每 profile 的 Board Service 拥有：它先占用旧的 `omagents/job-board.lock`，再占用 Core 的 `omagents/profile-tenure` 目录，并按相反顺序释放两者。旧的锁在持有者消失后可能被接管，但这本身绝不恢复持久性：遗留或不可读的 Core tenure 会让 Board 保持只读并进入 `recovery_required`，直到操作者在所有 writer 停止的静止维护窗口内确认并显式清除 tenure；仅删除 `job-board.lock` 不是恢复。第二个仍在运行的 Pi 进程会连接同一个 service 并共享持久 Board；若 service 无法启动或无法拥有 profile，Pi 只为自己的任务维护实例本地的非持久 Board。父进程重启会将未完成任务核对为 `interrupted`；OmAgents 绝不会重新附着旧进程或推断成功。Pi 没有确认边界，因此终态结果只注入一次并保持 `injected`；`parallel_status` 是权威完整读取接口。
 
 ## 架构
 
