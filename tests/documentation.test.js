@@ -1636,3 +1636,36 @@ test("DSH publish allowlist documentation includes the doctor bin surface", () =
     assert.ok(text.includes("`dist/`, `bin/`, and `cordis.patch.yml`"), file)
   }
 })
+
+test("root AGENTS pins the technical-debt prevention rules and their enforcement", () => {
+  const text = read("AGENTS.md")
+  assert.ok(text.includes("## Technical-Debt Prevention Rules"))
+  for (const required of [
+    "One authoritative contract per surface",
+    "Every workspace's authored sources must be inside the root gates",
+    "No floating runtime dependency",
+    "Every long-lived child process declares its lifetime, environment, and teardown",
+    "Liveness comes from a kernel lock, never from a file's existence",
+    "Complexity is ratcheted on named hotspots",
+    "The public surface is a budget",
+    "Release preparation is a transaction",
+    "explicitly semantics-changing",
+    "Test through the boundary you ship, and await async boundaries",
+    "Platform support is declared, not inferred",
+    "Docs are part of the contract",
+    "Blocked work is recorded with evidence, never forced",
+    "No unrequested files, scripts, or scope",
+  ]) {
+    assert.ok(text.includes(required), `AGENTS.md must state: ${required}`)
+  }
+  // A rule without a named enforcing mechanism is aspirational, not a rule.
+  for (const mechanism of [
+    "tests/format-coverage.test.js",
+    "packages/core/test/board-service-platform.test.js",
+    "tests/architecture-governance.test.js",
+    "tests/release-workflow.test.js",
+    "tests/documentation.test.js",
+  ]) {
+    assert.ok(text.includes(mechanism), `AGENTS.md must name the enforcing mechanism ${mechanism}`)
+  }
+})

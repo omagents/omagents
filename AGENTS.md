@@ -142,7 +142,7 @@ export default { id: "omagents", server: OmagentsPlugin, setup: setupV2 }
 
 No `@opencode/plugin` import — the descriptor is a plain object, keeping the package dependency-free and loadable by both runtimes.
 
-**Self-repo dedup guard:** when OpenCode runs inside the OmAgents source repo itself, the repo's `.opencode/plugins/*.js` are auto-discovered as project plugins *on top of* any globally-installed `@omagents/omagents`. The published (node_modules) copy detects this (project `package.json` name + project-local `.opencode/plugins/index.js`, walking up from `ctx.location.directory` on V2 / `ctx.directory` on V1) and yields, so the local working-tree checkout is the single active copy. Never remove this guard — without it everything registers twice in this repo. Note: `opencode plugin list` is a static inventory of *loadable* modules and still lists all entries (npm + local + parallel-engine); the guard only prevents the npm copy's `setup()`/`server()` from activating. (Project `opencode.json` with `"plugin": []` does NOT disable globally-configured plugins — the arrays merge — so a config-level fix is not possible.)
+**Self-repo dedup guard:** when OpenCode runs inside the OmAgents source repo itself, the repo's `.opencode/plugins/*.js` are auto-discovered as project plugins _on top of_ any globally-installed `@omagents/omagents`. The published (node_modules) copy detects this (project `package.json` name + project-local `.opencode/plugins/index.js`, walking up from `ctx.location.directory` on V2 / `ctx.directory` on V1) and yields, so the local working-tree checkout is the single active copy. Never remove this guard — without it everything registers twice in this repo. Note: `opencode plugin list` is a static inventory of _loadable_ modules and still lists all entries (npm + local + parallel-engine); the guard only prevents the npm copy's `setup()`/`server()` from activating. (Project `opencode.json` with `"plugin": []` does NOT disable globally-configured plugins — the arrays merge — so a config-level fix is not possible.)
 
 On load the plugin:
 
@@ -154,6 +154,7 @@ On load the plugin:
 6. **Inject PATH** via shell hook: venv bin + skill script dirs + existing PATH (deduped)
 
 Key variables:
+
 - `getCorePaths()` = Core `root`, `skillsDir`, `superpowersDir`, `hooksDir`, `mcpCatalogPath`, `searchProxyDir`, and `searchProxyEntry`, resolved from `import.meta.url` and Core's own dependency resolver. Superpowers explicitly prefers the real workspace/app-hoisted installation, falls back to Core's bundled nested dependency, and stays stable across prepack/postpack cleanup. Only `superpowersDir` is optional and becomes `null` when that dependency is absent; other asset failures remain visible
 - `SKILLS_DIR` = `getCorePaths().skillsDir` in the OpenCode adapter
 - `AGENT_VENV` / `AGENT_VENV_BIN` = persistent base path and its platform-specific executable directory, defined in `packages/core/hooks/python-env.js`
@@ -269,16 +270,16 @@ In `auto`, Core resolves an absolute local `websearch` command to `mcp-servers/s
 
 Explicit `youcom` registers `youdotcom` with optional `YDC_API_KEY`: keyed `https://api.you.com/mcp` uses `Authorization: Bearer <YDC_API_KEY>`, while keyless `https://api.you.com/mcp/free` sends no Authorization header and needs no OAuth flow. The [official You.com MCP documentation](https://you.com/docs/agents/mcp-server#choose-your-setup) advertises 100 queries/day for keyless use; keyless does not imply anonymous traffic or no provider logging. On You.com attempts, `you-search` forwards `query` and maps `maxResults` to `count`, while `you-extract` receives only `url`. Unsupported `objective` and `maxCharacters` are omitted only for that attempt without query rewriting or local response truncation.
 
-| MCP | Type | Config |
-|-----|------|--------|
-| `agentmemory` | local | `npx -y @agentmemory/mcp@0.9.38` |
-| `codegraph` | local | `npx -y @colbymchenry/codegraph@1.6.7 serve --mcp` |
-| `context7` | local | `npx -y @upstash/context7-mcp@4.9.15` (optional `CONTEXT7_API_KEY` for higher rate limits) |
-| `websearch` | local in `auto`; remote in explicit `exa` | Auto: `node <absolute search-proxy/index.mjs>` with only configured Exa/Keenable/You.com keys. Explicit Exa: `https://mcp.exa.ai/mcp` (anonymous; `x-api-key` when `EXA_API_KEY` is set) |
-| `keenable` | remote | Only with explicit `keenable`: `https://api.keenable.ai/mcp` with `X-API-Key` when `KEENABLE_API_KEY` is set, otherwise keyless `https://api.keenable.ai/mcp-public` |
-| `youdotcom` | remote | Only with explicit `youcom`: keyed `https://api.you.com/mcp` with `Authorization: Bearer <YDC_API_KEY>`, otherwise keyless `https://api.you.com/mcp/free` with no Authorization header |
-| `github` | remote | `https://api.githubcopilot.com/mcp/` (requires `GITHUB_TOKEN`) |
-| `grep_app` | remote | `https://mcp.grep.app` (fallback when no `GITHUB_TOKEN`) |
+| MCP           | Type                                      | Config                                                                                                                                                                                   |
+| ------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agentmemory` | local                                     | `npx -y @agentmemory/mcp@0.9.38`                                                                                                                                                         |
+| `codegraph`   | local                                     | `npx -y @colbymchenry/codegraph@1.6.7 serve --mcp`                                                                                                                                       |
+| `context7`    | local                                     | `npx -y @upstash/context7-mcp@4.9.15` (optional `CONTEXT7_API_KEY` for higher rate limits)                                                                                               |
+| `websearch`   | local in `auto`; remote in explicit `exa` | Auto: `node <absolute search-proxy/index.mjs>` with only configured Exa/Keenable/You.com keys. Explicit Exa: `https://mcp.exa.ai/mcp` (anonymous; `x-api-key` when `EXA_API_KEY` is set) |
+| `keenable`    | remote                                    | Only with explicit `keenable`: `https://api.keenable.ai/mcp` with `X-API-Key` when `KEENABLE_API_KEY` is set, otherwise keyless `https://api.keenable.ai/mcp-public`                     |
+| `youdotcom`   | remote                                    | Only with explicit `youcom`: keyed `https://api.you.com/mcp` with `Authorization: Bearer <YDC_API_KEY>`, otherwise keyless `https://api.you.com/mcp/free` with no Authorization header   |
+| `github`      | remote                                    | `https://api.githubcopilot.com/mcp/` (requires `GITHUB_TOKEN`)                                                                                                                           |
+| `grep_app`    | remote                                    | `https://mcp.grep.app` (fallback when no `GITHUB_TOKEN`)                                                                                                                                 |
 
 Core dependency maintainers own the three exact runtime `npx` pins. A pin update requires read-only `npm view` evidence, real local initialize/`tools/list` handshakes, an offline repeat from the seeded cache, full unit/format gates, and offline packed verification; update every host expectation in the same change. Do not float or remove a pin without an explicit documented risk acceptance and owner.
 
@@ -288,24 +289,24 @@ On the V2 path, local servers are registered with `timeout: { startup: 180s }` (
 
 ### OmAgents Skills (16)
 
-| Skill | Description | Has scripts? | Has agents/? | Loop? |
-|-------|-------------|-------------|-------------|-------|
-| `deep-research` | Multi-source iterative research with items x fields, gap detection, Jinja2 reports | Yes (pipeline + canonical path layout) | Yes | Yes (run-scoped loop_engine + gap loop) |
-| `privilege-escalation` | Classify non-interactive privileged-command failures and approved terminal/authentication fallbacks | No | Yes | No |
-| `agents-python-tools` | Route Python tooling to `~/.venvs/omagents` | No | Yes | No |
-| `markitdown-converter` | Extract local PDF/DOCX/PPTX/EPUB/MSG documents into Markdown for reading | Yes | Yes | No |
-| `officecli` | Create, inspect, proofread, and modify Office documents (.docx, .xlsx, .pptx) via officecli | No | No | No |
-| `playwright-web-scraping` | Browser-rendered web navigation, extraction, cookies, and screenshots when native static tools are insufficient | Yes | Yes | No |
-| `init-deep` | Sparse validated AGENTS.md deltas with deterministic fingerprint and staleness checks | Yes (fingerprint + `--check`) | Yes | No (validation manifest) |
-| `remove-ai-slops` | Evidence-based cleanup with deterministic/model/manual change classes and risk gates | No | Yes | Optional (large campaigns via loop_engine) |
-| `remove-deadcode` | Evidence-led dead-code removal with reachability, approval, and fail-closed verification | No | Yes | Optional (large campaigns via loop_engine) |
-| `github-triage` | Read-only issue classification followed by separately approved, verified mutations | No | Yes | No (optional approved mutation manifest) |
-| `tech-debt-audit` | Read-only technical-debt assessment with independent collectors and versioned findings | No | Yes | No (collector/findings checkpoints) |
-| `ast-grep` | Installed ast-grep CLI syntax-tree search and reviewed structural rewrites with grep search fallback | No | Yes | No |
-| `work-with-pr` | Compound or mutating GitHub PR workflows through native GitHub tools | No | Yes | No |
-| `pre-publish-review` | Invoke project-declared release gates and side-effect-free publication plans without publishing | No | Yes | No |
-| `hyperplan` | Risk-adaptive plan review with an evidence map and 0-3 useful independent reviewers | No | Yes | No |
-| `refactor` | Behavior-preserving typed findings, risk-aware edits, and fail-closed verification | No | Yes | Optional (large campaigns via loop_engine) |
+| Skill                     | Description                                                                                                     | Has scripts?                           | Has agents/? | Loop?                                      |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------- | ------------ | ------------------------------------------ |
+| `deep-research`           | Multi-source iterative research with items x fields, gap detection, Jinja2 reports                              | Yes (pipeline + canonical path layout) | Yes          | Yes (run-scoped loop_engine + gap loop)    |
+| `privilege-escalation`    | Classify non-interactive privileged-command failures and approved terminal/authentication fallbacks             | No                                     | Yes          | No                                         |
+| `agents-python-tools`     | Route Python tooling to `~/.venvs/omagents`                                                                     | No                                     | Yes          | No                                         |
+| `markitdown-converter`    | Extract local PDF/DOCX/PPTX/EPUB/MSG documents into Markdown for reading                                        | Yes                                    | Yes          | No                                         |
+| `officecli`               | Create, inspect, proofread, and modify Office documents (.docx, .xlsx, .pptx) via officecli                     | No                                     | No           | No                                         |
+| `playwright-web-scraping` | Browser-rendered web navigation, extraction, cookies, and screenshots when native static tools are insufficient | Yes                                    | Yes          | No                                         |
+| `init-deep`               | Sparse validated AGENTS.md deltas with deterministic fingerprint and staleness checks                           | Yes (fingerprint + `--check`)          | Yes          | No (validation manifest)                   |
+| `remove-ai-slops`         | Evidence-based cleanup with deterministic/model/manual change classes and risk gates                            | No                                     | Yes          | Optional (large campaigns via loop_engine) |
+| `remove-deadcode`         | Evidence-led dead-code removal with reachability, approval, and fail-closed verification                        | No                                     | Yes          | Optional (large campaigns via loop_engine) |
+| `github-triage`           | Read-only issue classification followed by separately approved, verified mutations                              | No                                     | Yes          | No (optional approved mutation manifest)   |
+| `tech-debt-audit`         | Read-only technical-debt assessment with independent collectors and versioned findings                          | No                                     | Yes          | No (collector/findings checkpoints)        |
+| `ast-grep`                | Installed ast-grep CLI syntax-tree search and reviewed structural rewrites with grep search fallback            | No                                     | Yes          | No                                         |
+| `work-with-pr`            | Compound or mutating GitHub PR workflows through native GitHub tools                                            | No                                     | Yes          | No                                         |
+| `pre-publish-review`      | Invoke project-declared release gates and side-effect-free publication plans without publishing                 | No                                     | Yes          | No                                         |
+| `hyperplan`               | Risk-adaptive plan review with an evidence map and 0-3 useful independent reviewers                             | No                                     | Yes          | No                                         |
+| `refactor`                | Behavior-preserving typed findings, risk-aware edits, and fail-closed verification                              | No                                     | Yes          | Optional (large campaigns via loop_engine) |
 
 ### Superpowers Skills (15, bundled via dependency)
 
@@ -355,16 +356,16 @@ For those campaigns, the loop engine provides a durable task queue stored in `.o
 
 **Commands:**
 
-| Command | Usage |
-|---------|-------|
-| `init <skill> '<tasks_json>'` | Initialize task queue |
-| `next <skill>` | Get next pending task (outputs JSON or `null`) |
-| `complete <skill> <id> [result]` | Mark task complete |
-| `fail <skill> <id> [error]` | Mark task failed (retries up to 3 times, then blocked) |
-| `status <skill>` | Print stats (total/completed/pending/blocked) |
-| `summary <skill>` | Print full task list with icons |
-| `reset <skill>` | Clear task queue |
-| `add <skill> '<task_json>'` | Add a task to existing queue |
+| Command                          | Usage                                                  |
+| -------------------------------- | ------------------------------------------------------ |
+| `init <skill> '<tasks_json>'`    | Initialize task queue                                  |
+| `next <skill>`                   | Get next pending task (outputs JSON or `null`)         |
+| `complete <skill> <id> [result]` | Mark task complete                                     |
+| `fail <skill> <id> [error]`      | Mark task failed (retries up to 3 times, then blocked) |
+| `status <skill>`                 | Print stats (total/completed/pending/blocked)          |
+| `summary <skill>`                | Print full task list with icons                        |
+| `reset <skill>`                  | Clear task queue                                       |
+| `add <skill> '<task_json>'`      | Add a task to existing queue                           |
 
 **Task state machine:** `pending` -> (execute) -> `completed` (success) or `pending`/retry (fail, attempts < 3) or `blocked` (fail, attempts >= 3)
 
@@ -443,62 +444,107 @@ Use the aligned release automation and final gate when implementing a release; d
 
 ## Dependencies
 
-| Dependency | Type | Version |
-|-----------|------|---------|
-| `superpowers` | git (pinned to commit) | 7.0.2 (`22f0b46`) |
-| `vscode-jsonrpc` / `vscode-languageserver-protocol` | Core production | 10.0.2 / 3.18.7 |
-| `prettier` | dev | ^3.10.3 |
-| `ajv` | dev | ^8.20.0 |
-| `typescript-language-server` | dev/test fixture | 6.1.0 |
-| `typescript-v6` / `typescript-v7` | dev/test aliases | 6.0.3 / 7.1.2 |
+| Dependency                                          | Type                   | Version           |
+| --------------------------------------------------- | ---------------------- | ----------------- |
+| `superpowers`                                       | git (pinned to commit) | 7.0.2 (`22f0b46`) |
+| `vscode-jsonrpc` / `vscode-languageserver-protocol` | Core production        | 10.0.2 / 3.18.7   |
+| `prettier`                                          | dev                    | ^3.10.3           |
+| `ajv`                                               | dev                    | ^8.20.0           |
+| `typescript-language-server`                        | dev/test fixture       | 6.1.0             |
+| `typescript-v6` / `typescript-v7`                   | dev/test aliases       | 6.0.3 / 7.1.2     |
 
 **superpowers is pinned to a specific commit** to prevent breaking changes from upstream main branch. Core owns both the dependency and `bundledDependencies` entry in `packages/core/package.json`; host packages resolve its plugin and skills through `getCorePaths()`. Core's `prepack` script materializes that pinned installed dependency into ignored `packages/core/node_modules/` so workspace `npm pack` includes it, and `postpack` removes only the marked materialized copy; never commit a duplicate Superpowers source tree. To update, change the commit SHA there, run `npm install`, and verify. Note: superpowers >= 6.4 exports a V2 descriptor object as `default`; the V1 plugin function is `default.server` (also the named export `SuperpowersPlugin`). `loadSuperpowers()` in `packages/opencode/src/index.js` handles both shapes.
 
 ## Version History
 
-| Version | Tag | Key changes |
-|---------|-----|-------------|
-| 0.24.0 | v0.24.0 | Quiet Pi startup with an on-demand diagnostics channel, profile-ownership claim retry, self-healing Python venvs, mkdir-claimed profile recovery (Windows race), OpenCode 1.x frozen with an enforced 2027-05-01 removal date, clean-room reuse regressions wired into `npm test`, dead export surface removed |
-| 0.23.0 | v0.23.0 | Local Markdown web fetch in the built-in Search Proxy (`mcp__websearch__fetch` reads the URL itself); search keeps the Exa → Keenable → You.com fallback |
-| 0.22.0 | v0.22.0 | Single-writer profile tenure and scoped result artifacts, typed results and launch admission, bounded Pi child supervision, trusted Deep Research dispatch, shared LSP engine with preview-first secure edits, Pi async waits and wake-on-idle |
-| 0.1.0 | - | Initial release |
-| 0.1.1 | - | Scoped package, bundle superpowers, OIDC auto-publish |
-| 0.1.2 | v0.1.2 | OIDC trusted publishing fix |
-| 0.1.3 | - | Node 24, CI upgrades |
-| 0.1.4 | v0.1.4 | Version bump |
-| 0.2.1 | v0.2.1 | Loop engine, 12 new skills, Job Board persistence + isolation, compaction hook, multilingual README, project governance |
-| 0.9.0 | v0.9.0 | superpowers 6.1.1 -> 6.4.2 (V2 export compat fix), prettier ^3.9.9, lock file sync |
-| 0.9.1 | v0.9.1 | Fix: move OpenCode setup script out of auto-discovered `.opencode/plugins/` (startup crash in this repo); gitignore host-generated SDK artifacts |
-| 0.9.2 | v0.9.2 | Fix: package `main` back to plugin entry — CLI wrapper as `main` made `opencode run` exit(1) on plugin load (0.7.0–0.9.1) |
-| 0.10.0 | v0.10.0 | OpenCode 2.x support: dual V1/V2 plugin entry (`{ id, server, setup }`), V2 wiring for skills/MCPs/tools/hooks, parallel engine on native `subagent` tool, hook idempotency fixes |
-| 0.10.1 | v0.10.1 | Fix: self-repo dedup guard — published package yields to the repo's local checkout when running inside this repo |
-| 0.11.0 | v0.11.0 | Local-first MCP registration: context7 always local (`@upstash/context7-mcp`), websearch local (`exa-mcp-server`) when `EXA_API_KEY` is set |
-| 0.11.1 | v0.11.1 | Fix: V2 local MCP servers get `timeout: { startup: 180s }` (cold npx cache exceeded the host startup timeout, killing the download mid-way so every startup failed); doctor skill stdio probes no longer hang |
-| 0.12.0 | v0.12.0 | Persistent Python base + on-demand project overlays, shared OpenCode/Codex provisioning, project-only pip, overlay diagnostics and regression coverage |
-| 0.13.0 | v0.13.0 | Deep Research deliverable/state separation, run-scoped queues, legacy compatibility, path/input hardening |
-| 0.13.1 | v0.13.1 | Websearch always hosted Exa MCP; anonymous by default, `x-api-key` authentication when configured |
-| 0.14.0 | v0.14.0 | Shared Core, standalone Codex installer, complete DSH Host/Web Client, coordinated four-host release automation |
-| 0.14.1 | v0.14.1 | DSH 0.2.2-rc.3 compatibility: aligned rc.3 dependencies, root-insert bundle row, native `mcpManager` waiting, activation name resolution and parent-scoped cancellation |
-| 0.14.2 | v0.14.2 | OpenCode 2.3 native `subagent` compatibility, DSH plugin discovery metadata, longer npm registry propagation confirmation |
-| 0.15.0 | v0.15.0 | Superpowers documentation roots flattened from `docs/superpowers` to `docs`, unified OpenCode V2 skill registration |
-| 0.16.0 | v0.16.0 | Automatic local Search MCP Proxy with Exa → Keenable → You.com fallback, explicit You.com provider, and three-host research integration |
-| 0.16.1 | v0.16.1 | Process-scoped Exa deprioritization after fallback-eligible failures, with Keenable → You.com → Exa routing until Proxy recreation |
-| 0.16.2 | v0.16.2 | Superpowers 6.4.2 -> 7.0.2 (brainstorming rewrite, compaction/generate bootstrap parity, SDD helper hardening); no host code changes required |
-| 0.16.3 | v0.16.3 | OpenCode installer defaults built-in websearch off (`--keep-websearch` opts out; explicit websearch settings preserved; applies to already-installed plugins) |
-| 0.17.0 | v0.17.0 | `privilege-escalation` skill (19th OmAgents, 34 total): probe-first `sudo -n` → `pkexec --disable-internal-agent` → `run0` → `doas` chain for TTY-less root commands |
-| 0.17.1 | v0.17.1 | Fix: privilege-escalation decision tree uses `doas -n` (non-interactive) instead of bare `doas`; test pins the tree line |
-| 0.18.0 | v0.18.0 | OpenCode 2.4 audit: V2 Code Mode tool mapping (`tools.<server>.<tool>`), Search Proxy MCP protocol negotiation, Codex skills catalog budget default, DSH 0.2.2-rc.5 dependency alignment |
-| 0.18.4 | v0.18.4 | Windows transient-sharing retry for atomic loop-engine and deep-research state replacement |
-| 0.21.3 | v0.21.3 | Pi Board notes stay at the request tail so a Board update keeps the cached history prefix; five-language prompt-cache compatibility table; all five packages aligned |
-| 0.21.2 | v0.21.2 | Pi package gallery metadata (`pi.image`/`pi.video`), cover and 30-second demo, refreshed Pi README and launch kit; all five packages aligned |
-| 0.21.1 | v0.21.1 | Pi skips materializing skills already provided by higher-priority user or trusted-project skill directories, eliminating `[Skill warnings]` name collisions |
-| 0.21.0 | v0.21.0 | Pi fifth host with a native lazy skill catalog, real background `pi` child sessions and Core Job Board, compact routing contract, first-use Python, and five-package release alignment |
-| 0.20.0 | v0.20.0 | DSH 0.3 host line with lazy skill providers, on-demand MCP tool loading, resident Superpowers routing contract, and first-use Python provisioning; Codex multi-agent schema fixes; OpenCode V2 Board recovery; Search Proxy non-text content validation |
-| 0.19.0 | v0.19.0 | Durable Job Board v2 Core and inactive OpenCode V2 candidate adapter with exact acknowledgement, recovery, checkpoints, and released-host activation gates |
-| 0.18.5 | v0.18.5 | DSH commit-confirmed notifications, OpenCode independent Board part, V2 cache-experiment harness, Board-anchor de-hardcoding, and cache-probe CI coverage |
-| 0.18.3 | v0.18.3 | Stale packed clean-room pruning, bounded/coalesced persistence diagnostics, and complete JSONC installer parsing |
-| 0.18.2 | v0.18.2 | Windows junction/symlink physical parent traversal: component-wise resolution prevents lexical-parent plan overwrites and preserves internal-storage rejection |
-| 0.18.1 | v0.18.1 | Deep Research P0 state/data safety: locked atomic queues, exact layout recovery, evidence-backed completion, fail-closed helper/output handling, recoverable pre/gap scheduling, and shared snapshot validation |
+| Version | Tag     | Key changes                                                                                                                                                                                                                                                                                                    |
+| ------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0.24.0  | v0.24.0 | Quiet Pi startup with an on-demand diagnostics channel, profile-ownership claim retry, self-healing Python venvs, mkdir-claimed profile recovery (Windows race), OpenCode 1.x frozen with an enforced 2027-05-01 removal date, clean-room reuse regressions wired into `npm test`, dead export surface removed |
+| 0.23.0  | v0.23.0 | Local Markdown web fetch in the built-in Search Proxy (`mcp__websearch__fetch` reads the URL itself); search keeps the Exa → Keenable → You.com fallback                                                                                                                                                       |
+| 0.22.0  | v0.22.0 | Single-writer profile tenure and scoped result artifacts, typed results and launch admission, bounded Pi child supervision, trusted Deep Research dispatch, shared LSP engine with preview-first secure edits, Pi async waits and wake-on-idle                                                                 |
+| 0.1.0   | -       | Initial release                                                                                                                                                                                                                                                                                                |
+| 0.1.1   | -       | Scoped package, bundle superpowers, OIDC auto-publish                                                                                                                                                                                                                                                          |
+| 0.1.2   | v0.1.2  | OIDC trusted publishing fix                                                                                                                                                                                                                                                                                    |
+| 0.1.3   | -       | Node 24, CI upgrades                                                                                                                                                                                                                                                                                           |
+| 0.1.4   | v0.1.4  | Version bump                                                                                                                                                                                                                                                                                                   |
+| 0.2.1   | v0.2.1  | Loop engine, 12 new skills, Job Board persistence + isolation, compaction hook, multilingual README, project governance                                                                                                                                                                                        |
+| 0.9.0   | v0.9.0  | superpowers 6.1.1 -> 6.4.2 (V2 export compat fix), prettier ^3.9.9, lock file sync                                                                                                                                                                                                                             |
+| 0.9.1   | v0.9.1  | Fix: move OpenCode setup script out of auto-discovered `.opencode/plugins/` (startup crash in this repo); gitignore host-generated SDK artifacts                                                                                                                                                               |
+| 0.9.2   | v0.9.2  | Fix: package `main` back to plugin entry — CLI wrapper as `main` made `opencode run` exit(1) on plugin load (0.7.0–0.9.1)                                                                                                                                                                                      |
+| 0.10.0  | v0.10.0 | OpenCode 2.x support: dual V1/V2 plugin entry (`{ id, server, setup }`), V2 wiring for skills/MCPs/tools/hooks, parallel engine on native `subagent` tool, hook idempotency fixes                                                                                                                              |
+| 0.10.1  | v0.10.1 | Fix: self-repo dedup guard — published package yields to the repo's local checkout when running inside this repo                                                                                                                                                                                               |
+| 0.11.0  | v0.11.0 | Local-first MCP registration: context7 always local (`@upstash/context7-mcp`), websearch local (`exa-mcp-server`) when `EXA_API_KEY` is set                                                                                                                                                                    |
+| 0.11.1  | v0.11.1 | Fix: V2 local MCP servers get `timeout: { startup: 180s }` (cold npx cache exceeded the host startup timeout, killing the download mid-way so every startup failed); doctor skill stdio probes no longer hang                                                                                                  |
+| 0.12.0  | v0.12.0 | Persistent Python base + on-demand project overlays, shared OpenCode/Codex provisioning, project-only pip, overlay diagnostics and regression coverage                                                                                                                                                         |
+| 0.13.0  | v0.13.0 | Deep Research deliverable/state separation, run-scoped queues, legacy compatibility, path/input hardening                                                                                                                                                                                                      |
+| 0.13.1  | v0.13.1 | Websearch always hosted Exa MCP; anonymous by default, `x-api-key` authentication when configured                                                                                                                                                                                                              |
+| 0.14.0  | v0.14.0 | Shared Core, standalone Codex installer, complete DSH Host/Web Client, coordinated four-host release automation                                                                                                                                                                                                |
+| 0.14.1  | v0.14.1 | DSH 0.2.2-rc.3 compatibility: aligned rc.3 dependencies, root-insert bundle row, native `mcpManager` waiting, activation name resolution and parent-scoped cancellation                                                                                                                                        |
+| 0.14.2  | v0.14.2 | OpenCode 2.3 native `subagent` compatibility, DSH plugin discovery metadata, longer npm registry propagation confirmation                                                                                                                                                                                      |
+| 0.15.0  | v0.15.0 | Superpowers documentation roots flattened from `docs/superpowers` to `docs`, unified OpenCode V2 skill registration                                                                                                                                                                                            |
+| 0.16.0  | v0.16.0 | Automatic local Search MCP Proxy with Exa → Keenable → You.com fallback, explicit You.com provider, and three-host research integration                                                                                                                                                                        |
+| 0.16.1  | v0.16.1 | Process-scoped Exa deprioritization after fallback-eligible failures, with Keenable → You.com → Exa routing until Proxy recreation                                                                                                                                                                             |
+| 0.16.2  | v0.16.2 | Superpowers 6.4.2 -> 7.0.2 (brainstorming rewrite, compaction/generate bootstrap parity, SDD helper hardening); no host code changes required                                                                                                                                                                  |
+| 0.16.3  | v0.16.3 | OpenCode installer defaults built-in websearch off (`--keep-websearch` opts out; explicit websearch settings preserved; applies to already-installed plugins)                                                                                                                                                  |
+| 0.17.0  | v0.17.0 | `privilege-escalation` skill (19th OmAgents, 34 total): probe-first `sudo -n` → `pkexec --disable-internal-agent` → `run0` → `doas` chain for TTY-less root commands                                                                                                                                           |
+| 0.17.1  | v0.17.1 | Fix: privilege-escalation decision tree uses `doas -n` (non-interactive) instead of bare `doas`; test pins the tree line                                                                                                                                                                                       |
+| 0.18.0  | v0.18.0 | OpenCode 2.4 audit: V2 Code Mode tool mapping (`tools.<server>.<tool>`), Search Proxy MCP protocol negotiation, Codex skills catalog budget default, DSH 0.2.2-rc.5 dependency alignment                                                                                                                       |
+| 0.18.4  | v0.18.4 | Windows transient-sharing retry for atomic loop-engine and deep-research state replacement                                                                                                                                                                                                                     |
+| 0.21.3  | v0.21.3 | Pi Board notes stay at the request tail so a Board update keeps the cached history prefix; five-language prompt-cache compatibility table; all five packages aligned                                                                                                                                           |
+| 0.21.2  | v0.21.2 | Pi package gallery metadata (`pi.image`/`pi.video`), cover and 30-second demo, refreshed Pi README and launch kit; all five packages aligned                                                                                                                                                                   |
+| 0.21.1  | v0.21.1 | Pi skips materializing skills already provided by higher-priority user or trusted-project skill directories, eliminating `[Skill warnings]` name collisions                                                                                                                                                    |
+| 0.21.0  | v0.21.0 | Pi fifth host with a native lazy skill catalog, real background `pi` child sessions and Core Job Board, compact routing contract, first-use Python, and five-package release alignment                                                                                                                         |
+| 0.20.0  | v0.20.0 | DSH 0.3 host line with lazy skill providers, on-demand MCP tool loading, resident Superpowers routing contract, and first-use Python provisioning; Codex multi-agent schema fixes; OpenCode V2 Board recovery; Search Proxy non-text content validation                                                        |
+| 0.19.0  | v0.19.0 | Durable Job Board v2 Core and inactive OpenCode V2 candidate adapter with exact acknowledgement, recovery, checkpoints, and released-host activation gates                                                                                                                                                     |
+| 0.18.5  | v0.18.5 | DSH commit-confirmed notifications, OpenCode independent Board part, V2 cache-experiment harness, Board-anchor de-hardcoding, and cache-probe CI coverage                                                                                                                                                      |
+| 0.18.3  | v0.18.3 | Stale packed clean-room pruning, bounded/coalesced persistence diagnostics, and complete JSONC installer parsing                                                                                                                                                                                               |
+| 0.18.2  | v0.18.2 | Windows junction/symlink physical parent traversal: component-wise resolution prevents lexical-parent plan overwrites and preserves internal-storage rejection                                                                                                                                                 |
+| 0.18.1  | v0.18.1 | Deep Research P0 state/data safety: locked atomic queues, exact layout recovery, evidence-backed completion, fail-closed helper/output handling, recoverable pre/gap scheduling, and shared snapshot validation                                                                                                |
+
+## Technical-Debt Prevention Rules
+
+These rules exist because each of them was violated once and produced real debt. Every rule names the mechanism that enforces it; a rule without one is aspirational and does not belong here.
+
+1. **One authoritative contract per surface.** Never maintain a versioned JSON schema and a hand-written validator side by side. Derive one from the other (a declarative table plus a derived schema) and keep a differential test over the full input corpus. The LSP request contract had drifted in 31 places before this rule existed.
+   - Enforced by `packages/core/test/lsp-request-contract.test.js`, `packages/core/test/lsp-request-schema.test.js`, and the governance contract differential.
+
+2. **Every workspace's authored sources must be inside the root gates.** Format/static globs are data, not prose: adding a workspace must fail the gate until its sources are covered. DSH's entire TypeScript/TSX tree once escaped `format:check` while the gate reported success.
+   - Enforced by `tests/format-coverage.test.js` and the governance engineering-coverage check.
+
+3. **No floating runtime dependency.** A tool a package launches at runtime is pinned to an exact version, or it carries an explicit, owned risk acceptance with its rationale. Bare `npx -y <pkg>` is forbidden.
+   - Enforced by the governance supply-chain visibility check and `packages/core/test/mcp.test.js`.
+
+4. **Every long-lived child process declares its lifetime, environment, and teardown.** A detached service is `unref`ed, exits when idle or when its profile disappears, and tests stop it deterministically. Any environment variable the child needs is added to the restricted-environment allowlist with a test proving it arrives; a silently stripped knob is a bug, not a default. Leaked Board Service processes once hung the full suite, and a stripped `OMAGENTS_BOARD_SERVICE_IDLE_MS` silently disabled idle exit.
+   - Enforced by `packages/core/test/board-service.test.js` (idle exit, start storm) and the client environment tests.
+
+5. **Liveness comes from a kernel lock, never from a file's existence.** A lockfile is a carrier, never evidence; never unlink a held lock. Declare the platform-to-mechanism table and fail closed on any unproven platform or a lock database without a rollback journal.
+   - Enforced by `packages/core/test/board-service-platform.test.js` and `docs/board-service-platforms.md`.
+
+6. **Complexity is ratcheted on named hotspots.** A function above its reviewed ceiling must be decomposed, and a new security-sensitive function needs characterization tests before extraction. Ceilings ship with the change.
+   - Enforced by `tests/architecture-governance.test.js` against `tests/architecture-governance-baseline.js`.
+
+7. **The public surface is a budget.** New Core or host exports, publish-allowlist entries, or production-closure packages require a deliberate baseline update in the same commit; accidental growth fails the gate.
+   - Enforced by the governance surface-budget check.
+
+8. **Release preparation is a transaction.** Same-checkout lease, staged writes with rollback, per-tag workflow concurrency, and no `--allow-dirty` result for a publication decision.
+   - Enforced by `tests/release-workflow.test.js`.
+
+9. **An architecture change is either behavior-proven or explicitly semantics-changing.** Either characterization tests frozen by hash prove behavior preserved, or a semantics-migration document lists every changed invariant and every test expectation changed with its reason. Editing a test to go green without that record is forbidden.
+   - Enforced by the design documents plus the review process; the frozen-hash pattern is in `packages/core/test/lsp-apply-characterization.test.js`.
+
+10. **Test through the boundary you ship, and await async boundaries.** Mock the RPC/service boundary instead of internal store classes, and never assert against a captured record that a mirror replaces: await the terminal condition and read the live Board. Host-local `JsonJobStore.prototype.save` mocks broke on the service cutover, and a captured lane object reported stale state in the browser composition.
+    - Enforced by the host suites that mock `client.request`/`board.*` and by `packages/dsh/test/browser-job-board.spec.ts`.
+
+11. **Platform support is declared, not inferred.** Capability tables state proven and unproven per platform, unproven paths fail closed, and a support claim waits for CI to exercise the real platform.
+    - Enforced by `docs/board-service-platforms.md`, `docs/secure-io-backends.md`, and the governance evidence-completeness check.
+
+12. **Docs are part of the contract.** A behavior change updates `AGENTS.md`, the affected host guide, and all five READMEs in the same commit. Stale wording ("a second Pi process keeps an in-memory Board") outlived four commits because nothing pinned it.
+    - Enforced by `tests/documentation.test.js` and the five-language guards.
+
+13. **Blocked work is recorded with evidence, never forced.** An upstream-blocked fix gets an explicit blocker record with exact versions and advisory IDs. Never use `npm audit fix --force`, and never weaken a security contract to clear a finding.
+    - Recorded in the audit artifacts and the governance supply-chain baseline.
+
+14. **No unrequested files, scripts, or scope.** Scaffolding such as a convenience `test:fast` script must not land unasked; a scope change needs the owner's explicit approval.
 
 ## Design Principles
 
@@ -513,7 +559,7 @@ Use the aligned release automation and final gate when implementing a release; d
    - **OpenCode V1/V2**: the Board occupies its own message part and stays byte-identical on replay; a flush failure preserves the prior Board part; V2 composes an owned Board part ahead of the bootstrap in registration order. Pinned by `tests/opencode-recovery.test.js` and `tests/plugin-v2.test.js`.
    - **DSH**: the required state-preservation context is restored after compactable history is removed, and compaction never rewrites earlier segments. Pinned by `packages/dsh/test/context.test.ts`.
    - **Claims discipline**: measured cache improvement claims are validated offline by the lifecycle `cache-evidence` gate (`tests/lifecycle-eval.test.js`, `evals/lifecycle`) and the deterministic V2 cache probe (`tests/cache-probe-replay.test.js`, `scripts/cache-probe/`); these fail closed on unproven fields and never assert a gain that was not measured.
-   Adding new resident text (a contract section, a system-prompt block, a new context hook) requires the same treatment: marker-guarded idempotent append for anything injected per session, tail-only placement for anything injected per turn, and a new or extended pinning test — not just a passing existing suite.
+     Adding new resident text (a contract section, a system-prompt block, a new context hook) requires the same treatment: marker-guarded idempotent append for anything injected per session, tail-only placement for anything injected per turn, and a new or extended pinning test — not just a passing existing suite.
 8. **Cross-platform compatibility.** Every code change must work on Linux, macOS, and Windows. Specifically:
    - **Venv paths**: Use `Scripts` on Windows, `bin` on Unix. Detect with `process.platform === "win32"`.
    - **Python command**: Use `python` on Windows, `python3` on Unix.
@@ -534,9 +580,13 @@ Use the aligned release automation and final gate when implementing a release; d
 8. **Don't change README.md without updating all language versions.** README exists in 5 languages (EN, ZH-CN, JA, KO, TR). All must be updated in the same commit.
 9. **Don't commit without checking README impact.** If your change adds a skill, changes a feature, or modifies installation steps, update README first.
 10. **Keep code and agent-facing prompts in English; respond in the user's language.** All code, comments, identifiers, logs, tool descriptions, system prompts, skill prompts, tests, and other agent-facing prompts must be written in English. Conversational responses follow the user's input language (for example, Chinese input receives Chinese responses and English input receives English responses). Localized user documentation still follows the five-language README synchronization rule.
-10. **Don't put non-plugin scripts in `.opencode/plugins/`.** OpenCode auto-discovers and loads EVERY `.js` file in the project's `.opencode/plugins/` directory as a plugin, calling exported functions. A CLI script there (this broke startup when developing in this repo — see v0.9.1) crashes plugin init. CLI entry scripts live in each host package's `bin/` directory; only true plugin files belong in `.opencode/plugins/`.
-11. **Don't point package `main` at the CLI wrapper.** OpenCode imports the plugin via `main`; module-level `process.argv` dispatch (plus `process.exit`) in that file kills the host process (this broke `opencode run` for npm installs of 0.7.0–0.9.1 — see v0.9.2). `main` must be the plugin entry (`packages/opencode/src/index.js`); only `bin` may point at the CLI wrapper.
-12. **Don't export a bare function as `default` from `.opencode/plugins/*.js`.** OpenCode V2 requires the default export to be a `{ id, setup }` descriptor object and hard-fails the plugin otherwise (`PluginModule.LoadError`). Keep the dual shape `{ id, server, setup }`: `server` is the V1 plugin function, `setup` the V2 one. V1 hosts may invoke exported functions (including `setup`) with a V1-shaped ctx — guard V2 entry points by checking V2-only domains (e.g. `typeof ctx.session?.hook === "function"`) and return quietly.
-13. **Don't import `@opencode/plugin` (V2 SDK) or `@opencode-ai/plugin` (V1 SDK) in plugin code.** The dual entry point is a plain object; importing a host SDK package breaks the other runtime. superpowers does the same.
-14. **Don't run project pip with the base overlay enabled or auto-delete either venv.** Project dependencies must use `project-venv.js pip` (`OMAGENTS_PROJECT_ONLY=1`). Do not use `--system-site-packages` as a base-venv inheritance mechanism. Existing base/project environments are repaired only with explicit user confirmation.
-15. **Don't assemble deep-research paths ad hoc or write internal files into `--workspace`.** Use `layout.py` and the absolute paths in dispatch JSON. Only final deliverables belong in the public workspace; legacy workspaces must not be migrated implicitly.
+11. **Don't put non-plugin scripts in `.opencode/plugins/`.** OpenCode auto-discovers and loads EVERY `.js` file in the project's `.opencode/plugins/` directory as a plugin, calling exported functions. A CLI script there (this broke startup when developing in this repo — see v0.9.1) crashes plugin init. CLI entry scripts live in each host package's `bin/` directory; only true plugin files belong in `.opencode/plugins/`.
+12. **Don't point package `main` at the CLI wrapper.** OpenCode imports the plugin via `main`; module-level `process.argv` dispatch (plus `process.exit`) in that file kills the host process (this broke `opencode run` for npm installs of 0.7.0–0.9.1 — see v0.9.2). `main` must be the plugin entry (`packages/opencode/src/index.js`); only `bin` may point at the CLI wrapper.
+13. **Don't export a bare function as `default` from `.opencode/plugins/*.js`.** OpenCode V2 requires the default export to be a `{ id, setup }` descriptor object and hard-fails the plugin otherwise (`PluginModule.LoadError`). Keep the dual shape `{ id, server, setup }`: `server` is the V1 plugin function, `setup` the V2 one. V1 hosts may invoke exported functions (including `setup`) with a V1-shaped ctx — guard V2 entry points by checking V2-only domains (e.g. `typeof ctx.session?.hook === "function"`) and return quietly.
+14. **Don't import `@opencode/plugin` (V2 SDK) or `@opencode-ai/plugin` (V1 SDK) in plugin code.** The dual entry point is a plain object; importing a host SDK package breaks the other runtime. superpowers does the same.
+15. **Don't run project pip with the base overlay enabled or auto-delete either venv.** Project dependencies must use `project-venv.js pip` (`OMAGENTS_PROJECT_ONLY=1`). Do not use `--system-site-packages` as a base-venv inheritance mechanism. Existing base/project environments are repaired only with explicit user confirmation.
+16. **Don't assemble deep-research paths ad hoc or write internal files into `--workspace`.** Use `layout.py` and the absolute paths in dispatch JSON. Only final deliverables belong in the public workspace; legacy workspaces must not be migrated implicitly.
+17. **Don't keep a schema and a hand-written validator as two sources of truth.** Derive the runtime validator and the versioned schema from one declarative contract and pin them with a differential test; the LSP contract drifted 31 times otherwise.
+18. **Don't leave a workspace outside the root format/static globs, and don't add a floating runtime dependency.** A new workspace must fail the gate until covered, and a runtime tool is pinned to an exact version or carries an owned risk acceptance.
+19. **Don't assert against a captured Board record after an async mutation.** Await the terminal condition and read the live Board; a mirror replaces records, so a captured object silently reports stale state.
+20. **Don't turn a red test green by editing the test alone.** Either characterization tests frozen by hash prove behavior preserved, or a semantics-migration document lists the changed invariant and the reason for each changed expectation.

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Technical-debt prevention rules are now part of the contributor contract.** `AGENTS.md` states 14 rules, each naming the test or script that enforces it: one authoritative contract per surface, every workspace inside the root gates, no floating runtime dependency, explicit lifetime/environment/teardown for long-lived child processes, kernel-lock liveness (never file existence), complexity ratchets on named hotspots, a public-surface budget, transactional release preparation, behavior-proof-or-explicit-semantics-change for refactors, boundary-level and async-aware tests, declared platform support, docs as part of the contract, evidence-backed blockers, and no unrequested scope. `tests/documentation.test.js` pins the rules and their mechanisms so they cannot be quietly dropped.
+
 ## [0.24.0] - 2026-12-20
 
 ### Deprecated
