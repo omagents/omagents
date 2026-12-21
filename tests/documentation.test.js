@@ -1683,3 +1683,51 @@ test("root AGENTS pins the branch and merge workflow", () => {
     assert.ok(text.includes(required), `AGENTS.md must state: ${required}`)
   }
 })
+
+// The host evidence record claims to describe the *pinned* DSH line. Nothing
+// automatically re-probes an upgraded host, so the pin and the record are kept
+// in agreement by this check: a bump that forgets the record fails the gate
+// instead of leaving a silently stale capability claim.
+function staleDshEvidenceVersion(document, pinnedVersion) {
+  const heading = /^### DSH `([^`]+)`$/m.exec(document)
+  if (!heading) return "the DSH evidence section is missing"
+  if (heading[1] !== pinnedVersion)
+    return `the DSH evidence section records ${heading[1]} but the pin is ${pinnedVersion}`
+  const start = heading.index
+  const rest = document.slice(start + heading[0].length)
+  const end = rest.search(/^###? /m)
+  const section = end === -1 ? rest : rest.slice(0, end)
+  const stale = [...section.matchAll(/0\.3\.0-rc\.\d+/g)]
+    .map((match) => match[0])
+    .filter((version) => version !== pinnedVersion)
+  return stale.length === 0
+    ? null
+    : `the DSH evidence body still names ${[...new Set(stale)].join(", ")}`
+}
+
+test("the host evidence record names the pinned DSH line", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "packages/dsh/package.json"), "utf8"))
+  // The host CLI is a dev dependency; the profile plugins are dependencies.
+  const pinned =
+    manifest.devDependencies?.["@deepseek-ai/dsh"] ?? manifest.dependencies?.["@deepseek-ai/dsh"]
+  assert.equal(typeof pinned, "string", "the DSH host pin must be an exact version")
+  const document = fs.readFileSync(path.join(ROOT, "docs/host-evidence-channels.md"), "utf8")
+  assert.equal(staleDshEvidenceVersion(document, pinned), null)
+})
+
+test("a stale host evidence record is rejected", () => {
+  const lines = (...parts) => parts.join(String.fromCharCode(10))
+  const staleHeading = lines(
+    "### DSH `0.3.0-rc.3`",
+    "",
+    "- reports `0.3.0-rc.3` and `0.3.0-rc.4`",
+    "",
+    "### Next"
+  )
+  assert.match(staleDshEvidenceVersion(staleHeading, "0.3.0-rc.4"), /records 0\.3\.0-rc\.3/)
+  const staleBody = lines("### DSH `0.3.0-rc.4`", "", "- reports `0.3.0-rc.3`", "")
+  assert.match(staleDshEvidenceVersion(staleBody, "0.3.0-rc.4"), /body still names 0\.3\.0-rc\.3/)
+  const current = lines("### DSH `0.3.0-rc.4`", "", "- ok", "")
+  assert.equal(staleDshEvidenceVersion(current, "0.3.0-rc.4"), null)
+  assert.match(staleDshEvidenceVersion("## nothing here", "0.3.0-rc.4"), /section is missing/)
+})
