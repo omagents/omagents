@@ -19,7 +19,6 @@ const makeInvocation = createInvocationContext as unknown as (
 import { sanitizeHealthDto, type DshHealth } from "./health.js"
 import {
   badJobRequest,
-  boardUnavailable,
   cancellationFailed,
   jobNotFound,
   scopeDenied,
@@ -142,20 +141,8 @@ export class OmAgentsRemote extends TypertRemoteService {
     ctx.effect(() => () => this.lifetime.abort(), "omagents Remote watch streams")
   }
 
-  /**
-   * A Board that cannot serve this profile has no honest projection: an empty
-   * list would claim "no jobs". The Remote surface therefore fails closed while
-   * `getHealth` keeps reporting the persistence diagnostic.
-   */
-  private assertBoardAvailable(): void {
-    if (this.board.available === false) {
-      throw boardUnavailable(this.health.persistence.diagnostics[0]?.reason ?? "")
-    }
-  }
-
   @Remote
   async listJobs(scope: JobScope): Promise<JobDto[]> {
-    this.assertBoardAvailable()
     const normalized = normalizeScope(scope)
     this.assertAuthorized(normalized, "omagents/listJobs", "session-scope-unauthorized")
     await this.reconcile(normalized)
@@ -170,7 +157,6 @@ export class OmAgentsRemote extends TypertRemoteService {
 
   @Remote
   async cancelJob(jobId: string): Promise<JobDto> {
-    this.assertBoardAvailable()
     const normalized = normalizeJobId(jobId)
     const job = this.board.get(normalized)
     if (!job) throw jobNotFound(normalized)
@@ -240,7 +226,6 @@ export class OmAgentsRemote extends TypertRemoteService {
     signal: AbortSignal,
     registerClose: (close: () => void) => void
   ): AsyncGenerator<JobWatchFrame, void, unknown> {
-    this.assertBoardAvailable()
     const normalized = normalizeScope(scope)
     this.assertAuthorized(normalized, "omagents/watchJobs", "session-scope-unauthorized")
     const lifetime = AbortSignal.any([signal, this.lifetime.signal])

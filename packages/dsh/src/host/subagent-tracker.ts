@@ -20,7 +20,6 @@ import {
   type DshRecoveryOutcome,
   type DshTerminalOutcome,
 } from "./subagent-queries.js"
-import { isAsyncBoardResult } from "./runtime.js"
 import type { DshJobBoard, DshJobRecord } from "./runtime.js"
 
 const TRACKING_LISTENER_ERROR = "ERR_DSH_TRACKING_LISTENERS"
@@ -28,7 +27,6 @@ const TRACKING_ACTIVATION_ERROR = "ERR_DSH_TRACKING_ACTIVATION"
 const TRACKING_RECOVERY_ERROR = "ERR_DSH_TRACKING_RECOVERY"
 const TRACKING_SUBSCRIPTION_ERROR = "ERR_DSH_TRACKING_SUBSCRIPTION"
 const TRACKING_DISPOSAL_ERROR = "ERR_DSH_TRACKING_DISPOSAL"
-const TRACKING_BOARD_ERROR = "ERR_DSH_TRACKING_BOARD"
 
 export interface DshSubagentTracker {
   query(job: DshJobRecord): Promise<DshRecoveryOutcome>
@@ -178,120 +176,41 @@ export function createSubagentTracker(
     }
   }
 
-  /**
-   * Record one native terminal outcome. The shared Board answers over RPC, so a
-   * service-backed mutation is asynchronous while an in-process Board is
-   * synchronous; both are supported without changing event ordering. A Board
-   * failure is reported and never rewritten as a native success.
-   */
   const applyTerminal = (runId: SubagentRunId, outcome: DshTerminalOutcome) => {
     const jobId = jobByRun.get(runId)
     if (!jobId) return
-    const injectPending = () => {
-      // Only a delivered outcome becomes `injected`; Pi-style hosts keep their
-      // own boundary, DSH keeps its committed-snapshot boundary elsewhere.
-      const job = board.get(jobId)
-      if (job?.notificationState !== "pending") return
-      const injected = board.markInjected([jobId])
-      if (isAsyncBoardResult(injected)) {
-        void Promise.resolve(injected).catch((error) => {
-          report(TRACKING_BOARD_ERROR, "Unable to mark a recovered outcome injected", error)
-        })
-      }
-    }
-    let marking
-    try {
-      marking = board.markTerminal(jobId, outcome)
-    } catch (error) {
-      report(TRACKING_BOARD_ERROR, "Unable to record a native subagent outcome", error)
-      return
-    }
-    if (isAsyncBoardResult(marking)) {
-      void Promise.resolve(marking).then(injectPending, (error) => {
-        report(TRACKING_BOARD_ERROR, "Unable to record a native subagent outcome", error)
-      })
-      return
-    }
-    injectPending()
-  }
-
-  /**
-   * Correlation is serialized per parent/child pair: a start and its activation
-   * result are paired only once, and a service-backed bind that answers
-   * asynchronously never races a later pair into a duplicate record.
-   */
-  const correlating = new Set<string>()
-  const correlateAgain = new Set<string>()
-
-  const pruneCorrelation = (key: string) => {
-    if (pendingStarts.get(key)?.length === 0) pendingStarts.delete(key)
-    if (pendingResults.get(key)?.length === 0) pendingResults.delete(key)
-  }
-
-  const finishCorrelation = (start: PendingStart, result: PendingResult, job: DshJobRecord) => {
-    const { run } = start
-    jobByRun.set(run.info.runId, job.id)
-    runByJob.set(job.id, run)
-    const end = ends.get(run.info.runId)
-    if (end) applyTerminal(run.info.runId, end)
-  }
-
-  const settleCorrelation = (key: string) => {
-    correlating.delete(key)
-    if (correlateAgain.delete(key)) {
-      correlate(key)
-      return
-    }
-    pruneCorrelation(key)
+    board.markTerminal(jobId, outcome)
+    const job = board.get(jobId)
+    if (job?.notificationState === "pending") board.markInjected([jobId])
   }
 
   const correlate = (key: string) => {
-    if (correlating.has(key)) {
-      // A paired start/result arrived while the Board answered asynchronously.
-      correlateAgain.add(key)
-      return
-    }
-    correlating.add(key)
-    try {
-      const starts = pendingStarts.get(key)
-      const results = pendingResults.get(key)
-      while (starts?.length && results?.length) {
-        const start = starts.shift()!
-        const result = results.shift()!
-        const { run } = start
-        const binding = {
-          host: "dsh",
-          hostTaskId: run.info.id,
-          parentSessionId: result.parentSessionId,
-          childName: run.info.id,
-          agent: run.info.provider,
-          description: activationDescription(result.exec, run.info.id),
-          attemptId: run.info.id,
-        }
-        const bound =
-          typeof board.bindHostTask === "function"
-            ? board.bindHostTask(binding)
-            : board.registerLaunch(binding)
-        if (isAsyncBoardResult(bound)) {
-          void Promise.resolve(bound).then(
-            (job) => {
-              finishCorrelation(start, result, job)
-              settleCorrelation(key)
-            },
-            (error) => {
-              report(TRACKING_BOARD_ERROR, "Unable to record a native child", error)
-              settleCorrelation(key)
-            }
-          )
-          return
-        }
-        finishCorrelation(start, result, bound)
+    const starts = pendingStarts.get(key)
+    const results = pendingResults.get(key)
+    while (starts?.length && results?.length) {
+      const start = starts.shift()!
+      const result = results.shift()!
+      const { run } = start
+      const binding = {
+        host: "dsh",
+        hostTaskId: run.info.id,
+        parentSessionId: result.parentSessionId,
+        childName: run.info.id,
+        agent: run.info.provider,
+        description: activationDescription(result.exec, run.info.id),
+        attemptId: run.info.id,
       }
-      settleCorrelation(key)
-    } catch (error) {
-      report(TRACKING_BOARD_ERROR, "Unable to record a native child", error)
-      settleCorrelation(key)
+      const job =
+        typeof board.bindHostTask === "function"
+          ? board.bindHostTask(binding)
+          : board.registerLaunch(binding)
+      jobByRun.set(run.info.runId, job.id)
+      runByJob.set(job.id, run)
+      const end = ends.get(run.info.runId)
+      if (end) applyTerminal(run.info.runId, end)
     }
+    if (starts?.length === 0) pendingStarts.delete(key)
+    if (results?.length === 0) pendingResults.delete(key)
   }
 
   const recordActivationResult = (
@@ -388,21 +307,14 @@ export function createSubagentTracker(
     if (disposed) return
     if (!jobByRun.has(info.runId)) {
       const parentSessionId = info.parentSessionId
-      let existing: DshJobRecord | undefined
-      try {
-        existing = board
-          .list()
-          .find(
-            (job) =>
-              job.host === "dsh" &&
-              job.hostTaskId === info.id &&
-              (!parentSessionId || job.parentSessionId === parentSessionId)
-          )
-      } catch (error) {
-        // An unavailable Board never turns a native end into a fabricated
-        // record; the failure is reported through tracking health.
-        report(TRACKING_BOARD_ERROR, "Unable to read the Job Board", error)
-      }
+      const existing = board
+        .list()
+        .find(
+          (job) =>
+            job.host === "dsh" &&
+            job.hostTaskId === info.id &&
+            (!parentSessionId || job.parentSessionId === parentSessionId)
+        )
       if (existing) {
         const run: DshObservedRun = {
           info: {
@@ -526,7 +438,7 @@ export function createSubagentTracker(
         }
         // The DSH 0.3 user-authority interrupt returns after admission, not settlement.
         subagents.interrupt(SessionId(current.hostTaskId), { kind: "user" })
-        if (!disposed) await board.requestCancellation(job.id)
+        if (!disposed) board.requestCancellation(job.id)
       })()
       pendingCancels.set(job.id, cancellation)
       try {

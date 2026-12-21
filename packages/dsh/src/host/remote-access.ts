@@ -15,9 +15,6 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
       readonly jobId: string
       readonly reason: string
     }
-    "omagents/board-unavailable": {
-      readonly reason: string
-    }
   }
 }
 
@@ -67,18 +64,6 @@ export function cancellationFailed(
     "omagents/cancel-failed",
     "The native subagent cancellation could not be admitted",
     { jobId, reason: sanitizePublicText(raw) }
-  )
-}
-
-/**
- * The shared Board is not reachable for this profile. Reads must never be
- * answered with an empty list: "no jobs" and "no Board" are different facts.
- */
-export function boardUnavailable(reason: string): RemoteError<"omagents/board-unavailable"> {
-  return new RemoteError(
-    "omagents/board-unavailable",
-    "The OmAgents Job Board is unavailable for this profile",
-    { reason: sanitizePublicText(reason) }
   )
 }
 

@@ -28,12 +28,6 @@ export declare class OmAgentsRemote extends TypertRemoteService {
     private readonly lifetime;
     private connectionEpoch;
     constructor(ctx: Context, options: OmAgentsRemoteOptions);
-    /**
-     * A Board that cannot serve this profile has no honest projection: an empty
-     * list would claim "no jobs". The Remote surface therefore fails closed while
-     * `getHealth` keeps reporting the persistence diagnostic.
-     */
-    private assertBoardAvailable;
     listJobs(scope: JobScope): Promise<JobDto[]>;
     cancelJob(jobId: string): Promise<JobDto>;
     getHealth(): HealthDto;

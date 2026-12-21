@@ -122,8 +122,12 @@ export async function runBoardService({
     })
 
     const unsubscribe = runtime.board?.subscribe((event) => {
+      // Every connected client keeps a revisioned mirror of the canonical Board,
+      // so a mutation by one client must refresh all of them. Delivery
+      // subscriptions (`subscribed`) only gate model-facing notices, not the
+      // mirror: a stale mirror would be a read-correctness bug.
       for (const connection of connections) {
-        if (!connection.subscribed || connection.peer.closed) continue
+        if (connection.peer.closed) continue
         connection.peer.notify("board.changed", {
           revision: event?.revision,
           ...(event?.jobId === undefined ? {} : { jobId: event.jobId }),

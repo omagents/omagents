@@ -1,7 +1,6 @@
 import { fingerprintRequestManifest } from "@omagents/core";
 import { appendDshCapabilityDiagnostic, setDshCapabilityDiagnostics, } from "./health.js";
 import { buildDshStatePreservationContext, buildDshTopLevelInstructions, DSH_JOB_BOARD_CONTEXT_NAME, DSH_PARALLEL_SECTION_NAME, DSH_STATE_PRESERVATION_NOTE, matchCommittedOutcomeIds, } from "./prompt.js";
-import { isAsyncBoardResult } from "./runtime.js";
 const CONTEXT_ASSEMBLY_ERROR = "ERR_DSH_CONTEXT_ASSEMBLY";
 const CONTEXT_COMMIT_ERROR = "ERR_DSH_CONTEXT_COMMIT";
 /** Version of the request shape this adapter proves; carried only as evidence. */
@@ -198,17 +197,8 @@ export function registerDshContext(ctx, board, health) {
                     return;
                 try {
                     const ids = matchCommittedOutcomeIds(board, session.id, section.text);
-                    if (ids.length === 0) {
-                        clearCommitFailure();
-                        return;
-                    }
-                    // The shared Board answers over RPC; a service-backed mutation is
-                    // asynchronous while an in-process Board is synchronous.
-                    const marking = board.markInjected(ids);
-                    if (isAsyncBoardResult(marking)) {
-                        void Promise.resolve(marking).then(() => clearCommitFailure(), (error) => reportCommitFailure(error));
-                        return;
-                    }
+                    if (ids.length > 0)
+                        board.markInjected(ids);
                     clearCommitFailure();
                 }
                 catch (error) {
@@ -222,12 +212,7 @@ export function registerDshContext(ctx, board, health) {
         try {
             disposers.push(inner.on("agent/turn-stopping", ({ agent }) => {
                 try {
-                    const acknowledged = board.acknowledgeInjected(agent.session.id);
-                    if (isAsyncBoardResult(acknowledged)) {
-                        void Promise.resolve(acknowledged).catch((error) => {
-                            report("ERR_DSH_CONTEXT_ACKNOWLEDGEMENT", `Unable to acknowledge DSH parent outcomes: ${errorMessage(error)}`);
-                        });
-                    }
+                    board.acknowledgeInjected(agent.session.id);
                 }
                 catch (error) {
                     report("ERR_DSH_CONTEXT_ACKNOWLEDGEMENT", `Unable to acknowledge DSH parent outcomes: ${errorMessage(error)}`);

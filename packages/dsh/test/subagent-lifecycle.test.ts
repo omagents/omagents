@@ -27,40 +27,6 @@ function createBoard() {
   }
 }
 
-/**
- * Stand-in for the shared Board Service: the same Core Board, but every
- * mutation answers asynchronously over RPC. The adapter must pair a start with
- * its activation result and settle a native end exactly once across that await.
- */
-function asynchronousBoard(board: JobBoard): JobBoard {
-  const asynchronous = new Set([
-    "registerLaunch",
-    "bindHostTask",
-    "requestCancellation",
-    "markTerminal",
-    "markInjected",
-    "acknowledgeInjected",
-  ])
-  return new Proxy(board, {
-    get(target, property, receiver) {
-      if (typeof property === "string" && asynchronous.has(property)) {
-        const method = Reflect.get(target, property) as (...args: unknown[]) => unknown
-        return (...args: unknown[]) => Promise.resolve(method.apply(target, args))
-      }
-      const value = Reflect.get(target, property, receiver)
-      return typeof value === "function" ? value.bind(target) : value
-    },
-  }) as JobBoard
-}
-
-async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (!predicate()) {
-    if (Date.now() > deadline) throw new Error("condition was not met before the deadline")
-    await new Promise((resolve) => setImmediate(resolve))
-  }
-}
-
 function parent(id = "parent-1") {
   return { id: SessionId(id), session: { id: SessionId(id) }, status: "idle" }
 }
@@ -433,37 +399,4 @@ test("delayed capabilities activate once and disposal drops pending correlation 
   assert.equal(durable.executionState, "running")
   assert.equal(board.revision, revision)
   await assert.rejects(tracker.cancel(durable), /disposed/)
-})
-
-test("an asynchronous service-backed Board records correlation and settlement once", async (t) => {
-  const root = new Context()
-  t.after(() => root.fiber.dispose())
-  const inner = createBoard().board
-  const board = asynchronousBoard(inner)
-  const tools = toolRegistry()
-  const subagents = subagentService()
-  root.provide("tools", tools)
-  root.provide("subagents", subagents)
-  const tracker = createSubagentTracker(root, board)
-  t.after(() => tracker.dispose())
-  await new Promise((resolve) => setImmediate(resolve))
-
-  const owner = parent()
-  const start = emitStart(root, owner, { id: "async-child" })
-  await emitResult(root, owner, "async-child", "Recorded over RPC")
-  await waitFor(() => inner.list().length === 1)
-  const [job] = inner.list()
-  assert.equal(job.hostTaskId, "async-child")
-  assert.equal(job.description, "Recorded over RPC")
-  assert.equal(job.executionState, "running")
-
-  emitEnd(root, owner, start, "completed", [{ type: "text", text: "Async verified" }])
-  await waitFor(() => job.notificationState === "injected")
-  assert.equal(job.executionState, "completed")
-  assert.equal(job.resultSummary, "Async verified")
-  // A repeated native end over an asynchronous Board is idempotent.
-  const revision = inner.revision
-  emitEnd(root, owner, start, "completed", [{ type: "text", text: "Async verified" }])
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(inner.revision, revision)
 })

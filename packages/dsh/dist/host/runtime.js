@@ -3,14 +3,12 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
-import { acquireProcessProfileRuntime, createBoardServiceClient, describeUnsupportedJobSnapshot, isJobBoardPersistenceDegraded, isUnsupportedJobSnapshotVersionError, resolveBoardServicePaths, resolveHostCapabilities, } from "@omagents/core";
-const openBoardService = createBoardServiceClient;
+import { acquireProcessProfileRuntime, acquireProfileOwnership, assertProfileWriterWindow, createArtifactStore, createProfileMutationQueue, describeUnsupportedJobSnapshot, inspectJobSnapshotVersion, isJobBoardPersistenceDegraded, isUnsupportedJobSnapshotVersionError, JobBoard, JsonJobStore, resolveHostCapabilities, writeProfileWriterMarker, } from "@omagents/core";
+const acquireOwnership = acquireProfileOwnership;
+const createArtifacts = createArtifactStore;
+const createQueue = createProfileMutationQueue;
 const acquireProcessRuntime = acquireProcessProfileRuntime;
 import { createHealthRecords } from "./health.js";
-/** True when a Board mutation answered asynchronously and must be awaited. */
-export function isAsyncBoardResult(value) {
-    return typeof value?.then === "function";
-}
 /**
  * Read the installed DSH version from its package manifest only. A missing
  * manifest leaves the version unproven, and an unproven version keeps every
@@ -34,51 +32,134 @@ function resolveDshHostVersion() {
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
+const PROFILE_JOB_PERSISTENCE = new Map();
 /**
- * Bounded wait for one service start. The service is a local Node process that
- * acquires the kernel lock, opens the Board, and publishes its endpoint; the
- * caller never waits indefinitely.
+ * Adapter diagnostics that withdraw durable launch admission and artifact
+ * writes. Core Board/store persistence evidence is recognized separately through
+ * `isJobBoardPersistenceDegraded`, which covers `ERR_JOB_BOARD_PERSIST`.
  */
-const BOARD_SERVICE_TIMEOUT_MS = 15_000;
-/**
- * Fail-closed Board stand-in for a profile whose Board Service could not start
- * or own the profile.
- *
- * The durable Board lives in the service, so there is no correct host-local
- * fallback: an in-memory Board here would look durable to the model while
- * silently losing every record and would collide with a later service. Every
- * read and mutation therefore rejects with the validated persistence
- * diagnostic, and the Host keeps its unrelated capabilities (skills, MCP,
- * Python, tools) working.
- */
-function createUnavailableBoard(diagnostic) {
-    const unavailable = () => {
-        const message = diagnostic.message ?? diagnostic.reason ?? "The Job Board is unavailable";
-        const error = Object.assign(new Error(message), { code: diagnostic.code });
-        throw error;
+const DEGRADED_STORE_CODES = new Set([
+    "ERR_JOB_STORE_WRITE",
+    "ERR_JOB_STORE_CORRUPT",
+    "ERR_JOB_STORE_UNSUPPORTED_VERSION",
+    "ERR_DSH_JOB_STORE_LOAD",
+    "ERR_DSH_JOB_STORE_SAVE",
+    "ERR_DSH_JOB_STORE_FLUSH",
+    "ERR_DSH_JOB_STORE_CLOSE",
+]);
+function createDegradingJobStore(store, ownership) {
+    const failures = [];
+    let degraded = false;
+    const shared = PROFILE_JOB_PERSISTENCE.get(store.filePath) ?? {
+        tail: Promise.resolve(),
+        latestRevision: 0,
+    };
+    PROFILE_JOB_PERSISTENCE.set(store.filePath, shared);
+    const record = (code, operation, error) => {
+        const message = `DSH Job Board persistence ${operation} failed; continuing in memory: ${errorMessage(error)}`;
+        if (failures.some((diagnostic) => diagnostic.code === code && diagnostic.message === message)) {
+            return;
+        }
+        failures.push({ code, message });
+    };
+    const settleSaves = async () => {
+        // A flush/close must include saves admitted at its boundary, including
+        // adapter-queued saves that have not entered Core's own write queue yet.
+        while (true) {
+            const pending = shared.tail;
+            await pending;
+            if (pending === shared.tail)
+                return;
+        }
     };
     return {
-        available: false,
-        diagnostics: [diagnostic],
-        revision: 0,
-        profileId: undefined,
-        now: () => Date.now(),
-        get: unavailable,
-        list: unavailable,
-        listPendingOutcomes: unavailable,
-        subscribe: () => () => { },
-        registerLaunch: unavailable,
-        requestCancellation: unavailable,
-        markTerminal: unavailable,
-        markInjected: unavailable,
-        acknowledgeInjected: unavailable,
-        reconcile: async () => {
-            throw unavailable();
+        get degraded() {
+            return degraded;
         },
-        flush: async () => {
-            throw unavailable();
+        get diagnostics() {
+            return [
+                // Corrupt-load diagnostics originate in Core. Write failures are
+                // represented once by the host-local diagnostics below.
+                ...store.diagnostics.filter((diagnostic) => diagnostic.code !== "ERR_JOB_STORE_WRITE"),
+                ...failures,
+            ];
         },
-        close: async () => { },
+        async load() {
+            const loading = shared.tail.then(async () => {
+                try {
+                    const snapshot = await store.load();
+                    shared.latestRevision = snapshot.revision;
+                    return snapshot;
+                }
+                catch (error) {
+                    degraded = true;
+                    if (isUnsupportedJobSnapshotVersionError(error)) {
+                        // A newer Core owns this file. It is not corrupt and not an empty
+                        // Board, so it is never substituted with one: the runtime opens in
+                        // unsupported custody and stops all durable writes.
+                        throw error;
+                    }
+                    record("ERR_DSH_JOB_STORE_LOAD", "read", error);
+                    return { version: 1, revision: 0, jobs: [] };
+                }
+            });
+            shared.tail = loading.then(() => { }, () => { });
+            return loading;
+        },
+        save(snapshot) {
+            if (degraded)
+                return shared.tail;
+            const admitted = shared.tail.then(async () => {
+                // Earlier failure settles every adapter-queued save before this check.
+                // Once degraded, no later admission reaches Core's disk-write queue.
+                if (degraded)
+                    return;
+                const revision = typeof snapshot === "object" &&
+                    snapshot !== null &&
+                    "revision" in snapshot &&
+                    typeof snapshot.revision === "number"
+                    ? snapshot.revision
+                    : 0;
+                // A disposed or older overlapping runtime must not replace a newer Board.
+                if (revision < shared.latestRevision)
+                    return;
+                try {
+                    // Every durable save re-verifies the tenure; a lost lock degrades the
+                    // adapter instead of overwriting the owner's file.
+                    if (ownership)
+                        await ownership.verify();
+                    await store.save(snapshot);
+                    shared.latestRevision = revision;
+                }
+                catch (error) {
+                    degraded = true;
+                    record("ERR_DSH_JOB_STORE_SAVE", "write", error);
+                }
+            });
+            shared.tail = admitted;
+            return admitted;
+        },
+        async flush() {
+            await settleSaves();
+            if (degraded)
+                return;
+            try {
+                await store.flush();
+            }
+            catch (error) {
+                degraded = true;
+                record("ERR_DSH_JOB_STORE_FLUSH", "flush", error);
+            }
+        },
+        async close() {
+            await settleSaves();
+            try {
+                await store.close();
+            }
+            catch (error) {
+                record("ERR_DSH_JOB_STORE_CLOSE", "close", error);
+            }
+        },
     };
 }
 function resolveActiveProfileDirectory(ctx) {
@@ -103,162 +184,146 @@ function resolveActiveProfileDirectory(ctx) {
     }
     return join(profilesDirectory, profileName);
 }
-/**
- * Open the active profile's Board through the shared Board Service.
- *
- * The service is the profile's only durable writer and the only holder of the
- * mutation queue and artifact store, so a DSH process never opens the durable
- * Board file itself. When the service cannot start or cannot own the profile,
- * this runtime fails closed: the Board and the Remote surface become
- * unavailable with an explicit persistence diagnostic instead of a host-local
- * in-memory Board that only looks durable.
- */
 async function createProfileRuntime(profileDirectory, ctx) {
-    const paths = resolveBoardServicePaths(profileDirectory);
-    const profileId = paths.profileId;
+    const profileId = profileDirectory.split(sep).at(-1) ?? "default";
+    const mutationQueue = createQueue();
+    const lockDirectory = join(profileDirectory, "omagents", "profile-tenure");
+    const boardPath = join(profileDirectory, "omagents", "job-board.json");
     const startupDiagnostics = [];
-    let recoveryRequired = false;
-    let client;
-    let artifacts;
-    let durable = false;
-    let boardCustody = "unavailable";
-    try {
-        const opened = (await openBoardService({
-            profileRoot: paths.profileRoot,
-            host: "dsh",
-            profileId,
-            timeoutMs: BOARD_SERVICE_TIMEOUT_MS,
-        }));
-        if (opened?.durable === true) {
-            // Every read and mutation stays on the service mirror; the service owns
-            // the durable writer, the mutation queue, and the shared artifact root.
-            client = opened;
-            durable = true;
-            boardCustody = "durable";
-            artifacts = opened.artifacts;
-            // The service's own startup evidence (legacy adoption, ownership) travels
-            // only with the startup status response: the Board mirror replaces its
-            // diagnostic list on every refresh, so that evidence is captured here
-            // instead of being lost.
-            const startupEvidence = [
-                ...(Array.isArray(opened.service?.diagnostics) ? opened.service.diagnostics : []),
-                ...(Array.isArray(opened.diagnostics) ? opened.diagnostics : []),
-            ];
-            for (const diagnostic of startupEvidence) {
-                if (!diagnostic || typeof diagnostic.code !== "string")
-                    continue;
-                if (startupDiagnostics.some((existing) => existing.code === diagnostic.code))
-                    continue;
-                startupDiagnostics.push(diagnostic);
-            }
-        }
-        else {
-            recoveryRequired = opened?.recovery?.requiresReconciliation === true;
-            startupDiagnostics.push(recoveryRequired
-                ? {
-                    code: "ERR_DSH_BOARD_RECOVERY_REQUIRED",
-                    message: "The profile Board Service requires explicit recovery before it admits Board mutations; Job Board and Remote operations are unavailable",
-                }
-                : {
-                    code: "ERR_DSH_BOARD_UNAVAILABLE",
-                    message: "The profile Board Service does not own the profile; Job Board and Remote operations are unavailable",
-                });
-            // A read-only service connection must not stay attached: it would keep a
-            // service alive that can never serve this Host.
-            await opened?.dispose?.().catch(() => { });
-        }
-    }
-    catch (error) {
-        if (isUnsupportedJobSnapshotVersionError(error)) {
-            // A newer Core owns this file. Keep the Host usable as reporting-only
-            // custody: bytes stay untouched, and the admission guard refuses native
-            // launches. This is explicitly not an empty durable Board.
-            const described = describeUnsupportedJobSnapshot(error);
+    let ownership = await acquireOwnership({ lockDirectory });
+    let durable = ownership.status === "owned";
+    let boardCustody = "inline";
+    if (durable) {
+        // Identify a newer snapshot read-only before any writer-window check, so the
+        // specialized unsupported diagnosis is never hidden behind a missing or
+        // different writer marker. This path writes nothing.
+        const inspected = await inspectJobSnapshotVersion(boardPath);
+        if (inspected.status === "unsupported") {
+            const described = describeUnsupportedJobSnapshot(inspected);
+            await ownership.close?.();
+            ownership = undefined;
+            durable = false;
             boardCustody = "unsupported";
             startupDiagnostics.push({
                 code: "ERR_DSH_JOB_STORE_UNSUPPORTED_VERSION",
                 message: described.message,
             });
+            console.warn(`[omagents] ${described.message}`);
         }
-        else {
-            boardCustody = "unavailable";
-            const unreadable = error?.code === "ERR_BOARD_SERVICE_SNAPSHOT_UNREADABLE";
-            startupDiagnostics.push({
-                code: "ERR_DSH_BOARD_UNAVAILABLE",
-                // The cause is intentionally not attached: health projects a diagnostic
-                // with a `cause` as generic "not safely exportable" evidence, which
-                // would hide the actual state from the Host's own health surface.
-                message: unreadable
-                    ? "The durable Job Board snapshot is unreadable or corrupt; it was preserved without starting a writer, so Job Board and Remote operations are unavailable"
-                    : `The profile Board Service is unavailable: ${errorMessage(error)}`,
+    }
+    if (durable) {
+        try {
+            // A legacy Board (no writer marker) or a different protocol requires an
+            // externally confirmed maintenance window before DSH becomes the writer.
+            await assertProfileWriterWindow({
+                boardPath,
+                host: "dsh",
+                confirmMaintenanceWindow: process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW === "1",
             });
         }
-        client = undefined;
-        artifacts = undefined;
-        durable = false;
+        catch (error) {
+            if (error?.code !== "ERR_PROFILE_WRITER_UNSUPPORTED")
+                throw error;
+            const message = `DSH profile writer upgrade requires a maintenance window: ${error.message}`;
+            console.warn(`[omagents] ${message}`);
+            startupDiagnostics.push({
+                code: "ERR_DSH_PROFILE_WRITER_WINDOW",
+                message,
+            });
+            await ownership.close?.();
+            ownership = undefined;
+            durable = false;
+        }
     }
     let board;
-    if (client === undefined) {
-        board = createUnavailableBoard(startupDiagnostics[0] ?? {
-            code: "ERR_DSH_BOARD_UNAVAILABLE",
-            message: "The profile Board Service is unavailable; Job Board operations fail closed",
+    let artifacts;
+    let store;
+    try {
+        store = durable
+            ? createDegradingJobStore(new JsonJobStore({ filePath: boardPath }), ownership)
+            : undefined;
+        board = await JobBoard.open({
+            ...(store === undefined ? {} : { store }),
+            // Inline-only runtimes still have a local scope for their own jobs.
+            profileId,
+            mutationQueue,
         });
-    }
-    else {
-        board = client.board;
-    }
-    const readPersistenceDiagnostics = () => {
-        const diagnostics = [...startupDiagnostics];
-        const seen = new Set(diagnostics.map((diagnostic) => diagnostic.code));
-        for (const diagnostic of board.diagnostics ?? []) {
-            if (seen.has(diagnostic.code))
-                continue;
-            seen.add(diagnostic.code);
-            diagnostics.push(diagnostic);
-        }
-        if (durable && client?.durable !== true && !seen.has("ERR_DSH_BOARD_UNAVAILABLE")) {
-            diagnostics.push({
-                code: "ERR_DSH_BOARD_UNAVAILABLE",
-                message: "The Board Service connection closed; Job Board and Remote operations are unavailable",
+        if (durable) {
+            // Pi/DSH stores are physically profile-scoped, so a trusted open adopts the
+            // pre-existing v2 jobs into the one profile this board can represent.
+            await board.adoptLegacyJobs({ profileId, host: "dsh" });
+            await writeProfileWriterMarker({ boardPath, host: "dsh" });
+            artifacts = createArtifacts({
+                root: join(profileDirectory, "omagents", "artifacts"),
+                ownership,
+                mutationQueue,
+                authorize: {
+                    job: (owner) => board.get(owner.jobId),
+                },
             });
+            boardCustody = "durable";
         }
-        return diagnostics;
-    };
-    const health = createHealthRecords(readPersistenceDiagnostics);
-    /** Custody is live evidence: a closed connection withdraws durability. */
-    function currentCustody() {
-        if (boardCustody !== "durable")
-            return boardCustody;
-        return client?.durable === true ? "durable" : "unavailable";
     }
-    /**
-     * Durable admission additionally requires that neither Core nor the service
-     * reports persistence degradation. A degraded service keeps the durable Board
-     * (the service still owns the file) but proves no launch, replay, or artifact
-     * write, so capabilities stay claimed off.
-     */
-    function durableAdmissionProven(custody) {
-        if (custody !== "durable")
-            return false;
-        return !isJobBoardPersistenceDegraded(board.diagnostics);
+    catch (error) {
+        // A failed initialization must not strand the tenure: close everything this
+        // attempt created in reverse order, then preserve the original failure.
+        try {
+            await artifacts?.close?.();
+        }
+        catch {
+            // The original initialization error wins.
+        }
+        try {
+            await board?.close?.();
+        }
+        catch {
+            // The original initialization error wins.
+        }
+        try {
+            await ownership?.close?.();
+        }
+        catch {
+            // The original initialization error wins.
+        }
+        ownership = undefined;
+        if (!isUnsupportedJobSnapshotVersionError(error))
+            throw error;
+        // A newer Core owns this file. Keep the host usable as reporting-only
+        // custody: bytes stay untouched, no writer marker or artifact store is
+        // created, and durable launch admission, replay, and artifact writes stay
+        // closed. This is explicitly not an empty durable Board.
+        const described = describeUnsupportedJobSnapshot(error);
+        durable = false;
+        boardCustody = "unsupported";
+        startupDiagnostics.push({
+            code: "ERR_DSH_JOB_STORE_UNSUPPORTED_VERSION",
+            message: described.message,
+        });
+        console.warn(`[omagents] ${described.message}`);
+        board = await JobBoard.open({ profileId, mutationQueue });
     }
-    // Runtime evidence, not a static version claim. Read it live: losing the
-    // service connection withdraws durable launch admission and artifact writes
-    // instead of leaving a stale "supported" claim behind.
+    const health = createHealthRecords(() => [...board.diagnostics, ...startupDiagnostics]);
+    // Runtime evidence, not a static version claim. Read it live: a storage
+    // failure after startup must withdraw durable launch admission, replay, and
+    // artifact writes instead of leaving a stale "supported" claim behind.
     function readCapabilities() {
-        const custody = currentCustody();
-        const durability = durableAdmissionProven(custody);
+        let status = boardCustody;
+        if (status === "durable") {
+            const degraded = store?.degraded === true ||
+                isJobBoardPersistenceDegraded(board.diagnostics) ||
+                board.diagnostics.some((diagnostic) => DEGRADED_STORE_CODES.has(diagnostic.code));
+            if (degraded)
+                status = "inline";
+        }
         return resolveHostCapabilities({
             host: "dsh",
             hostVersion: resolveDshHostVersion(),
             evidence: {
-                ownership: durability ? "owned" : recoveryRequired ? "recovery-required" : "not-owner",
+                ownership: ownership === undefined ? undefined : ownership.status,
                 board: {
-                    // A Board that cannot be reached is not durable and not writable; it
-                    // publishes no artifacts. Anything beyond that stays unproven.
-                    status: durability ? "durable" : "unsupported",
-                    writable: durability,
-                    artifacts: durability && artifacts !== undefined,
+                    status,
+                    writable: status === "durable",
+                    artifacts: status === "durable" && artifacts !== undefined,
                 },
                 hooks: {
                     // Read through get(): a Cordis service must never be read as a bare
@@ -271,45 +336,33 @@ async function createProfileRuntime(profileDirectory, ctx) {
     }
     let disposal;
     return {
-        board,
+        board: board,
         health,
         profileId,
-        get durable() {
-            return durable && client?.durable === true;
-        },
-        get boardCustody() {
-            return currentCustody();
-        },
+        durable,
+        boardCustody,
         get capabilities() {
             return readCapabilities();
         },
         ...(artifacts === undefined ? {} : { artifacts }),
-        ...(client === undefined ? {} : { client }),
         dispose() {
             if (disposal)
                 return disposal;
+            // Begin closing immediately: a host effect disposer is not always awaited
+            // before the next host call, and admission must already be closed.
+            const closingBoard = board.close();
             disposal = (async () => {
-                let failure;
                 try {
-                    await board.close();
+                    await closingBoard;
                 }
-                catch (error) {
-                    failure = error;
+                finally {
+                    try {
+                        await artifacts?.close?.();
+                    }
+                    finally {
+                        await ownership?.close?.();
+                    }
                 }
-                try {
-                    await artifacts?.close?.();
-                }
-                catch (error) {
-                    failure ??= error;
-                }
-                try {
-                    await client?.dispose?.();
-                }
-                catch (error) {
-                    failure ??= error;
-                }
-                if (failure !== undefined)
-                    throw failure;
             })();
             return disposal;
         },
@@ -341,13 +394,6 @@ const ADMISSION_DENIAL = Object.freeze({
     info: Object.freeze({
         name: "OmAgentsBoardUnsupported",
         code: "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION",
-    }),
-});
-const UNAVAILABLE_ADMISSION_DENIAL = Object.freeze({
-    reason: "The shared OmAgents Job Board is unavailable for this profile, so a native subagent could not be recorded. Subagent launches are refused until the Board Service is reachable again.",
-    info: Object.freeze({
-        name: "OmAgentsBoardUnavailable",
-        code: "ERR_DSH_BOARD_UNAVAILABLE",
     }),
 });
 /** Prefer exact native identity metadata over prose. */
@@ -399,20 +445,12 @@ function startsNativeChild(exec) {
  *
  * Registered as a monotonic `ctx.tools.guard()`: a guard has no allow result, so
  * no `tools/pre-execute` listener — whatever its order — can turn the refusal
- * back into permission. While custody is not durable (a newer Core owns the
- * file, or the Board Service cannot serve this profile), any call that would
- * start a native child is denied before dispatch, so a launch is never admitted
- * without a durable Board behind it.
+ * back into permission. While custody is unsupported (a newer Core owns the
+ * file), any call that would start a native child is denied before dispatch, so
+ * the file is never used to admit, record, or replay a launch.
  */
 export function registerDshAdmissionGuard(ctx, runtime) {
-    const guard = (exec) => {
-        if (!startsNativeChild(exec))
-            return undefined;
-        const custody = runtime.boardCustody;
-        if (custody === "durable")
-            return undefined;
-        return custody === "unsupported" ? ADMISSION_DENIAL : UNAVAILABLE_ADMISSION_DENIAL;
-    };
+    const guard = (exec) => runtime.boardCustody === "unsupported" && startsNativeChild(exec) ? ADMISSION_DENIAL : undefined;
     let disposed = false;
     let disposeGuard;
     let injection;
@@ -476,17 +514,12 @@ export async function createDshRuntime(ctx) {
         board: runtime.board,
         health: runtime.health,
         profileId: runtime.profileId,
-        get durable() {
-            return runtime.durable;
-        },
-        get boardCustody() {
-            return runtime.boardCustody;
-        },
+        durable: runtime.durable,
+        boardCustody: runtime.boardCustody,
         get capabilities() {
             return runtime.capabilities;
         },
         ...(runtime.artifacts === undefined ? {} : { artifacts: runtime.artifacts }),
-        ...(runtime.client === undefined ? {} : { client: runtime.client }),
         dispose() {
             released ??= release();
             return released;
