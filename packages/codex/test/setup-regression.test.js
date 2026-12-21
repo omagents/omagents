@@ -5,8 +5,13 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { getCorePaths, parseSkillFrontmatter } from "@omagents/core"
+
 import { resolvePythonCommand } from "../../../scripts/python-command.js"
 import * as setup from "../src/setup.js"
+
+const BRAINSTORMING_DESCRIPTION =
+  "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
 
 const REPOSITORY_ROOT = path.resolve(import.meta.dirname, "..", "..", "..")
 const SOURCE_PROXY_DIR = path.join(
@@ -135,6 +140,30 @@ function assertPrivateModes(codexHome) {
   }
   assert.equal(fs.statSync(path.join(root, ".mcp.json")).mode & 0o777, 0o600)
 }
+
+test("Codex writes effective brainstorming frontmatter and upstream companion resources", async (t) => {
+  const codexHome = path.join(makeTempDir(t), ".codex")
+  await installSilently(t, codexHome)
+
+  const root = pluginRoot(codexHome)
+  const content = fs.readFileSync(
+    path.join(root, "skills", "superpowers", "brainstorming", "SKILL.md"),
+    "utf8"
+  )
+  const parsed = parseSkillFrontmatter(content)
+  assert.equal(parsed.frontmatter.name, "brainstorming")
+  assert.equal(parsed.frontmatter.description, BRAINSTORMING_DESCRIPTION)
+  assert.match(parsed.body, /# Brainstorming/)
+
+  const upstreamDirectory = path.join(getCorePaths().superpowersDir, "skills", "brainstorming")
+  assert.deepEqual(
+    fs.readFileSync(
+      path.join(root, "skills", "superpowers", "brainstorming", "visual-companion.md")
+    ),
+    fs.readFileSync(path.join(upstreamDirectory, "visual-companion.md")),
+    "Codex must copy the companion resource from the unchanged upstream directory"
+  )
+})
 
 test("generated config TOML parses Windows-like and quote-containing install paths", async (t) => {
   const temporaryDirectory = makeTempDir(t)

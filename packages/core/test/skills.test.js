@@ -6,6 +6,7 @@ import path from "node:path"
 
 import {
   listSkillDefinitions,
+  parseSkillFrontmatter,
   renderSkillForHost,
   SKILL_HOSTS,
   SUPERPOWERS_DOCS_PATH_PREFERENCE,
@@ -19,6 +20,150 @@ function makeSkillFixture(t, source, content) {
   fs.writeFileSync(path.join(directory, "SKILL.md"), content)
   return { id: "fixture", name: "fixture", source, directory }
 }
+
+const BRAINSTORMING_DESCRIPTION =
+  "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
+const BRAINSTORMING_DESCRIPTION_LINE = `description: ${JSON.stringify(BRAINSTORMING_DESCRIPTION)}`
+
+async function loadDescriptionOverrides() {
+  return import("../src/skills/description-overrides.js")
+}
+
+test("description override lookup is scoped to the host-neutral Superpowers ID", async () => {
+  const { skillDescriptionOverride } = await loadDescriptionOverrides()
+
+  assert.equal(
+    skillDescriptionOverride({ source: "superpowers", id: "brainstorming" }),
+    BRAINSTORMING_DESCRIPTION
+  )
+  assert.equal(skillDescriptionOverride({ source: "omagents", id: "brainstorming" }), undefined)
+  assert.equal(skillDescriptionOverride({ source: "superpowers", id: "writing-plans" }), undefined)
+})
+
+test("effective description replacement handles quoted, unquoted, and multiline YAML", async () => {
+  const { applySkillDescriptionOverride } = await loadDescriptionOverrides()
+  const cases = [
+    {
+      name: "quoted LF",
+      source:
+        '---\nname: brainstorming\ndescription: "old quoted"\nunknown: "keep me"\n---\n# Body\n',
+      expected: `---\nname: brainstorming\n${BRAINSTORMING_DESCRIPTION_LINE}\nunknown: "keep me"\n---\n# Body\n`,
+    },
+    {
+      name: "unquoted CRLF",
+      source:
+        "---\r\nname: brainstorming\r\ndescription: old unquoted\r\nunknown: keep me\r\n---\r\n# Body\r\n",
+      expected: `---\r\nname: brainstorming\r\n${BRAINSTORMING_DESCRIPTION_LINE}\r\nunknown: keep me\r\n---\r\n# Body\r\n`,
+    },
+    {
+      name: "multiline with an unknown multiline field",
+      source:
+        "---\nname: brainstorming\ndescription: >-\n  old first line\n  old second line\nunknown: |\n  keep first line\n  keep second line\n---\n# Body\n",
+      expected: `---\nname: brainstorming\n${BRAINSTORMING_DESCRIPTION_LINE}\nunknown: |\n  keep first line\n  keep second line\n---\n# Body\n`,
+    },
+  ]
+
+  for (const fixture of cases) {
+    assert.equal(
+      applySkillDescriptionOverride(fixture.source, {
+        source: "superpowers",
+        id: "brainstorming",
+      }),
+      fixture.expected,
+      fixture.name
+    )
+  }
+})
+
+test("effective description replacement preserves the body and companion assets on every host", async (t) => {
+  const { applySkillDescriptionOverride } = await loadDescriptionOverrides()
+  const content = `---\nname: brainstorming\ndescription: old\nunknown: retained\n---\n# Fixture body\n\nCompanion: visual-companion.md\nScript: scripts/helper.js\n`
+  const definition = {
+    ...makeSkillFixture(t, "superpowers", content),
+    id: "brainstorming",
+    name: "brainstorming",
+  }
+  const companion = path.join(definition.directory, "visual-companion.md")
+  const script = path.join(definition.directory, "scripts", "helper.js")
+  fs.mkdirSync(path.dirname(script), { recursive: true })
+  fs.writeFileSync(companion, "companion bytes\n")
+  fs.writeFileSync(script, "module.exports = 'script bytes'\n")
+  const originalBody = parseSkillFrontmatter(content).body
+  const effective = applySkillDescriptionOverride(content, definition)
+  assert.equal(parseSkillFrontmatter(effective).body, originalBody)
+
+  for (const host of SKILL_HOSTS) {
+    const rendered = renderSkillForHost(definition, host)
+    assert.equal(rendered.description, BRAINSTORMING_DESCRIPTION, host)
+    assert.equal(rendered.frontmatter.description, BRAINSTORMING_DESCRIPTION, host)
+    assert.equal(rendered.directory, definition.directory, host)
+    assert.equal(rendered.body.slice(0, originalBody.length), originalBody, host)
+    assert.equal(fs.readFileSync(companion, "utf8"), "companion bytes\n", host)
+    assert.equal(fs.readFileSync(script, "utf8"), "module.exports = 'script bytes'\n", host)
+  }
+})
+
+test("discovery and rendering expose one effective brainstorming document on every host", async () => {
+  const { applySkillDescriptionOverride } = await loadDescriptionOverrides()
+  const { getCorePaths } = await import("../src/paths.js")
+  const upstreamDirectory = path.join(getCorePaths().superpowersDir, "skills", "brainstorming")
+  const upstreamPath = path.join(upstreamDirectory, "SKILL.md")
+  const upstream = fs.readFileSync(upstreamPath, "utf8")
+  const effective = applySkillDescriptionOverride(upstream, {
+    source: "superpowers",
+    id: "brainstorming",
+  })
+  assert.equal(
+    parseSkillFrontmatter(effective).body,
+    parseSkillFrontmatter(upstream).body,
+    "the effective transformation must not rewrite the upstream body"
+  )
+  const companion = fs.readFileSync(path.join(upstreamDirectory, "visual-companion.md"))
+  const script = fs.readFileSync(path.join(upstreamDirectory, "scripts", "helper.js"))
+
+  for (const host of SKILL_HOSTS) {
+    const discovered = listSkillDefinitions({ host }).find(
+      (definition) => definition.source === "superpowers" && definition.id === "brainstorming"
+    )
+    assert.ok(discovered, host)
+    const rendered = renderSkillForHost(discovered, host)
+    const parsed = parseSkillFrontmatter(rendered.content)
+    assert.equal(discovered.name, "brainstorming", host)
+    assert.equal(rendered.name, discovered.name, host)
+    assert.equal(parsed.frontmatter.name, discovered.name, host)
+    assert.equal(discovered.description, BRAINSTORMING_DESCRIPTION, host)
+    assert.equal(rendered.description, discovered.description, host)
+    assert.equal(parsed.frontmatter.description, discovered.description, host)
+    assert.equal(discovered.directory, upstreamDirectory, host)
+    assert.equal(rendered.directory, upstreamDirectory, host)
+    assert.equal(rendered.path, upstreamPath, host)
+    assert.deepEqual(
+      fs.readFileSync(path.join(upstreamDirectory, "visual-companion.md")),
+      companion,
+      `${host} must retain the upstream companion resource`
+    )
+    assert.deepEqual(
+      fs.readFileSync(path.join(upstreamDirectory, "scripts", "helper.js")),
+      script,
+      `${host} must retain the upstream script resource`
+    )
+  }
+})
+
+test("a missing description is not synthesized by the effective transformation", async (t) => {
+  const { applySkillDescriptionOverride } = await loadDescriptionOverrides()
+  const content = "---\nname: brainstorming\nunknown: retained\n---\n# Body\n"
+  const definition = {
+    ...makeSkillFixture(t, "superpowers", content),
+    id: "brainstorming",
+    name: "brainstorming",
+  }
+
+  assert.equal(applySkillDescriptionOverride(content, definition), content)
+  const rendered = renderSkillForHost(definition, "pi")
+  assert.equal(rendered.description, undefined)
+  assert.equal(rendered.frontmatter.description, undefined)
+})
 
 test("Superpowers rendering flattens every docs root without changing similar path names", (t) => {
   const definition = makeSkillFixture(

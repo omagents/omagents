@@ -4,6 +4,7 @@ import path from "node:path"
 import { AGENT_VENV, AGENT_VENV_BIN, getVenvPython } from "../../hooks/python-env.js"
 import { getHostManifest } from "../hosts/host-manifest.js"
 import { HOST_TOOL_HOSTS } from "../hosts/tool-policy.js"
+import { applySkillDescriptionOverride } from "./description-overrides.js"
 
 export const SKILL_HOSTS = HOST_TOOL_HOSTS
 
@@ -326,7 +327,11 @@ export function renderSkillForHost(definition, host) {
   }
 
   const skillPath = selectSkillPath(definition.directory, host)
-  let content = applyToolMapping(fs.readFileSync(skillPath, "utf8"), host)
+  const effectiveDocument = applySkillDescriptionOverride(
+    fs.readFileSync(skillPath, "utf8"),
+    definition
+  )
+  let content = applyToolMapping(effectiveDocument, host)
   if (definition.source === "superpowers") {
     content = content.replace(SUPERPOWERS_DOCS_ROOT, "docs") + SUPERPOWERS_DOCS_PATH_NOTE
   }

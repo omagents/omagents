@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { getCorePaths } from "../paths.js"
+import { applySkillDescriptionOverride } from "./description-overrides.js"
 import { parseSkillFrontmatter, selectSkillPath, SKILL_HOSTS } from "./render.js"
 
 function discoverSkills(skillsRoot, source, host, onError) {
@@ -19,7 +20,11 @@ function discoverSkills(skillsRoot, source, host, onError) {
         if (!fs.existsSync(sharedPath)) return []
 
         const selectedPath = selectSkillPath(directory, host)
-        const { frontmatter } = parseSkillFrontmatter(fs.readFileSync(selectedPath, "utf8"))
+        const effectiveDocument = applySkillDescriptionOverride(
+          fs.readFileSync(selectedPath, "utf8"),
+          { source, id: entry.name }
+        )
+        const { frontmatter } = parseSkillFrontmatter(effectiveDocument)
         return [
           {
             id: entry.name,

@@ -25,6 +25,8 @@ const ROOT = path.resolve(import.meta.dirname, "..")
 const SKILLS_DIR = path.join(ROOT, "packages", "core", "skills")
 const PLUGINS_DIR = path.join(ROOT, "packages", "opencode", "src")
 const BOOTSTRAP = "<OmAgents_Skill_Routing>"
+const BRAINSTORMING_DESCRIPTION =
+  "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
 const SEARCH_PROXY_ENTRY = path.join(
   ROOT,
   "packages",
@@ -229,6 +231,8 @@ test("V2 setup registers every bundled skill once through Core with flattened Su
 
     const brainstorming = captured.skills.find((s) => s.id === "brainstorming")
     const writingPlans = captured.skills.find((s) => s.id === "writing-plans")
+    assert.equal(brainstorming.name, "brainstorming")
+    assert.equal(brainstorming.description, BRAINSTORMING_DESCRIPTION)
     assert.match(brainstorming.content, /docs\/specs\//)
     assert.match(writingPlans.content, /docs\/plans\//)
     assert.doesNotMatch(brainstorming.content, /docs\/superpowers\//)

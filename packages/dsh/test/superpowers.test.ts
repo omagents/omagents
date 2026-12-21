@@ -16,6 +16,9 @@ import { registerDshContext } from "../dist/host/register-context.js"
 import { registerDshSkills } from "../dist/host/register-skills.js"
 import { mountPromptStack, sessionWithEvents } from "./session-fixtures.js"
 
+const BRAINSTORMING_DESCRIPTION =
+  "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
+
 function createToolRegistry() {
   const definitions = new Map()
   return {
@@ -72,7 +75,11 @@ function createDeterministicBackend(tools) {
         prompt.includes("Tool Mapping for DeepSeek Harness")
       let match
       if (bootstrapVisible && /(?:let's\s+(?:make|build)|\bcreate\b|\bimplement\b)/i.test(text)) {
-        match = catalogEntries.find((entry) => /before any creative work/i.test(entry.description))
+        match = catalogEntries.find((entry) =>
+          /requirements are ambiguous|new feature or design needs exploration/i.test(
+            entry.description
+          )
+        )
       } else if (
         bootstrapVisible &&
         /(?:\bbug\b|\bfix\b|test failure|unexpected behavior)/i.test(text)
@@ -153,6 +160,19 @@ test("clean DSH composition routes the exact React request through real native t
   const catalog = decision.messages.find((message) => message.source.kind === "skill-catalog")
   assert.ok(catalog, "the native DSH skill catalog must be published without session opt-in")
   assert.equal(catalog.source.entries.length, 31)
+  const brainstormingCandidate = catalog.source.entries.find(
+    (entry) => entry.name === "brainstorming"
+  )
+  assert.ok(brainstormingCandidate, "DSH list() must advertise brainstorming")
+  assert.equal(brainstormingCandidate.description, BRAINSTORMING_DESCRIPTION)
+  const brainstorming = await root.skills.get("brainstorming")
+  assert.ok(brainstorming, "DSH get() must load brainstorming")
+  assert.equal(brainstorming.description, brainstormingCandidate.description)
+  assert.equal(brainstorming.description, BRAINSTORMING_DESCRIPTION)
+  assert.ok(
+    brainstorming.resourceBase.path.includes(path.join("superpowers", "skills", "brainstorming")),
+    "DSH get() must preserve the upstream resource root"
+  )
   const controller = await root.skills.get("using-superpowers")
   assert.ok(controller, "the guided using-superpowers override must remain lazily loadable")
   assert.equal(controller.description, USING_SUPERPOWERS_DESCRIPTION)

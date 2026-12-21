@@ -9,6 +9,8 @@ import * as core from "@omagents/core"
 import { discoverPiSkillNames, materializePiSkills, piSkillDirectory } from "../src/skills.js"
 
 const ROOT = path.resolve(import.meta.dirname, "..", "..", "..")
+const BRAINSTORMING_DESCRIPTION =
+  "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
 
 function makeConfigDir(t) {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-skills-"))
@@ -98,6 +100,42 @@ test("a changed render is rewritten even under the same version", (t) => {
 
   assert.deepEqual(second.written, ["brainstorming"])
   assert.match(fs.readFileSync(target, "utf8"), /^---\nname:/)
+})
+
+test("an effective-description digest change rewrites the same-version Pi cache", (t) => {
+  const configDir = makeConfigDir(t)
+  const version = "9.9.9"
+  const legacyCore = {
+    listSkillDefinitions: core.listSkillDefinitions,
+    renderSkillForHost(definition, host) {
+      const rendered = core.renderSkillForHost(definition, host)
+      if (definition.source !== "superpowers" || definition.id !== "brainstorming") {
+        return rendered
+      }
+      const upstream = core.parseSkillFrontmatter(
+        fs.readFileSync(path.join(definition.directory, "SKILL.md"), "utf8")
+      ).frontmatter.description
+      return {
+        ...rendered,
+        content: rendered.content.replace(
+          `description: ${JSON.stringify(BRAINSTORMING_DESCRIPTION)}`,
+          `description: ${JSON.stringify(upstream)}`
+        ),
+      }
+    },
+  }
+  const first = materializePiSkills({ configDir, core: legacyCore, version })
+  const target = path.join(first.skillPaths[0], "brainstorming", "SKILL.md")
+
+  const second = materializePiSkills({ configDir, core, version })
+
+  assert.deepEqual(second.written, ["brainstorming"])
+  assert.ok(
+    fs
+      .readFileSync(target, "utf8")
+      .includes(`description: ${JSON.stringify(BRAINSTORMING_DESCRIPTION)}`),
+    "Pi must materialize the changed effective frontmatter under the same Core version"
+  )
 })
 
 test("a new Core version materializes a fresh cache directory", (t) => {

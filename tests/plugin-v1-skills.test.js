@@ -21,6 +21,8 @@ const CORE_PATHS = getCorePaths()
 const CORE_VERSION = JSON.parse(
   fs.readFileSync(path.join(CORE_PATHS.root, "package.json"), "utf8")
 ).version
+const BRAINSTORMING_DESCRIPTION =
+  "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
 const EXPECTED_SKILLS = [
   "agents-python-tools",
   "ast-grep",
@@ -276,6 +278,8 @@ test("V1 materializes all 31 rendered skills without unresolved packaged resourc
     "test-driven-development/writing-good-tests.md",
     "subagent-driven-development/references/resuming.md",
     "subagent-driven-development/implementer-prompt.md",
+    "brainstorming/visual-companion.md",
+    "brainstorming/scripts/helper.js",
     "deep-research/references/workflow.md",
     "deep-research/templates/technical.md.tmpl",
   ]
@@ -301,6 +305,24 @@ test("V1 materializes all 31 rendered skills without unresolved packaged resourc
 
   const definitions = listSkillDefinitions({ host: "opencode-v1" })
   assert.equal(definitions.length, 31)
+  const brainstorming = definitions.find(
+    (definition) => definition.source === "superpowers" && definition.id === "brainstorming"
+  )
+  assert.ok(brainstorming)
+  assert.equal(brainstorming.description, BRAINSTORMING_DESCRIPTION)
+  assert.equal(
+    brainstorming.directory,
+    path.join(CORE_PATHS.superpowersDir, "skills", "brainstorming"),
+    "V1 must collect resources from the upstream Superpowers directory"
+  )
+  const materializedBrainstorming = fs.readFileSync(
+    path.join(directory, "brainstorming", "SKILL.md"),
+    "utf8"
+  )
+  assert.ok(
+    materializedBrainstorming.includes(`description: ${JSON.stringify(BRAINSTORMING_DESCRIPTION)}`),
+    "V1 materializes the effective frontmatter description"
+  )
   for (const definition of definitions) {
     const content = fs.readFileSync(path.join(directory, definition.id, "SKILL.md"), "utf8")
     assert.match(content, /^---\nname:/, `${definition.id} retains its complete frontmatter`)

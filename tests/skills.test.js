@@ -10,6 +10,8 @@ const ROOT = path.resolve(import.meta.dirname, "..")
 const CORE_PATHS = getCorePaths()
 const SKILLS_DIR = CORE_PATHS.skillsDir
 const HOSTS = ["opencode-v1", "opencode-v2", "codex", "dsh", "pi"]
+const BRAINSTORMING_DESCRIPTION =
+  "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
 
 function getSkillDirs() {
   return fs
@@ -147,6 +149,23 @@ test("skill discovery and rendering support exactly the five explicit hosts", ()
   assert.throws(() => listSkillDefinitions({ host: "unknown" }), /Unsupported skill host/)
   const definition = listSkillDefinitions({ host: "dsh" })[0]
   assert.throws(() => renderSkillForHost(definition, "unknown"), /Unsupported skill host/)
+})
+
+test("brainstorming discovery and rendering share the exact effective description", () => {
+  const upstreamDirectory = path.join(CORE_PATHS.superpowersDir, "skills", "brainstorming")
+
+  for (const host of HOSTS) {
+    const discovered = listSkillDefinitions({ host }).find(
+      (skill) => skill.source === "superpowers" && skill.id === "brainstorming"
+    )
+    assert.ok(discovered, `${host} must discover brainstorming`)
+    const rendered = renderSkillForHost(discovered, host)
+    assert.equal(discovered.description, BRAINSTORMING_DESCRIPTION, host)
+    assert.equal(rendered.description, BRAINSTORMING_DESCRIPTION, host)
+    assert.equal(parseFrontmatter(rendered.content).description, BRAINSTORMING_DESCRIPTION, host)
+    assert.equal(discovered.directory, upstreamDirectory, host)
+    assert.equal(rendered.directory, upstreamDirectory, host)
+  }
 })
 
 test("shared skills fall back to SKILL.md and host overrides replace the full content", () => {

@@ -12,6 +12,8 @@ const ROOT = path.resolve(import.meta.dirname, "..", "..", "..")
 const PACKAGE_NAME = "@omagents/omagents-codex"
 const VERSION = "0.24.0"
 const OLD_CODEX_COMMAND = "npx @omagents/omagents" + " codex"
+const BRAINSTORMING_DESCRIPTION =
+  "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."
 const SEARCH_PROXY_MODULES = [
   "backends.mjs",
   "errors.mjs",
@@ -303,6 +305,10 @@ describe("isolated standalone Codex package", () => {
     const writingPlansSkill = fs.readFileSync(
       path.join(pluginRoot, "skills", "superpowers", "writing-plans", "SKILL.md"),
       "utf8"
+    )
+    assert.ok(
+      brainstormingSkill.includes(`description: ${JSON.stringify(BRAINSTORMING_DESCRIPTION)}`),
+      "Codex writes effective brainstorming frontmatter"
     )
     assert.match(brainstormingSkill, /docs\/specs\//)
     assert.match(writingPlansSkill, /docs\/plans\//)
