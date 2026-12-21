@@ -1,8 +1,9 @@
 name: CI
 
 on:
+  # Every branch push runs the unit/packed matrix so work is validated before it
+  # reaches main; pull requests and main also run the browser composition.
   push:
-    branches: [main]
   pull_request:
     branches: [main]
 
@@ -99,6 +100,9 @@ jobs:
 
   browser:
     name: DSH Web (${{ matrix.os }})
+    # Branch pushes get the fast unit/packed matrix; the browser composition runs
+    # for pull requests and main, where integration evidence is required.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:

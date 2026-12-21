@@ -398,6 +398,16 @@ Dispatch actions expose `prompts[<host>]` (or `instructions[<host>]` for discove
 - **Recorded browser evidence:** the last full local browser composition run was on Linux x64 with Node v24.22.3 and the pinned `chromium_headless_shell-1259`, and reported `1 test / 1 pass / 0 fail`. No local browser run is claimed for 0.24.0: the tag-triggered publish workflow runs that gate on Ubuntu with the same pinned browser, and `node scripts/publish-all.js --execute` re-runs the complete gate before publishing any package.
 - **0.24.0 local scope:** the 0.24.0 candidate was verified on Linux x64 with formatting, syntax/typecheck, unit/Python, `test:eval --suite all`, offline seal, pack, and packed-install. Verification order: `npm run test:eval -- --suite all` → `npm run cache:seal:offline` → `npm run pack:all` → `npm run test:packed` → `npm run test:browser`.
 
+## Branch and Merge Workflow
+
+Feature work never lands directly on `main`:
+
+1. **Work on a topic branch.** Branch from `main`, implement there, and push the branch early. Every branch push runs the unit/packed matrix; pull requests and `main` additionally run the browser composition.
+2. **Validate on the branch before integrating.** `npm run release:check` must pass on the exact tree you intend to integrate. A green local unit run is not the gate.
+3. **Integrate as clean commits.** Rebase or squash so each commit that reaches `main` is one coherent, gate-passing change with a message describing what changed and why. "Fix the fix" commits stay on the branch.
+4. **Never force-push `main`** without explicit owner authorization. `--force-with-lease` is only for your own unpushed or just-pushed topic branch.
+5. **No commit, push, tag or publish without explicit authorization.** A verification request is not a publication request.
+
 ## Host and Dependency Upgrade Audits
 
 Hosts evolve faster than any model's memory. Audit against reality, in this order:

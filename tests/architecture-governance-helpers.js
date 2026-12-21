@@ -684,3 +684,63 @@ export function supplyChainViolations(inventory, baseline) {
   }
   return violations
 }
+
+/**
+ * Every host must make an explicit Board-ownership decision, and the decision
+ * must match the adapter. This is the enforceable half of "a new host is a
+ * manifest plus an evidence provider": adding a host without an entry, or
+ * switching ownership without updating the entry, fails the gate.
+ */
+export function hostOnboardingViolations({ baseline, manifests, root = ROOT }) {
+  const violations = []
+  const hosts = new Set(manifests.map((manifest) => manifest.host))
+  for (const host of hosts) {
+    if (!baseline[host]) {
+      violations.push(
+        `host ${host}: no onboarding entry (declare service/direct/none ownership, adapter, and tests)`
+      )
+    }
+  }
+  const adapters = new Set()
+  for (const [host, entry] of Object.entries(baseline)) {
+    if (!hosts.has(host)) violations.push(`baseline host ${host}: absent from HOST_MANIFESTS`)
+    adapters.add(entry.adapter)
+    const adapterPath = path.join(root, entry.adapter)
+    if (!fs.existsSync(adapterPath)) {
+      violations.push(`${host}: adapter ${entry.adapter} does not exist`)
+      continue
+    }
+    const text = fs.readFileSync(adapterPath, "utf8")
+    if (entry.ownership === "service") {
+      if (!text.includes("createBoardServiceClient")) {
+        violations.push(`${host}: a service host adapter must use createBoardServiceClient`)
+      }
+      const tests = entry.tests ?? []
+      if (tests.length === 0)
+        violations.push(`${host}: a service host must name its shared-Board tests`)
+      for (const test of tests) {
+        if (!fs.existsSync(path.join(root, test))) violations.push(`${host}: missing test ${test}`)
+      }
+    } else if (entry.ownership === "direct") {
+      if (text.includes("createBoardServiceClient")) {
+        violations.push(`${host}: a direct-ownership adapter must not use the Board Service client`)
+      }
+    } else if (entry.ownership !== "none") {
+      violations.push(`${host}: ownership must be one of service, direct, none`)
+    }
+  }
+  const hostPackages = ["opencode", "codex", "dsh", "pi"]
+  for (const id of hostPackages) {
+    for (const file of collectFiles(
+      `packages/${id}/src`,
+      new Set([".js", ".mjs", ".ts", ".tsx"])
+    )) {
+      if (!fs.readFileSync(path.join(root, file), "utf8").includes("createBoardServiceClient"))
+        continue
+      if (!adapters.has(file)) {
+        violations.push(`${file}: imports the Board Service client without a host onboarding entry`)
+      }
+    }
+  }
+  return violations
+}

@@ -864,3 +864,46 @@ export const SUPPLY_CHAIN_BASELINE = {
   },
   riskAcceptances: {},
 }
+
+/**
+ * Reviewed host onboarding decisions. Every host in the manifest registry must
+ * appear here with an explicit ownership mode, its adapter, and the tests that
+ * prove the mode. Adding a host without a decision fails the governance gate,
+ * which is what makes "manifest + evidence provider" onboarding real rather than
+ * aspirational.
+ */
+export const HOST_ONBOARDING_BASELINE = Object.freeze({
+  // OpenCode V1 and V2 share one adapter, so both are service-backed; V1 keeps
+  // its native `task(background: true)` launch shape but the Board is the same.
+  "opencode-v1": {
+    ownership: "service",
+    adapter: "packages/opencode/src/parallel.js",
+    tests: ["tests/opencode-recovery.test.js", "tests/plugin.test.js"],
+  },
+  "opencode-v2": {
+    ownership: "service",
+    adapter: "packages/opencode/src/parallel.js",
+    tests: [
+      "tests/opencode-recovery.test.js",
+      "packages/core/test/board-service-multiprocess.test.js",
+    ],
+  },
+  codex: {
+    ownership: "none",
+    adapter: "packages/codex/src/setup.js",
+    tests: ["packages/codex/test/capabilities.test.js"],
+  },
+  dsh: {
+    ownership: "service",
+    adapter: "packages/dsh/src/host/runtime.ts",
+    tests: ["packages/dsh/test/loader.test.ts", "packages/dsh/test/browser-job-board.spec.ts"],
+  },
+  pi: {
+    ownership: "service",
+    adapter: "packages/pi/src/board.js",
+    tests: [
+      "packages/pi/test/board.test.js",
+      "packages/core/test/board-service-multiprocess.test.js",
+    ],
+  },
+})

@@ -17,6 +17,7 @@ import {
 } from "../packages/pi/src/contract.js"
 import {
   COMPLEXITY_BASELINE,
+  HOST_ONBOARDING_BASELINE,
   SUPPLY_CHAIN_BASELINE,
   SURFACE_BASELINE,
 } from "./architecture-governance-baseline.js"
@@ -30,6 +31,7 @@ import {
   measureComplexityHotspots,
   measureCyclomaticComplexity,
   missingFromGate,
+  hostOnboardingViolations,
   releaseIntegrityEvidenceViolations,
   supplyChainViolations,
   surfaceBudgetViolations,
@@ -335,4 +337,29 @@ test("the standing governance suite is discovered by npm test and the release ga
   assert.match(manifest.scripts.test, /tests\/\*\.test\.js/)
   assert.ok(fs.existsSync(path.join(ROOT, "tests/architecture-governance.test.js")))
   assert.match(checker, /await runStep\(\["test"\]\)/)
+})
+
+test("every host declares its Board ownership and the declaration matches its adapter", () => {
+  const violations = hostOnboardingViolations({
+    baseline: HOST_ONBOARDING_BASELINE,
+    manifests: core.HOST_MANIFESTS,
+  })
+  assert.deepEqual(violations, [])
+})
+
+test("host onboarding violation meta-test detects a missing decision and a wrong ownership mode", () => {
+  const missing = { ...HOST_ONBOARDING_BASELINE }
+  delete missing.pi
+  assert.match(
+    hostOnboardingViolations({ baseline: missing, manifests: core.HOST_MANIFESTS }).join("\n"),
+    /host pi: no onboarding entry/
+  )
+  const misdeclared = {
+    ...HOST_ONBOARDING_BASELINE,
+    pi: { ...HOST_ONBOARDING_BASELINE.pi, ownership: "direct" },
+  }
+  assert.match(
+    hostOnboardingViolations({ baseline: misdeclared, manifests: core.HOST_MANIFESTS }).join("\n"),
+    /pi: a direct-ownership adapter must not use the Board Service client/
+  )
 })

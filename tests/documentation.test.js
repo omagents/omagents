@@ -1669,3 +1669,17 @@ test("root AGENTS pins the technical-debt prevention rules and their enforcement
     assert.ok(text.includes(mechanism), `AGENTS.md must name the enforcing mechanism ${mechanism}`)
   }
 })
+
+test("root AGENTS pins the branch and merge workflow", () => {
+  const text = read("AGENTS.md")
+  assert.ok(text.includes("## Branch and Merge Workflow"))
+  for (const required of [
+    "Work on a topic branch",
+    "Validate on the branch before integrating",
+    "Integrate as clean commits",
+    "Never force-push `main`",
+    "No commit, push, tag or publish without explicit authorization",
+  ]) {
+    assert.ok(text.includes(required), `AGENTS.md must state: ${required}`)
+  }
+})

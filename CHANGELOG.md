@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Technical-debt prevention rules are now part of the contributor contract.** `AGENTS.md` states 14 rules, each naming the test or script that enforces it: one authoritative contract per surface, every workspace inside the root gates, no floating runtime dependency, explicit lifetime/environment/teardown for long-lived child processes, kernel-lock liveness (never file existence), complexity ratchets on named hotspots, a public-surface budget, transactional release preparation, behavior-proof-or-explicit-semantics-change for refactors, boundary-level and async-aware tests, declared platform support, docs as part of the contract, evidence-backed blockers, and no unrequested scope. `tests/documentation.test.js` pins the rules and their mechanisms so they cannot be quietly dropped.
+- **Branch-first integration is the documented workflow.** Feature work lands on a topic branch, is pushed early so every branch push runs the unit/packed matrix (pull requests and `main` also run the browser composition), and is validated with `npm run release:check` before integration. Only clean, coherent commits reach `main`; `main` is never force-pushed without explicit owner authorization.
+
+- **Host onboarding is an enforceable decision.** `tests/architecture-governance-baseline.js` now records every host's Board ownership mode (`service`, `direct`, or `none`), its adapter, and the tests that prove the mode. The governance gate fails when a host has no entry, when an adapter imports `createBoardServiceClient` without a declaration, or when a service host is declared direct (and vice versa).
 
 ## [0.24.0] - 2026-12-20
 
