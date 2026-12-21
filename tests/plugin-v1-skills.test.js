@@ -1,4 +1,4 @@
-import { test } from "node:test"
+import { afterEach, test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
@@ -79,14 +79,23 @@ function makeStorage(t) {
   return storage
 }
 
+const openPlugins = new Set()
+afterEach(async () => {
+  const plugins = [...openPlugins]
+  openPlugins.clear()
+  for (const plugin of plugins) await plugin.dispose?.().catch(() => {})
+})
+
 async function makePlugin(storage) {
   const mod = await importModule(PLUGIN_ENTRY)
-  return mod.default.server({
+  const plugin = await mod.default.server({
     omagents: {
       jobStorePath: path.join(storage, "job-board.json"),
       tuiStatePath: path.join(storage, "tui-state.json"),
     },
   })
+  openPlugins.add(plugin)
+  return plugin
 }
 
 function runV1Child({ dataHome, home, cwd = ROOT, platform = null }) {
@@ -97,6 +106,7 @@ function runV1Child({ dataHome, home, cwd = ROOT, platform = null }) {
     const plugin = await mod.server({});
     const config = { skills: { paths: [] }, mcp: {} };
     await plugin.config(config);
+    await plugin.dispose?.();
     console.log(JSON.stringify(config.skills.paths[0]));
   `
   return new Promise((resolve, reject) => {

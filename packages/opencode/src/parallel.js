@@ -6,36 +6,29 @@
  * and durable JSON persistence are owned by Core.
  */
 
-import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
 import {
-  acquireProfileOwnership,
-  assertProfileWriterWindow,
-  createArtifactStore,
+  createBoardServiceClient,
   createInvocationContext,
-  createProfileMutationQueue,
   createTrustedResultWriter,
   describeUnsupportedJobSnapshot,
   fingerprintCurrentOutcome,
   fingerprintRequestManifest,
-  inspectJobSnapshotVersion,
   isJobBoardPersistenceDegraded,
   isUnsupportedJobSnapshotVersionError,
   JOB_BOARD_ACK,
   JOB_BOARD_HEADING,
   JOB_BOARD_SENTINEL,
-  JobBoard,
-  JsonJobStore,
   renderHostToolPolicy,
+  resolveBoardServicePaths,
   resolveHostCapabilities,
   resolveHostToolPolicy,
   sanitizePublicText,
   unsupportedResearchNativeEntry,
   view,
-  writeProfileWriterMarker,
 } from "../../core/src/index.js"
 import {
   buildOpenCodeJobBoardContext,
@@ -47,7 +40,7 @@ import { assertCandidateHostPort } from "./durable-v2/host-port.js"
 import { DURABLE_V2_SYSTEM_PROMPT } from "./durable-v2/instructions.js"
 import { getJobStorePath, getTuiStatePath } from "./job-store-paths.js"
 
-const HOST = "opencode"
+const HOST = "opencode-v2"
 
 /**
  * Request-composition evidence owned by the plugin entry: the resident
@@ -82,7 +75,8 @@ function isUnsupportedCustody(entry) {
  */
 function persistenceDegraded(entry) {
   if (entry.storageUnsupported !== undefined) return true
-  if (entry.jobStore?.degraded === true) return true
+  if (entry.serviceUnavailable !== undefined) return true
+  if (entry.client !== undefined && entry.client.durable !== true) return true
   if (entry.storageDurable !== true) return false
   return isJobBoardPersistenceDegraded(entry.board?.diagnostics)
 }
@@ -103,13 +97,26 @@ function durableAdmissionOpen(entry) {
  * withdraws durable launch admission, replay, and artifact writes.
  */
 function resolveEntryCapabilities(entry) {
+  const unsupported = isUnsupportedCustody(entry)
+  const unavailable = entry.serviceUnavailable !== undefined
   const durable = entry.storageDurable === true && !persistenceDegraded(entry)
-  const boardStatus = isUnsupportedCustody(entry) ? "unsupported" : durable ? "durable" : "inline"
+  const boardStatus = unsupported || unavailable ? "unsupported" : durable ? "durable" : "inline"
+  const ownership = unsupported
+    ? "not-owner"
+    : unavailable
+      ? entry.serviceUnavailable.recoveryRequired === true
+        ? "recovery-required"
+        : "not-owner"
+      : entry.client !== undefined
+        ? entry.client.durable === true
+          ? "owned"
+          : "not-owner"
+        : entry.ownership?.status
   return resolveHostCapabilities({
     host: "opencode-v2",
     hostVersion: entry.hostVersion,
     evidence: {
-      ownership: isUnsupportedCustody(entry) ? "not-owner" : entry.ownership?.status,
+      ownership,
       board: {
         status: boardStatus,
         writable: durable,
@@ -266,106 +273,6 @@ function reportAdapterDiagnostic(entry, { code, message }) {
   if (diagnostics.length > MAX_ADAPTER_DIAGNOSTICS) diagnostics.shift()
 }
 
-const TENURE_LOST_CODE = "ERR_OPENCODE_PROFILE_TENURE_LOST"
-
-/**
- * Fence every durable OpenCode Board save/flush with the profile tenure.
- *
- * Core's `JobBoard` calls its store directly, so without this wrapper a runtime
- * that lost custody could keep replacing the owner's profile file and could keep
- * treating `flush()` as durable evidence. Each admitted save re-verifies the
- * tenure; the first verification or write failure is sticky, records one
- * bounded adapter diagnostic, withdraws durable admission immediately, and can
- * never touch the owner's file again. There is no takeover and no second writer.
- */
-function createFencedJobStore(store, ownership, entry) {
-  let failure
-  let tail = Promise.resolve()
-  const record = (operation, error) => {
-    failure ??= error
-    reportAdapterDiagnostic(entry, {
-      code: TENURE_LOST_CODE,
-      message: `Profile tenure is no longer provable; durable Job Board ${operation} is closed`,
-    })
-  }
-  const assertFence = async () => {
-    if (failure !== undefined) throw failure
-    try {
-      await ownership.verify()
-    } catch (error) {
-      record("verify", error)
-      throw failure
-    }
-  }
-  const settle = async () => {
-    while (true) {
-      const pending = tail
-      await pending
-      if (pending === tail) return
-    }
-  }
-
-  return {
-    get filePath() {
-      return store.filePath
-    },
-    get diagnostics() {
-      return store.diagnostics
-    },
-    get degraded() {
-      return failure !== undefined
-    },
-    async load() {
-      await assertFence()
-      return store.load()
-    },
-    save(snapshot) {
-      const admitted = tail.then(async () => {
-        if (failure !== undefined) throw failure
-        try {
-          await ownership.verify()
-        } catch (error) {
-          record("verify", error)
-          throw failure
-        }
-        try {
-          await store.save(snapshot)
-        } catch (error) {
-          record("write", error)
-          throw failure
-        }
-      })
-      tail = admitted.then(
-        () => {},
-        () => {}
-      )
-      return admitted
-    },
-    async flush() {
-      await settle()
-      await assertFence()
-      try {
-        await store.flush()
-      } catch (error) {
-        record("flush", error)
-        throw failure
-      }
-    },
-    async close() {
-      // Drain every admitted save before the underlying writer closes, so a
-      // concurrent commit never becomes a spurious "closed store" failure. The
-      // entry owns tenure release; a fenced store never rewrites lost evidence.
-      await settle()
-      if (failure !== undefined) return
-      try {
-        await store.close()
-      } catch {
-        // Board.close() reports its own persistence failure.
-      }
-    },
-  }
-}
-
 function recordLegacyPresentation(entry, parentSessionId, presented) {
   if (presented.length === 0) return
   const presentations = (entry.legacyPresentations ||= new Map())
@@ -412,14 +319,15 @@ function clearAllLegacyPresentations(entry) {
 /**
  * Heuristic acknowledgement is a durable transition, not an in-memory label.
  *
- * Tenure is revalidated (and any previously queued write confirmed) immediately
- * before the mutation, and the acknowledgement's own fenced write is confirmed
- * afterwards. On any failure the unacknowledged notification state is restored
- * for exactly the fingerprints this runtime acknowledged, the runtime-presented
- * evidence is cleared, and no durable acknowledgement is claimed.
+ * The service connection is revalidated (and any previously queued write
+ * confirmed) immediately before the mutation, and the acknowledgement's own
+ * service-backed write is confirmed afterwards. On any failure the
+ * unacknowledged notification state is restored for exactly the fingerprints
+ * this runtime acknowledged, the runtime-presented evidence is cleared, and no
+ * durable acknowledgement is claimed.
  */
 function fencedPersistenceAvailable(entry) {
-  return entry.jobStore?.degraded !== true && !persistenceDegraded(entry)
+  return !persistenceDegraded(entry)
 }
 
 async function confirmLegacyDurability(entry) {
@@ -442,13 +350,22 @@ async function confirmLegacyDurability(entry) {
 async function commitLegacyAcknowledgement(entry, parentSessionId, entries) {
   if (entries.length === 0) return []
   if (!(await confirmLegacyDurability(entry))) return []
-  const acknowledged = entry.board.acknowledgePresentedOutcomes(parentSessionId, entries)
+  let acknowledged
+  try {
+    acknowledged = await entry.board.acknowledgePresentedOutcomes(parentSessionId, entries)
+  } catch {
+    reportAdapterDiagnostic(entry, {
+      code: "ERR_JOB_BOARD_PERSIST",
+      message: "Durable Job Board acknowledgement failed; outcomes remain unacknowledged",
+    })
+    return []
+  }
   if (acknowledged.length === 0) return []
   try {
     await entry.board.flush()
   } catch {
     try {
-      entry.board.restorePresentedOutcomes?.(parentSessionId, acknowledged)
+      await entry.board.restorePresentedOutcomes?.(parentSessionId, acknowledged)
     } catch {
       // The public restore never depends on durable success.
     }
@@ -486,6 +403,144 @@ async function acknowledgeLegacyInjected(entry, parentSessionId) {
   return commitLegacyAcknowledgement(entry, parentSessionId, entries)
 }
 
+const SERVICE_OWNERSHIP_LOST_CODE = "ERR_OPENCODE_PROFILE_TENURE_LOST"
+
+/**
+ * Adapter ownership facade over the shared Board Service connection.
+ *
+ * The service process, not this host, owns the profile tenure, mutation queue,
+ * Board store, and artifact root. This handle only proves that the live service
+ * connection is still admitting durable operations, so existing fail-closed
+ * checks keep their meaning without opening a second writer here.
+ */
+function createServiceOwnership(client, entry) {
+  const lost = () => {
+    const error = new Error(
+      "Profile tenure is no longer provable; durable Job Board writes are closed"
+    )
+    error.code = SERVICE_OWNERSHIP_LOST_CODE
+    return error
+  }
+  return {
+    status: "owned",
+    owned: true,
+    get admissionOpen() {
+      return client.durable === true && !persistenceDegraded(entry)
+    },
+    assertOwned() {
+      if (!this.admissionOpen) throw lost()
+    },
+    async verify() {
+      if (client.durable !== true || persistenceDegraded(entry)) throw lost()
+      return true
+    },
+    async close() {
+      await client.dispose?.()
+    },
+  }
+}
+
+function createUnavailableBoard(profileId) {
+  let listeners = new Set()
+  const unavailable = () => {
+    const error = new Error(
+      "The profile Board Service is unavailable; durable Board operations are closed"
+    )
+    error.code = "ERR_BOARD_SERVICE_UNAVAILABLE"
+    throw error
+  }
+  const snapshot = () => ({
+    version: 2,
+    revision: 0,
+    jobs: [],
+    parents: [],
+    deliveries: [],
+    gates: [],
+    checkpoints: [],
+    tombstones: [],
+  })
+  return {
+    profileId,
+    revision: 0,
+    diagnostics: [],
+    mutationQueue: undefined,
+    now: () => Date.now(),
+    get: () => undefined,
+    list: () => [],
+    listPendingOutcomes: () => [],
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    snapshot,
+    exportLegacySnapshot: () => ({ version: 1, revision: 0, jobs: [], deliveries: [] }),
+    getParentProtocol: () => undefined,
+    listSemanticEvents: () => [],
+    getLaunchGate: () => undefined,
+    flush: unavailable,
+    close: async () => {
+      listeners = new Set()
+    },
+    registerLaunch: unavailable,
+    bindHostTask: unavailable,
+    prepareLaunch: unavailable,
+    requestCancellation: unavailable,
+    markTerminal: unavailable,
+    markInjected: unavailable,
+    acknowledgeInjected: unavailable,
+    recordResult: unavailable,
+    reconcile: unavailable,
+    updateReaping: unavailable,
+    recordLaunchAdmission: unavailable,
+    markLaunchHandoff: unavailable,
+    requestLaunchCancellation: unavailable,
+    disposeLaunch: unavailable,
+    enterLaunchGate: unavailable,
+    reconcileHostRestart: unavailable,
+    observePresentedOutcomes: unavailable,
+    acknowledgePresentedOutcomes: unavailable,
+    restorePresentedOutcomes: unavailable,
+    prune: unavailable,
+    activateCandidateParent: unavailable,
+    appendSemanticEvent: unavailable,
+    prepareCheckpoint: unavailable,
+    reopenForRevert: unavailable,
+    prepareAttempt: unavailable,
+    recordAdmission: unavailable,
+    markSegmentDelivered: unavailable,
+    acknowledgeSegmentAttempt: unavailable,
+    beginRecoveryPass: unavailable,
+    blockCurrentAttempt: unavailable,
+  }
+}
+
+function pathProfileRoot(filePath) {
+  const storageRoot = path.dirname(filePath)
+  return path.basename(storageRoot) === "omagents" ? path.dirname(storageRoot) : storageRoot
+}
+
+function serviceUnavailableDiagnostic(error) {
+  if (error?.code === "ERR_BOARD_SERVICE_RECOVERY_REQUIRED") {
+    return {
+      code: "ERR_OPENCODE_BOARD_RECOVERY_REQUIRED",
+      message:
+        "The profile Board Service requires explicit recovery before it admits durable Board operations",
+      recoveryRequired: true,
+    }
+  }
+  if (error?.code === "ERR_BOARD_SERVICE_SNAPSHOT_UNREADABLE") {
+    return {
+      code: "ERR_OPENCODE_BOARD_NON_DURABLE",
+      message:
+        "The durable Job Board snapshot is unreadable or corrupt; it was preserved without starting a writer, so Board operations are closed",
+    }
+  }
+  return {
+    code: "ERR_OPENCODE_BOARD_NON_DURABLE",
+    message: "The profile Board Service is unavailable; durable Board operations are closed",
+  }
+}
+
 function getBoardEntry(ctx) {
   const injected = ctx?.omagents?.jobBoard
   if (injected) {
@@ -504,16 +559,12 @@ function getBoardEntry(ctx) {
   const filePath = path.resolve(ctx?.omagents?.jobStorePath || getJobStorePath())
   if (boardEntriesByPath.has(filePath)) return boardEntriesByPath.get(filePath)
 
-  // OpenCode has no compatible legacy cross-process lock. Older and newer
-  // writers must not run concurrently; a confirmed maintenance window is the
-  // documented upgrade/downgrade boundary.
-  const storageRoot = path.dirname(filePath)
-  const profileId = crypto.createHash("sha256").update(storageRoot).digest("hex")
-  const mutationQueue = createProfileMutationQueue()
+  const profileRoot = pathProfileRoot(filePath)
+  const profileId = resolveBoardServicePaths(profileRoot).profileId
   const entry = {
     filePath,
+    profileRoot,
     profileId,
-    mutationQueue,
     owned: true,
     references: 0,
     hostVersion: ctx?.omagents?.hostVersion,
@@ -523,75 +574,67 @@ function getBoardEntry(ctx) {
     },
   }
   entry.promise = (async () => {
-    const ownership = await acquireProfileOwnership({
-      lockDirectory: path.join(storageRoot, "profile-tenure"),
-    })
-    entry.ownership = ownership
-    if (ownership.status === "owned") {
-      // Identify a newer snapshot read-only *before* any writer-window check, so
-      // the specialized unsupported diagnosis is never hidden behind a missing
-      // or different writer marker. Nothing is written on this path.
-      const inspected = await inspectJobSnapshotVersion(filePath)
-      if (inspected.status === "unsupported") {
-        const described = describeUnsupportedJobSnapshot(inspected)
+    let client
+    try {
+      if (ctx?.omagents?.boardServiceClient) {
+        client = ctx.omagents.boardServiceClient
+      } else {
+        client = await createBoardServiceClient({
+          profileRoot,
+          host: "opencode-v2",
+          profileId,
+          timeoutMs: 15000,
+        })
+      }
+      if (client.durable !== true) {
+        const recoveryRequired = client.recovery?.requiresReconciliation === true
+        const diagnostic = serviceUnavailableDiagnostic(
+          recoveryRequired ? { code: "ERR_BOARD_SERVICE_RECOVERY_REQUIRED" } : undefined
+        )
+        entry.serviceUnavailable = diagnostic
+        entry.storageDurable = false
+        reportAdapterDiagnostic(entry, diagnostic)
+        await client.dispose?.().catch(() => {})
+        const board = createUnavailableBoard(profileId)
+        entry.board = board
+        entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
+        return board
+      }
+      entry.client = client
+      entry.board = client.board
+      entry.artifacts = client.artifacts
+      entry.storageDurable = true
+      entry.ownership = createServiceOwnership(client, entry)
+      entry.resultWriter = createTrustedResultWriter({
+        host: HOST,
+        profileId,
+        kind: "runner",
+      })
+      return entry.board
+    } catch (error) {
+      if (isUnsupportedJobSnapshotVersionError(error)) {
+        const described = describeUnsupportedJobSnapshot(error)
         entry.storageUnsupported = described
         entry.storageDurable = false
-        entry.inlineOnly = true
-        await ownership.close?.()
-        entry.ownership = undefined
-        return new JobBoard({ profileId, mutationQueue })
-      }
-      try {
-        // Older OpenCode writers have no tenure. Upgrading or downgrading the
-        // writer protocol requires an externally confirmed maintenance window.
-        await assertProfileWriterWindow({
-          boardPath: filePath,
-          host: HOST,
-          confirmMaintenanceWindow: process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW === "1",
-        })
-      } catch (error) {
-        if (error?.code !== "ERR_PROFILE_WRITER_UNSUPPORTED") throw error
         reportAdapterDiagnostic(entry, {
-          code: "ERR_OPENCODE_WRITER_WINDOW_REQUIRED",
-          message:
-            "OpenCode profile writer upgrade requires a confirmed maintenance window; using an inline-only Board",
+          code: "ERR_OPENCODE_JOB_STORE_UNSUPPORTED_VERSION",
+          message: described.message,
         })
-        await ownership.close?.()
-        entry.ownership = undefined
-        entry.storageDurable = false
-        entry.inlineOnly = true
-        return new JobBoard({ profileId, mutationQueue })
+        const board = createUnavailableBoard(profileId)
+        entry.board = board
+        entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
+        return board
       }
-    }
-    if (ownership.status !== "owned" || entry.inlineOnly) {
-      // A non-owner keeps an in-memory, inline-only Board for its own unkeyed
-      // children and never opens the durable profile file.
+      const diagnostic = serviceUnavailableDiagnostic(error)
+      entry.serviceUnavailable = diagnostic
       entry.storageDurable = false
-      entry.inlineOnly = true
-      return new JobBoard({ profileId, mutationQueue })
+      reportAdapterDiagnostic(entry, diagnostic)
+      await client?.dispose?.().catch(() => {})
+      const board = createUnavailableBoard(profileId)
+      entry.board = board
+      entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
+      return board
     }
-    const fencedStore = createFencedJobStore(new JsonJobStore({ filePath }), ownership, entry)
-    entry.jobStore = fencedStore
-    const board = await JobBoard.open({
-      store: fencedStore,
-      profileId,
-      mutationQueue,
-      ownership,
-    })
-    await board.adoptLegacyJobs({ profileId, host: HOST })
-    await writeProfileWriterMarker({ boardPath: filePath, host: HOST })
-    entry.artifacts = createArtifactStore({
-      root: path.join(storageRoot, "artifacts"),
-      ownership,
-      mutationQueue,
-      authorize: { job: (owner) => board.get(owner.jobId) },
-    })
-    entry.resultWriter = createTrustedResultWriter({
-      host: HOST,
-      profileId,
-      kind: "runner",
-    })
-    return board
   })()
   boardEntriesByPath.set(filePath, entry)
   return entry
@@ -605,14 +648,15 @@ function acquireBoardRuntime(entry, ctx, query) {
       entry.board = board
       entry.storageDurable ??= entry.owned && entry.ownership?.status === "owned"
       entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
-      // A newer snapshot is never reconciled: unknown jobs are not replayed.
-      if (entry.storageUnsupported === undefined) {
+      // A newer snapshot or unavailable service is never reconciled: unknown
+      // jobs are not replayed and no host-local fallback exists.
+      if (entry.storageUnsupported === undefined && entry.serviceUnavailable === undefined) {
         try {
           await board.reconcile({ query })
         } catch (error) {
           warnIfDebug("[omagents] job recovery failed:", error.message)
         }
-      } else {
+      } else if (entry.storageUnsupported !== undefined) {
         reportAdapterDiagnostic(entry, {
           code: "ERR_OPENCODE_JOB_STORE_UNSUPPORTED_VERSION",
           message: entry.storageUnsupported.message,
@@ -621,41 +665,8 @@ function acquireBoardRuntime(entry, ctx, query) {
       return { board, entry }
     })
     .catch(async (error) => {
-      // A newer Core owns the file. That is not corruption and not an empty
-      // Board: preserve the bytes, keep custody unsupported, and refuse durable
-      // writes, launch admission, replay, and artifact writes.
-      const unsupportedSnapshot = isUnsupportedJobSnapshotVersionError(error)
-      if (unsupportedSnapshot) {
-        const described = describeUnsupportedJobSnapshot(error)
-        entry.storageUnsupported = described
-        entry.storageDurable = false
-        entry.inlineOnly = true
-        try {
-          await entry.artifacts?.close()
-        } catch {
-          // Preserve the original initialization failure.
-        }
-        entry.artifacts = undefined
-        try {
-          await entry.ownership?.close?.()
-        } catch {
-          // Preserve the original initialization failure.
-        }
-        entry.ownership = undefined
-        const board = new JobBoard({
-          profileId: entry.profileId,
-          mutationQueue: entry.mutationQueue,
-        })
-        entry.board = board
-        reportAdapterDiagnostic(entry, {
-          code: "ERR_OPENCODE_JOB_STORE_UNSUPPORTED_VERSION",
-          message: described.message,
-        })
-        entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
-        return { board, entry, unsupportedSnapshot: described }
-      }
-
-      // An unreadable store must not reject every model-context transformation.
+      // Reservation for unexpected initialization failures: fail closed with an
+      // unavailable Board instead of an in-memory durable-looking fallback.
       warnIfDebug("[omagents] job store initialization failed:", error.message)
       try {
         await entry.artifacts?.close()
@@ -669,14 +680,12 @@ function acquireBoardRuntime(entry, ctx, query) {
         // Preserve the original initialization failure.
       }
       entry.ownership = undefined
-      const board = new JobBoard({ profileId: entry.profileId })
-      entry.board = board
+      const diagnostic = serviceUnavailableDiagnostic(error)
+      entry.serviceUnavailable = diagnostic
       entry.storageDurable = false
-      reportAdapterDiagnostic(entry, {
-        code: "ERR_OPENCODE_BOARD_NON_DURABLE",
-        message:
-          "Job store initialization failed; using best-effort in-memory Board records that are not durable",
-      })
+      reportAdapterDiagnostic(entry, diagnostic)
+      const board = createUnavailableBoard(entry.profileId)
+      entry.board = board
       entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
       return { board, entry }
     })
@@ -920,6 +929,7 @@ async function releaseBoardRuntime(runtime) {
     entry.unsubscribe?.()
     try {
       await entry.candidateController?.dispose()
+      if (entry.storageDurable === true) await board.flush()
       await board.close()
     } finally {
       try {
@@ -1234,7 +1244,13 @@ function updateBoardPart(parts, boardText, { cloneReferencePart = false } = {}) 
   return { updated: true, contextText: ownedAfter ? ownedAfter.text : "" }
 }
 
-function injectBoardIntoParts(entry, board, sessionID, parts, { cloneReferencePart = false } = {}) {
+async function injectBoardIntoParts(
+  entry,
+  board,
+  sessionID,
+  parts,
+  { cloneReferencePart = false } = {}
+) {
   const invocation = sessionInvocation(entry, sessionID)
   if (!invocation) return
   const boardText = buildOpenCodeJobBoardContext(board, invocation)
@@ -1244,13 +1260,13 @@ function injectBoardIntoParts(entry, board, sessionID, parts, { cloneReferencePa
     .listPendingOutcomes(sessionID)
     .filter((job) => contextText.includes(`- ${job.alias} / ${job.id} /`))
     .map((job) => job.id)
-  if (injectedIds.length > 0) board.markInjected(injectedIds)
+  if (injectedIds.length > 0) await board.markInjected(injectedIds)
 }
 
 async function injectCurrentBoardIntoParts({ board, entry, parentSessionId, parts }) {
   let capture
   try {
-    capture = board.captureCurrentDelivery(parentSessionId)
+    capture = await board.captureCurrentDelivery(parentSessionId)
   } catch (error) {
     clearLegacyPresentation(entry, parentSessionId)
     throw error
@@ -1288,7 +1304,7 @@ async function injectCurrentBoardIntoParts({ board, entry, parentSessionId, part
   let presented
   try {
     const matches = matchOpenCodePresentedOutcomes(capture, contextText, invocation)
-    presented = board.observePresentedOutcomes(parentSessionId, matches)
+    presented = await board.observePresentedOutcomes(parentSessionId, matches)
   } catch {
     clearLegacyPresentation(entry, parentSessionId)
     return { presented: [], contextText: "" }
@@ -1414,7 +1430,7 @@ export function createParallelHooks(ctx) {
     // Best-effort host capability setup.
   }
 
-  return {
+  const hooks = {
     "experimental.chat.system.transform": async (_input, output) => {
       output.system = output.system || []
       if (output.system.includes(PARALLEL_SYSTEM_PROMPT)) return
@@ -1444,9 +1460,9 @@ export function createParallelHooks(ctx) {
       if (!taskID || !state) return
 
       const { board } = await runtime.ready
-      registerLaunch(board, taskID, pending.parentSessionId, pending.agentType, pending.label)
+      await registerLaunch(board, taskID, pending.parentSessionId, pending.agentType, pending.label)
       if (state !== "running") {
-        markHostTerminal(board, taskID, state, {
+        await markHostTerminal(board, taskID, state, {
           resultSummary: parseTaskResultFromOutput(outputText),
         })
       }
@@ -1463,7 +1479,7 @@ export function createParallelHooks(ctx) {
           const taskID = parseTaskIdFromOutput(part.text)
           const state = parseTaskStateFromOutput(part.text)
           if (!taskID || !state || state === "running") continue
-          markHostTerminal(board, taskID, state, {
+          await markHostTerminal(board, taskID, state, {
             resultSummary: parseTaskResultFromOutput(part.text),
           })
         }
@@ -1484,7 +1500,9 @@ export function createParallelHooks(ctx) {
         output.messages[0]?.sessionID ||
         _input?.sessionID ||
         undefined
-      injectBoardIntoParts(entry, board, sessionID, lastUser.parts, { cloneReferencePart: true })
+      await injectBoardIntoParts(entry, board, sessionID, lastUser.parts, {
+        cloneReferencePart: true,
+      })
     },
 
     event: async ({ event }) => {
@@ -1497,10 +1515,10 @@ export function createParallelHooks(ctx) {
         (type === "session.idle" || (type === "session.status" && properties.type === "idle")) &&
         sessionID
       ) {
-        board.acknowledgeInjected(sessionID)
+        await board.acknowledgeInjected(sessionID)
         const job = findHostJob(board, sessionID)
         if (job?.executionState === "running") {
-          markHostTerminal(board, sessionID, "completed")
+          await markHostTerminal(board, sessionID, "completed")
         }
         return
       }
@@ -1511,7 +1529,7 @@ export function createParallelHooks(ctx) {
       }
 
       if (type === "session.execution.succeeded" && sessionID) {
-        markHostTerminal(board, sessionID, "completed")
+        await markHostTerminal(board, sessionID, "completed")
         return
       }
       if (
@@ -1520,7 +1538,7 @@ export function createParallelHooks(ctx) {
         sessionID
       ) {
         const message = properties.error?.message
-        markHostTerminal(board, sessionID, "failed", {
+        await markHostTerminal(board, sessionID, "failed", {
           ...(message ? { error: { message } } : {}),
         })
         return
@@ -1530,14 +1548,14 @@ export function createParallelHooks(ctx) {
           (type === "session.status" && ["cancelled", "interrupted"].includes(properties.type))) &&
         sessionID
       ) {
-        markHostTerminal(board, sessionID, "cancelled")
+        await markHostTerminal(board, sessionID, "cancelled")
         return
       }
 
       if (type === "session.deleted" && sessionID) {
         const job = findHostJob(board, sessionID)
         if (job && ["running", "cancelling"].includes(job.executionState)) {
-          board.markTerminal(job.id, {
+          await board.markTerminal(job.id, {
             state: "interrupted",
             error: { code: "HOST_MISSING", message: "host session was deleted" },
           })
@@ -1652,7 +1670,7 @@ export function createParallelHooks(ctx) {
 
           try {
             await client.session.abort({ path: { id: job.hostTaskId } })
-            board.requestCancellation(job.id)
+            await board.requestCancellation(job.id)
             // Reauthorize after the awaited side effect before returning a body.
             const current = board.get(job.id)
             const after = current
@@ -1673,6 +1691,18 @@ export function createParallelHooks(ctx) {
       },
     },
   }
+  // Non-enumerable lifecycle hook for embedders and tests. Hosts enumerate the
+  // hook surface; an explicit disposer closes the shared service connection
+  // without becoming a V1 hook name.
+  let disposed
+  Object.defineProperty(hooks, "dispose", {
+    enumerable: false,
+    value: async () => {
+      disposed ??= releaseBoardRuntime(runtime)
+      return disposed
+    },
+  })
+  return hooks
 }
 
 // ─── OpenCode V2 host parsing ────────────────────────────────────────────────
@@ -1728,7 +1758,7 @@ async function handleV2Event(board, pendingCalls, event, tuiStatePath, { acknowl
     if (!sessionID) return
     const job = findHostJob(board, sessionID)
     if (job) {
-      if (job.executionState === "running") markHostTerminal(board, sessionID, "completed")
+      if (job.executionState === "running") await markHostTerminal(board, sessionID, "completed")
     } else {
       await acknowledgeIdle?.(sessionID)
     }
@@ -1739,13 +1769,13 @@ async function handleV2Event(board, pendingCalls, event, tuiStatePath, { acknowl
     return
   }
   if (type === "session.execution.succeeded") {
-    if (sessionID) markHostTerminal(board, sessionID, "completed")
+    if (sessionID) await markHostTerminal(board, sessionID, "completed")
     return
   }
   if (type === "session.execution.failed") {
     const message = typeof data.error?.message === "string" ? data.error.message : undefined
     if (sessionID) {
-      markHostTerminal(board, sessionID, "failed", {
+      await markHostTerminal(board, sessionID, "failed", {
         ...(message ? { error: { message } } : {}),
       })
     }
@@ -1758,16 +1788,16 @@ async function handleV2Event(board, pendingCalls, event, tuiStatePath, { acknowl
     const job = findHostJob(board, sessionID)
     if (!job) return
     if (interruption === "interrupted") {
-      board.markTerminal(job.id, { state: "interrupted" })
+      await board.markTerminal(job.id, { state: "interrupted" })
     } else {
-      markHostTerminal(board, sessionID, interruption)
+      await markHostTerminal(board, sessionID, interruption)
     }
     return
   }
   if (type === "session.deleted" && sessionID) {
     const job = findHostJob(board, sessionID)
     if (job && ["running", "cancelling"].includes(job.executionState)) {
-      board.markTerminal(job.id, {
+      await board.markTerminal(job.id, {
         state: "interrupted",
         error: { code: "HOST_MISSING", message: "host session was deleted" },
       })
@@ -1791,6 +1821,7 @@ export async function setupParallelV2(ctx, options = {}) {
   const entry = runtime.entry
   // A live reader: durable admission and artifact support can be withdrawn later.
   options.onCapabilities?.(() => resolveEntryCapabilities(entry))
+  options.onBoardServiceClient?.(entry.client)
   const hasCandidateOption = Object.hasOwn(options, "candidateHost")
   const candidateAttachment = hasCandidateOption
     ? await attachCandidateHost({ entry, board }, options.candidateHost)

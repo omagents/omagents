@@ -273,7 +273,7 @@ test("a confirmed maintenance window still refuses a newer snapshot", async (t) 
   }
 })
 
-test("a generic OpenCode store I/O failure degrades to inline-only capabilities", async (t) => {
+test("a generic OpenCode store I/O failure fails closed without an in-memory Board", async (t) => {
   const filePath = useTemporaryStorage(t)
   // A directory where the snapshot belongs makes the read fail with a non-ENOENT
   // error, which is the generic (not future-version) degradation path.
@@ -294,10 +294,10 @@ test("a generic OpenCode store I/O failure degrades to inline-only capabilities"
       status.diagnostics.some((diagnostic) => diagnostic.code === "ERR_OPENCODE_BOARD_NON_DURABLE")
     )
     const resolved = capabilities()
-    assert.equal(resolved.board.status, "inline")
+    assert.equal(resolved.board.status, "unsupported")
     assert.equal(resolved.capabilities["keyed-dispatch"].status, "unsupported")
     assert.equal(resolved.capabilities["artifact-write"].status, "unsupported")
-    assert.equal(resolved.ownership, "unknown", "a closed ownership handle is never reported")
+    assert.equal(resolved.ownership, "not-owner", "a closed service connection is never reported")
     assert.equal(fs.existsSync(path.join(path.dirname(filePath), "artifacts")), false)
   } finally {
     await cleanup?.().catch(() => {})
@@ -329,6 +329,13 @@ test("a post-start persistence failure withdraws durable admission", async (t) =
     fs.rmSync(filePath)
     fs.mkdirSync(filePath)
     await launchV2(captured, "child-after-failure")
+    // A presentation flush is the deterministic point at which the service's
+    // failed durable write becomes visible to this client's diagnostics.
+    await captured.sessionHooks.context.at(-1)({
+      sessionID: "parent-v2",
+      system: [],
+      messages: [{ role: "user", content: [{ type: "text", text: "force persistence failure" }] }],
+    })
     await waitFor(() => capabilities().board.status === "inline", "capability degradation")
 
     const degraded = capabilities()

@@ -87,6 +87,7 @@ const v1 = await opencode.default.server({
 })
 const v1Config = { skills: { paths: [] }, mcp: {} }
 await v1.config(v1Config)
+await v1.dispose?.()
 assert.equal(v1Config.skills.paths.length, 1, "V1 must register only its materialized catalog")
 const v1Directory = v1Config.skills.paths[0]
 const coreVersion = JSON.parse(fs.readFileSync(path.join(corePackage, "package.json"), "utf8")).version

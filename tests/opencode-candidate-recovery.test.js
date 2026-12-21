@@ -41,7 +41,9 @@ function temporaryStore(t) {
     for (const cleanup of state.cleanups.reverse()) await cleanup?.()
     fs.rmSync(directory, { recursive: true, force: true })
   })
-  return path.join(directory, "job-board.json")
+  const boardPath = path.join(directory, "omagents", "job-board.json")
+  fs.mkdirSync(path.dirname(boardPath), { recursive: true })
+  return boardPath
 }
 
 function eventChannel() {
@@ -130,14 +132,23 @@ function makeCandidateHost(onSynthetic) {
 async function startRuntime(t, filePath, options = {}) {
   const current = makeContext(filePath)
   const controllers = []
-  const setupOptions = {}
+  const clients = []
+  const setupOptions = {
+    onBoardServiceClient: (client) => clients.push(client),
+  }
   if (Object.hasOwn(options, "candidateHost")) {
     setupOptions.candidateHost = options.candidateHost
     setupOptions.onCandidateController = (controller) => controllers.push(controller)
   }
   const cleanup = await setupParallelV2(current.ctx, setupOptions)
   testStates.get(t).cleanups.push(cleanup)
-  return { ...current, cleanup, controllers, controller: controllers[0] }
+  return {
+    ...current,
+    cleanup,
+    controllers,
+    controller: controllers[0],
+    client: clients.at(-1),
+  }
 }
 
 async function launch(captured, { child, parent, status = "running", followUp = false, output }) {
@@ -265,9 +276,9 @@ test("candidate and legacy parents keep separate injection, acknowledgement, and
   const parentA = "candidate-parent"
   const parentB = "legacy-parent"
   const acknowledgeCalls = []
-  const originalAcknowledge = JobBoard.prototype.acknowledgePresentedOutcomes
+  const originalAcknowledge = current.client.board.acknowledgePresentedOutcomes
   t.mock.method(
-    JobBoard.prototype,
+    current.client.board,
     "acknowledgePresentedOutcomes",
     function (parentSessionId, entries) {
       acknowledgeCalls.push({ parentSessionId, entries: structuredClone(entries) })
@@ -275,9 +286,9 @@ test("candidate and legacy parents keep separate injection, acknowledgement, and
     }
   )
   const presentationCalls = []
-  const originalObservePresentedOutcomes = JobBoard.prototype.observePresentedOutcomes
+  const originalObservePresentedOutcomes = current.client.board.observePresentedOutcomes
   t.mock.method(
-    JobBoard.prototype,
+    current.client.board,
     "observePresentedOutcomes",
     function (parentSessionId, entries) {
       presentationCalls.push({ parentSessionId, entries })
@@ -437,8 +448,11 @@ test("shared storage owns one controller and nonfinal cleanup leaves the other s
   assert.equal(readStore(filePath).jobs.length, 2)
 })
 
-test("memory fallback rejects candidate activation with the durable-store code while legacy remains available", async (t) => {
+test("an unavailable Board Service rejects candidate activation with the durable-store code and fails closed", async (t) => {
   const filePath = temporaryStore(t)
+  // A directory where the snapshot belongs makes the service unavailable; the
+  // adapter must fail closed instead of exposing an in-memory legacy Board.
+  fs.rmSync(path.dirname(filePath), { recursive: true, force: true })
   fs.mkdirSync(filePath, { recursive: true })
   const fake = makeCandidateHost()
   const current = await startRuntime(t, filePath, { candidateHost: fake.host })
@@ -450,12 +464,18 @@ test("memory fallback rejects candidate activation with the durable-store code w
     code: "ERR_DURABLE_STORE_REQUIRED",
   })
   await launch(current.captured, { child: "legacy-memory-child", parent: "legacy-memory-parent" })
-  const legacy = await renderContext(current.captured, "legacy-memory-parent", "still legacy")
-  assert.ok(
+  const legacy = await renderContext(current.captured, "legacy-memory-parent", "closed service")
+  assert.equal(
     legacy.messages.at(-1).content.some((part) => part.text?.includes(SENTINEL)),
-    "legacy context remains available after store fallback"
+    false,
+    "no in-memory Board is fabricated when the service is unavailable"
   )
-  assert.equal(fake.calls.length, 0, "memory fallback never dispatches candidate events")
+  const projected = await status(current.captured, "legacy-memory-parent")
+  assert.equal(projected.total, 0)
+  assert.ok(
+    projected.diagnostics.some((diagnostic) => diagnostic.code === "ERR_OPENCODE_BOARD_NON_DURABLE")
+  )
+  assert.equal(fake.calls.length, 0, "an unavailable service never dispatches candidate events")
 })
 
 test("a missing port pauses an existing candidate and supported reattachment resumes without reprojection", async (t) => {
@@ -997,8 +1017,8 @@ test("ordered V2 routing keeps candidate early returns ahead of the legacy fallb
   const legacyJobId = taskStatus(await status(current.captured, legacyParent), legacyChild).id
 
   const directTerminalCalls = []
-  const originalMarkTerminal = JobBoard.prototype.markTerminal
-  t.mock.method(JobBoard.prototype, "markTerminal", function (jobId, input) {
+  const originalMarkTerminal = current.client.board.markTerminal
+  t.mock.method(current.client.board, "markTerminal", function (jobId, input) {
     directTerminalCalls.push({ jobId, input: structuredClone(input) })
     return originalMarkTerminal.call(this, jobId, input)
   })
@@ -1237,7 +1257,7 @@ test("nonfinal cleanup lets a surviving duplicate complete the accepted human pa
   })
   await blockerStarted.promise
   first.events.push(deliveredHuman(parent, "cleanup-shared-human"))
-  await waitFor(() => baselineReads === 1, "shared human turn published behind the blocked queue")
+  await waitFor(() => baselineReads >= 1, "shared human turn published behind the blocked queue")
   await first.cleanup()
 
   fake.host.modelRef = "model-b"

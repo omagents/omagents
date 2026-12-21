@@ -31,8 +31,15 @@ test("OpenCode parallel execution delegates state and persistence to Core", () =
   const source = fs.readFileSync(path.join(PLUGINS_DIR, "parallel.js"), "utf8")
   assert.ok(!source.includes("jobBoard = new Map()"), "legacy global board must be removed")
   assert.ok(!source.includes("function persistJobBoard"), "legacy persistence must be removed")
-  assert.ok(source.includes("JobBoard"), "adapter should use the Core JobBoard")
-  assert.ok(source.includes("JsonJobStore"), "adapter should use the Core JSON store")
+  assert.ok(
+    source.includes("createBoardServiceClient"),
+    "the adapter connects to the shared Board Service"
+  )
+  assert.ok(!source.includes("JobBoard.open("), "the host never opens the durable Board itself")
+  assert.ok(
+    !source.includes("new JsonJobStore"),
+    "the host never opens the durable JSON store itself"
+  )
 })
 
 test("index.js exports dual V1/V2 entry point", async () => {
@@ -64,6 +71,7 @@ test("V1 materializes native skills and injects one compact guided bootstrap", a
       },
     },
   })
+  t.after(() => plugin.dispose?.().catch(() => {}))
   const config = { skills: { paths: [] }, mcp: {} }
   await plugin.config(config)
 
@@ -213,6 +221,7 @@ function getRegisteredMcps(env, configuredMcps = {}) {
     } });
     const config = { skills: { paths: [] }, mcp: ${JSON.stringify(configuredMcps)} };
     await p.config(config);
+    await p.dispose?.();
     console.log(JSON.stringify(config.mcp));
     fs.rmSync(storage, { recursive: true, force: true });
   `

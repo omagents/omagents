@@ -44,6 +44,7 @@ const BOARD_MUTATIONS = new Set([
   "prune",
   "activateCandidateParent",
   "appendSemanticEvent",
+  "prepareCheckpoint",
   "reopenForRevert",
   "prepareAttempt",
   "recordAdmission",
@@ -75,6 +76,121 @@ function requiredBoard(runtime) {
     )
   }
   return runtime.board
+}
+
+/**
+ * Fence every service-side durable Board write with the profile tenure. The
+ * service is the sole writer, but a replaced or unreadable tenure must still
+ * close durable admission rather than clobbering another writer's profile.
+ * The first verification failure is sticky, so no later write can revive a
+ * runtime whose ownership is no longer provable.
+ */
+function createTenureFencedStore(store, ownership) {
+  let failure
+  let tail = Promise.resolve()
+  const assertOwned = async () => {
+    if (failure !== undefined) throw failure
+    try {
+      await ownership.verify()
+    } catch (error) {
+      failure = error
+      throw error
+    }
+  }
+  const settle = async () => {
+    while (true) {
+      const pending = tail
+      await pending
+      if (pending === tail) return
+    }
+  }
+  return {
+    get filePath() {
+      return store.filePath
+    },
+    get diagnostics() {
+      return store.diagnostics
+    },
+    get degraded() {
+      return failure !== undefined
+    },
+    async load() {
+      await assertOwned()
+      return store.load()
+    },
+    save(snapshot) {
+      // Preserve invocation order: verification is asynchronous, so two
+      // concurrent commits must not race to schedule their snapshot writes.
+      const admitted = tail.then(async () => {
+        await assertOwned()
+        return store.save(snapshot)
+      })
+      tail = admitted.then(
+        () => {},
+        () => {}
+      )
+      return admitted
+    },
+    async flush() {
+      await settle()
+      await assertOwned()
+      return store.flush()
+    },
+    async close() {
+      await settle()
+      return store.close()
+    },
+  }
+}
+
+function authorizeCandidateParent(runtime, invocation, parentSessionId) {
+  if (invocation.scope.profileId !== runtime.paths.profileId) {
+    throw failure("ERR_JOB_NOT_AUTHORIZED", "No authorized job exists for this identity")
+  }
+  if (invocation.manageAll === true && invocation.principal.kind === "local") return
+  if (
+    typeof parentSessionId !== "string" ||
+    parentSessionId.length === 0 ||
+    invocation.scope.parentSessionId !== parentSessionId
+  ) {
+    throw failure("ERR_JOB_NOT_AUTHORIZED", "No authorized job exists for this identity")
+  }
+}
+
+function authorizeCandidateMutation(runtime, name, args, board, invocation) {
+  const input = args[0]
+  if (name === "appendSemanticEvent") {
+    if (input?.type === "launch") {
+      authorizeCandidateParent(runtime, invocation, input.launch?.parentSessionId)
+      return
+    }
+    authorizeExisting(board, input?.idOrAlias, invocation)
+    return
+  }
+  if (
+    name === "activateCandidateParent" ||
+    name === "prepareCheckpoint" ||
+    name === "beginRecoveryPass" ||
+    name === "observePresentedOutcomes" ||
+    name === "acknowledgePresentedOutcomes" ||
+    name === "restorePresentedOutcomes"
+  ) {
+    authorizeCandidateParent(runtime, invocation, input)
+    return
+  }
+  if (name === "reopenForRevert") {
+    authorizeCandidateParent(runtime, invocation, input?.parentSessionId)
+    return
+  }
+  if (
+    name === "prepareAttempt" ||
+    name === "recordAdmission" ||
+    name === "markSegmentDelivered" ||
+    name === "acknowledgeSegmentAttempt" ||
+    name === "blockCurrentAttempt"
+  ) {
+    authorizeCandidateParent(runtime, invocation, input?.parentSessionId)
+  }
 }
 
 function invocationFrom(value) {
@@ -160,12 +276,14 @@ function authorizedSnapshot(board, invocation) {
     ...snapshot,
     diagnostics: board.diagnostics,
     jobs,
-    parents: snapshot.parents.filter((parent) => parents.has(parent.parentSessionId)),
+    // A candidate parent has protocol state before its first job exists, and the
+    // controller needs that record to recognize the parent. This snapshot is
+    // management-only (authorized above), so parent protocol and checkpoint
+    // records travel intact while job/delivery records stay job-authorized.
+    parents: snapshot.parents,
     deliveries: snapshot.deliveries.filter((delivery) => ids.has(delivery.jobId)),
     gates,
-    checkpoints: snapshot.checkpoints.filter((checkpoint) =>
-      parents.has(checkpoint.parentSessionId)
-    ),
+    checkpoints: snapshot.checkpoints,
     tombstones: snapshot.tombstones.filter((tombstone) => ids.has(tombstone.jobId ?? tombstone.id)),
   }
 }
@@ -256,7 +374,7 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
           confirmMaintenanceWindow: process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW === "1",
         })
       }
-      const store = new JsonJobStore({ filePath: boardPath })
+      const store = createTenureFencedStore(new JsonJobStore({ filePath: boardPath }), ownership)
       runtime.store = store
       runtime.board = await JobBoard.open({
         store,
@@ -577,6 +695,7 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
         params.jobId ?? params.idOrAlias ?? params.input?.jobId ?? params.input?.idOrAlias
       if (identity !== undefined) authorizeExisting(board, identity, invocation)
       const args = params.args ?? []
+      authorizeCandidateMutation(runtime, name, args, board, invocation)
       return board[name](...args)
     }
 

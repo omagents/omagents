@@ -152,14 +152,15 @@ async function ensureFresh({
 }) {
   const paths = resolveBoardServicePaths(profileRoot)
   const startRequestId = randomUUID()
+  // The service is a trusted OmAgents child, so it receives the explicit
+  // operator/runtime controls the service runtime documents. Every other
+  // inherited variable stays stripped by the allowlist.
   const childEnvironment = buildRestrictedEnv({
     base: env,
-    // The service is a trusted Core child: it needs only its own runtime knobs,
-    // never credentials or user-provided environment.
     allow: [
+      "OMAGENTS_PROFILE_MAINTENANCE_WINDOW",
       "OMAGENTS_BOARD_SERVICE_IDLE_MS",
       "OMAGENTS_SERVICE_PYTHON",
-      "OMAGENTS_PROFILE_MAINTENANCE_WINDOW",
     ],
   }).env
   let spawnFailure
@@ -338,7 +339,7 @@ function createRemoteBoard(client, management) {
     const current = localIntents.get(jobId) ?? {}
     localIntents.set(jobId, { ...current, [intent]: true })
   }
-  const call = (method, params = {}) =>
+  const rawCall = (method, params = {}) =>
     client.request(method, { invocation: management, ...params })
 
   // Every read and mutation settles against the newest snapshot this client has
@@ -350,7 +351,7 @@ function createRemoteBoard(client, management) {
   const refresh = () => {
     if (inflightRefresh) return inflightRefresh
     const pending = (async () => {
-      const next = await call("board.snapshot")
+      const next = await rawCall("board.snapshot")
       if (next.revision < snapshot.revision) return snapshot
       snapshot = next
       if (Array.isArray(snapshot.diagnostics)) client.diagnostics = snapshot.diagnostics
@@ -365,6 +366,18 @@ function createRemoteBoard(client, management) {
     return pending.finally(() => {
       if (inflightRefresh === pending) inflightRefresh = undefined
     })
+  }
+  // A rejected mutation may still have durably recorded a persistence failure
+  // or partial state on the service (for example a fenced store refusal). Pull
+  // the authoritative snapshot and diagnostics before surfacing the rejection,
+  // so the host mirror never keeps stale durable-looking state.
+  const call = async (method, params = {}) => {
+    try {
+      return await rawCall(method, params)
+    } catch (error) {
+      await refresh().catch(() => {})
+      throw error
+    }
   }
   client.refreshBoard = refresh
   client.notifyBoard = (jobId) => {
@@ -581,6 +594,7 @@ function createRemoteBoard(client, management) {
     "prune",
     "activateCandidateParent",
     "appendSemanticEvent",
+    "prepareCheckpoint",
     "reopenForRevert",
     "prepareAttempt",
     "recordAdmission",

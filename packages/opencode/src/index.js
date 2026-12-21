@@ -1096,7 +1096,7 @@ export const OmagentsPlugin = async (ctx) => {
     ...(parallelHooks.tool || {}),
   }
 
-  return {
+  const plugin = {
     config: mergedConfig,
 
     "session.created": async () => {
@@ -1135,6 +1135,18 @@ export const OmagentsPlugin = async (ctx) => {
     // Custom tools
     tool: mergedTools,
   }
+  // Non-enumerable lifecycle hook: the V1 host surface enumerates hook names,
+  // while embedders and tests need an explicit way to close the shared service
+  // connection instead of holding the event loop open.
+  let disposal
+  Object.defineProperty(plugin, "dispose", {
+    enumerable: false,
+    value: async () => {
+      disposal ??= parallelHooks.dispose?.()
+      return disposal
+    },
+  })
+  return plugin
 }
 
 // ─── OpenCode V2 ─────────────────────────────────────────────────────────────

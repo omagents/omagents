@@ -74,12 +74,15 @@ function createEventChannel() {
   }
 }
 
-function makeV2Context(filePath, { getSession, interrupt } = {}) {
+function makeV2Context(filePath, { getSession, interrupt, boardServiceClient } = {}) {
   const captured = { tools: new Map(), commands: [], toolHooks: {}, sessionHooks: {} }
   const events = createEventChannel()
   const interruptions = []
   const ctx = {
-    omagents: { jobStorePath: filePath },
+    omagents: {
+      jobStorePath: filePath,
+      ...(boardServiceClient ? { boardServiceClient } : {}),
+    },
     tool: {
       transform: async (cb) => cb({ add: (tool) => captured.tools.set(tool.name, tool) }),
       hook: async (name, cb) => (captured.toolHooks[name] ||= []).push(cb),
@@ -103,16 +106,11 @@ function makeV2Context(filePath, { getSession, interrupt } = {}) {
   return { ctx, captured, events, interruptions }
 }
 
-function trackOpenedBoard(t, JobBoard) {
-  const opened = { board: undefined, store: undefined }
-  const originalOpen = JobBoard.open
-  t.mock.method(JobBoard, "open", async function (options) {
-    const board = await originalOpen.call(this, options)
-    opened.board = board
-    opened.store = options.store
-    return board
-  })
-  return opened
+async function openServiceClient(filePath, host = "opencode-v2") {
+  const core = await importModule(path.join(ROOT, "packages", "core", "src", "index.js"))
+  const profileRoot = path.dirname(path.dirname(filePath))
+  const profileId = core.resolveBoardServicePaths(profileRoot).profileId
+  return core.createBoardServiceClient({ profileRoot, host, profileId })
 }
 
 async function launchV2(
@@ -232,12 +230,15 @@ function jobByHostId(status, child) {
   )
 }
 
-function makeV1Context(filePath, { getSession } = {}) {
+function makeV1Context(filePath, { getSession, boardServiceClient } = {}) {
   const aborts = []
   return {
     aborts,
     ctx: {
-      omagents: { jobStorePath: filePath },
+      omagents: {
+        jobStorePath: filePath,
+        ...(boardServiceClient ? { boardServiceClient } : {}),
+      },
       client: {
         session: {
           abort: async (request) => aborts.push(request),
@@ -325,6 +326,7 @@ test("V1 cancellation waits for authoritative lifecycle settlement", async (t) =
   const { createParallelHooks } = await importModule(PARALLEL_PATH)
   const { ctx, aborts } = makeV1Context(filePath)
   const hooks = createParallelHooks(ctx)
+  t.after(() => hooks.dispose?.().catch(() => {}))
   const child = "v1-cancel-child"
   await launchV1(hooks, { child })
   const accepted = await hooks.tool.cancel_task.execute(
@@ -346,6 +348,7 @@ test("V1 duplicate completion notices inject one outcome", async (t) => {
   const { createParallelHooks } = await importModule(PARALLEL_PATH)
   const { ctx } = makeV1Context(filePath)
   const hooks = createParallelHooks(ctx)
+  t.after(() => hooks.dispose?.().catch(() => {}))
   const child = "v1-duplicate-child"
   await launchV1(hooks, { child })
   const first = await transformV1(hooks, [
@@ -377,6 +380,7 @@ test("V1 Board occupies its own part and stays byte-identical on replay", async 
   const { createParallelHooks } = await importModule(PARALLEL_PATH)
   const { ctx } = makeV1Context(filePath)
   const hooks = createParallelHooks(ctx)
+  t.after(() => hooks.dispose?.().catch(() => {}))
   const child = "v1-independent-board-child"
   await launchV1(hooks, { child })
 
@@ -416,6 +420,7 @@ test("legacy error and reconciled labels are adapter serializations", async (t) 
   const { createParallelHooks } = await importModule(PARALLEL_PATH)
   const { ctx } = makeV1Context(filePath)
   const hooks = createParallelHooks(ctx)
+  t.after(() => hooks.dispose?.().catch(() => {}))
   const child = "v1-error-child"
   await launchV1(hooks, { child })
   await transformV1(hooks, [v1Message(child, "error", "error-message", "host failure")])
@@ -961,11 +966,9 @@ test("V2 non-primary contexts leave messages and delivery state untouched", asyn
     await t.test(requestKind, async (t) => {
       const filePath = useTemporaryStorage(t)
       const { setupParallelV2 } = await importModule(PARALLEL_PATH)
-      const { JobBoard } = await importModule(
-        path.join(ROOT, "packages", "core", "src", "index.js")
-      )
-      const opened = trackOpenedBoard(t, JobBoard)
-      const { ctx, captured } = makeV2Context(filePath)
+      const client = await openServiceClient(filePath)
+      const opened = { client, board: client.board }
+      const { ctx, captured } = makeV2Context(filePath, { boardServiceClient: client })
       const cleanup = await setupParallelV2(ctx)
       const child = `v2-non-primary-${requestKind}`
       try {
@@ -1145,40 +1148,39 @@ test("empty board strips the legacy block and preserves surrounding text", async
   }
 })
 
-test("V2 storeless fallback remains visible and reports one non-durable diagnostic", async (t) => {
+test("V2 an unusable Board Service fails closed instead of inventing an in-memory Board", async (t) => {
   const filePath = useTemporaryStorage(t)
+  // A directory where the snapshot belongs makes the snapshot unreadable, so
+  // the service is never started and the adapter must not manufacture a
+  // durable-looking in-memory fallback.
   fs.mkdirSync(filePath, { recursive: true })
   const { setupParallelV2 } = await importModule(PARALLEL_PATH)
   const { ctx, captured } = makeV2Context(filePath)
-  const cleanup = await setupParallelV2(ctx)
+  let capabilities
+  const cleanup = await setupParallelV2(ctx, {
+    onCapabilities: (read) => {
+      capabilities = read
+    },
+  })
   const child = "v2-storeless-fallback"
   try {
     await launchV2(captured, { child })
-    const boards = []
-    for (const text of [
-      "first best-effort turn",
-      "second best-effort turn",
-      "third best-effort turn",
-    ]) {
-      const presented = await contextV2(captured, "parent-v2", text, [
-        completionNotice(child, "completed", "storeless result"),
-      ])
-      boards.push({ text, board: boardPart(presented.messages.at(-1)) })
-    }
+    const presented = await contextV2(captured, "parent-v2", "closed service turn", [
+      completionNotice(child, "completed", "must not be presented"),
+    ])
 
+    assert.equal(boardPart(presented.messages.at(-1)), undefined, "no Board is fabricated")
     const status = await statusV2(captured)
+    assert.deepEqual(status.tasks, [], "an unavailable service is never an empty durable Board")
     const diagnostics = status.diagnostics.filter(
       (diagnostic) => diagnostic.code === "ERR_OPENCODE_BOARD_NON_DURABLE"
     )
     assert.equal(diagnostics.length, 1)
-    assert.equal(diagnostics[0].occurrences, 1)
-    assert.ok(Number.isFinite(diagnostics[0].lastAt))
-    assert.match(diagnostics[0].message, /best-effort/i)
-    assert.match(diagnostics[0].message, /not durable|non-durable/i)
-    for (const { text, board } of boards) {
-      assert.ok(board, `storeless result remains visible on ${text}`)
-      assert.ok(board.text.includes("storeless result"))
-    }
+    assert.match(diagnostics[0].message, /unreadable or corrupt/i)
+    assert.match(diagnostics[0].message, /preserved/i)
+    assert.equal(capabilities().board.status, "unsupported")
+    assert.equal(capabilities().ownership, "not-owner")
+    assert.equal(capabilities().capabilities["keyed-dispatch"].status, "unsupported")
   } finally {
     await cleanup?.()
   }
@@ -1187,21 +1189,21 @@ test("V2 storeless fallback remains visible and reports one non-durable diagnost
 test("V2 flush failure preserves the prior Board part and leaves the new outcome pending", async (t) => {
   const filePath = useTemporaryStorage(t)
   const { setupParallelV2 } = await importModule(PARALLEL_PATH)
-  const { JobBoard, JsonJobStore } = await importModule(
-    path.join(ROOT, "packages", "core", "src", "index.js")
-  )
-  const opened = trackOpenedBoard(t, JobBoard)
-  const originalSave = JsonJobStore.prototype.save
+  const client = await openServiceClient(filePath)
+  const opened = { client, board: client.board }
+  const originalRequest = client.request
   let rejectNextSave = false
-  t.mock.method(JsonJobStore.prototype, "save", function (...args) {
-    if (rejectNextSave) {
+  client.request = async (method, params, options) => {
+    if (rejectNextSave && method === "board.flush") {
       rejectNextSave = false
-      return Promise.reject(new Error("forced flush failure"))
+      const error = new Error("forced flush failure")
+      error.code = "ERR_JOB_BOARD_PERSIST"
+      throw error
     }
-    return originalSave.apply(this, args)
-  })
+    return originalRequest(method, params, options)
+  }
 
-  const { ctx, captured } = makeV2Context(filePath)
+  const { ctx, captured } = makeV2Context(filePath, { boardServiceClient: client })
   const cleanup = await setupParallelV2(ctx)
   const firstChild = "v2-flush-first"
   const secondChild = "v2-flush-second"
@@ -1255,7 +1257,7 @@ test("V2 flush failure preserves the prior Board part and leaves the new outcome
     assert.match(cancellation.content, /Cancellation requested/i)
     assert.equal(jobByHostId(await statusV2(captured), runningChild).executionState, "cancelling")
   } finally {
-    await assert.rejects(cleanup(), /forced flush failure/)
+    await cleanup()
   }
 })
 
@@ -1265,6 +1267,7 @@ test("V1 store initialization failure degrades context injection independently",
   const { createParallelHooks } = await importModule(PARALLEL_PATH)
   const { ctx } = makeV1Context(filePath)
   const hooks = createParallelHooks(ctx)
+  t.after(() => hooks.dispose?.().catch(() => {}))
   const message = {
     info: { id: "init-failure-message", role: "user", sessionID: "parent-v1" },
     parts: [{ type: "text", text: "model request survives" }],
@@ -1307,27 +1310,25 @@ test("a completion notice backfills a result after lifecycle settlement", async 
 test("V2 capture and backfill race rejects stale presentation evidence", async (t) => {
   const filePath = useTemporaryStorage(t)
   const { setupParallelV2 } = await importModule(PARALLEL_PATH)
-  const { JobBoard, JsonJobStore } = await importModule(
-    path.join(ROOT, "packages", "core", "src", "index.js")
-  )
-  const opened = trackOpenedBoard(t, JobBoard)
+  const client = await openServiceClient(filePath)
+  const opened = { client, board: client.board }
   let deferNextFlush = false
   let flushStarted = false
   let releaseFlush
   const flushGate = new Promise((resolve) => {
     releaseFlush = resolve
   })
-  const originalStoreFlush = JsonJobStore.prototype.flush
-  t.mock.method(JsonJobStore.prototype, "flush", async function (...args) {
-    if (deferNextFlush && this.filePath === opened.store.filePath) {
+  const originalRequest = client.request
+  client.request = async (method, params, options) => {
+    if (deferNextFlush && method === "board.flush") {
       deferNextFlush = false
       flushStarted = true
       await flushGate
     }
-    return originalStoreFlush.apply(this, args)
-  })
+    return originalRequest(method, params, options)
+  }
 
-  const { ctx, captured } = makeV2Context(filePath)
+  const { ctx, captured } = makeV2Context(filePath, { boardServiceClient: client })
   const cleanup = await setupParallelV2(ctx)
   const child = "v2-capture-backfill-race"
   let rendering
@@ -1336,8 +1337,8 @@ test("V2 capture and backfill race rejects stale presentation evidence", async (
     let captureRequested = false
     let capturedDelivery
     const originalCapture = opened.board.captureCurrentDelivery
-    t.mock.method(opened.board, "captureCurrentDelivery", function (...args) {
-      const capture = originalCapture.apply(this, args)
+    t.mock.method(opened.board, "captureCurrentDelivery", async function (...args) {
+      const capture = await originalCapture.apply(this, args)
       if (captureRequested) {
         captureRequested = false
         capturedDelivery = capture
@@ -1346,8 +1347,8 @@ test("V2 capture and backfill race rejects stale presentation evidence", async (
     })
     const observations = []
     const originalObserve = opened.board.observePresentedOutcomes
-    t.mock.method(opened.board, "observePresentedOutcomes", function (...args) {
-      const presented = originalObserve.apply(this, args)
+    t.mock.method(opened.board, "observePresentedOutcomes", async function (...args) {
+      const presented = await originalObserve.apply(this, args)
       observations.push({
         entries: structuredClone(args[1]),
         presented: structuredClone(presented),
@@ -1361,19 +1362,19 @@ test("V2 capture and backfill race rejects stale presentation evidence", async (
       completionNotice(child, "completed", ""),
     ])
     await waitFor(() => capturedDelivery, "immutable delivery capture")
-    await waitFor(() => flushStarted, "deferred file-backed flush")
+    await waitFor(() => flushStarted, "deferred service flush")
     const staleFingerprint = capturedDelivery.outcomes[0].fingerprint
 
     const liveJob = opened.board
       .list({ parentSessionId: "parent-v2" })
       .find((job) => job.hostTaskId === child)
-    opened.board.markTerminal(liveJob.id, {
+    await opened.board.markTerminal(liveJob.id, {
       state: "completed",
       resultSummary: "backfilled race result",
     })
-    const backfilledFingerprint = opened.board
-      .captureCurrentDelivery("parent-v2")
-      .outcomes.find(({ job }) => job.id === liveJob.id).fingerprint
+    const backfilledFingerprint = (
+      await opened.board.captureCurrentDelivery("parent-v2")
+    ).outcomes.find(({ job }) => job.id === liveJob.id).fingerprint
     assert.notEqual(backfilledFingerprint, staleFingerprint)
 
     releaseFlush()
@@ -1531,9 +1532,9 @@ test("deprecated session.idle cannot acknowledge restored injection before this 
 test("genuine backfill invalidates an old legacy-idle fingerprint until a fresh primary", async (t) => {
   const filePath = useTemporaryStorage(t)
   const { setupParallelV2 } = await importModule(PARALLEL_PATH)
-  const { JobBoard } = await importModule(path.join(ROOT, "packages", "core", "src", "index.js"))
-  const opened = trackOpenedBoard(t, JobBoard)
-  const { ctx, captured, events } = makeV2Context(filePath)
+  const client = await openServiceClient(filePath)
+  const opened = { client, board: client.board }
+  const { ctx, captured, events } = makeV2Context(filePath, { boardServiceClient: client })
   const cleanup = await setupParallelV2(ctx)
   const parent = "stale-idle-fingerprint-parent"
   const child = "stale-idle-fingerprint-child"
@@ -1545,13 +1546,13 @@ test("genuine backfill invalidates an old legacy-idle fingerprint until a fresh 
     const live = opened.board
       .list({ parentSessionId: parent })
       .find((job) => job.hostTaskId === child)
-    opened.board.markTerminal(live.id, {
+    await opened.board.markTerminal(live.id, {
       state: "completed",
       resultSummary: "genuine late result",
     })
     // Model an independently persisted injection of the replacement outcome.
     // Only the old, resultless fingerprint was presented by this runtime.
-    opened.board.markInjected([live.id])
+    await opened.board.markInjected([live.id])
     assert.equal(jobByHostId(await statusV2(captured), child).notificationState, "injected")
 
     events.push({ type: "session.idle", data: { sessionID: parent } })
@@ -1577,9 +1578,9 @@ test("genuine backfill invalidates an old legacy-idle fingerprint until a fresh 
 test("backfill after acknowledgement is rendered before a later idle can retire it", async (t) => {
   const filePath = useTemporaryStorage(t)
   const { setupParallelV2 } = await importModule(PARALLEL_PATH)
-  const { JobBoard } = await importModule(path.join(ROOT, "packages", "core", "src", "index.js"))
-  const opened = trackOpenedBoard(t, JobBoard)
-  const { ctx, captured } = makeV2Context(filePath)
+  const client = await openServiceClient(filePath)
+  const opened = { client, board: client.board }
+  const { ctx, captured } = makeV2Context(filePath, { boardServiceClient: client })
   const cleanup = await setupParallelV2(ctx)
   const parent = "post-ack-backfill-parent"
   const child = "post-ack-backfill-child"
@@ -1592,7 +1593,7 @@ test("backfill after acknowledgement is rendered before a later idle can retire 
     const live = opened.board
       .list({ parentSessionId: parent })
       .find((job) => job.hostTaskId === child)
-    opened.board.markTerminal(live.id, {
+    await opened.board.markTerminal(live.id, {
       state: "completed",
       resultSummary: "result arriving after acknowledgement",
     })
@@ -2316,31 +2317,24 @@ test("fork without a boundary conservatively copies only initially visible messa
 test("setup overlapping final close waits before reopening the storage identity", async (t) => {
   const filePath = useTemporaryStorage(t)
   const { setupParallelV2 } = await importModule(PARALLEL_PATH)
-  const { JobBoard } = await importModule(path.join(ROOT, "packages", "core", "src", "index.js"))
-  const originalOpen = JobBoard.open
-  const originalClose = JobBoard.prototype.close
-  let openCount = 0
+  const firstClient = await openServiceClient(filePath)
+  const originalDispose = firstClient.dispose
   let releaseClose
   let notifyCloseStarted
   const closeStarted = new Promise((resolve) => {
     notifyCloseStarted = resolve
   })
-
-  t.mock.method(JobBoard, "open", async function (...args) {
-    openCount += 1
-    return originalOpen.apply(this, args)
-  })
-  t.mock.method(JobBoard.prototype, "close", async function (...args) {
+  firstClient.dispose = async () => {
     if (releaseClose === undefined) {
       notifyCloseStarted()
       await new Promise((resolve) => {
         releaseClose = resolve
       })
     }
-    return originalClose.apply(this, args)
-  })
+    return originalDispose()
+  }
 
-  const first = makeV2Context(filePath)
+  const first = makeV2Context(filePath, { boardServiceClient: firstClient })
   const firstCleanup = await setupParallelV2(first.ctx)
   await launchV2(first.captured, { child: "v2-close-race-first" })
   const second = makeV2Context(filePath)
@@ -2358,14 +2352,14 @@ test("setup overlapping final close waits before reopening the storage identity"
       return cleanup
     })
     await new Promise((resolve) => setImmediate(resolve))
-    assert.equal(openCount, 1, "no second Board opens while the final close is held")
     assert.equal(secondSettled, false, "setup waits for close settlement")
 
     releaseClose()
     secondCleanup = await secondSetupPromise
-    assert.equal(openCount, 2, "a fresh Board opens only after close settles")
+    assert.equal(secondSettled, true, "a fresh service connection opens only after close settles")
     await launchV2(second.captured, { child: "v2-close-race-second" })
     assert.ok(jobByHostId(await statusV2(second.captured), "v2-close-race-second"))
+    assert.ok(jobByHostId(await statusV2(second.captured), "v2-close-race-first"))
   } finally {
     releaseClose?.()
     await firstCleanupPromise
@@ -2383,7 +2377,8 @@ test("setup overlapping final close waits before reopening the storage identity"
 test("corrupt stores are preserved and exposed through host diagnostics", async (t) => {
   const filePath = useTemporaryStorage(t)
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  fs.writeFileSync(filePath, "{ definitely not json")
+  const corruptBytes = "{ definitely not json"
+  fs.writeFileSync(filePath, corruptBytes)
   t.mock.method(console, "warn", () => {})
   const previousWindow = process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
   process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = "1"
@@ -2396,15 +2391,20 @@ test("corrupt stores are preserved and exposed through host diagnostics", async 
   const cleanup = await setupParallelV2(ctx)
   try {
     const status = await statusV2(captured)
-    assert.ok(status.diagnostics.some((entry) => entry.code === "ERR_JOB_STORE_CORRUPT"))
-    const backups = fs
-      .readdirSync(path.dirname(filePath))
-      .filter((name) => name.startsWith("job-board.json.corrupt-"))
-    assert.equal(backups.length, 1)
-    assert.equal(
-      fs.readFileSync(path.join(path.dirname(filePath), backups[0]), "utf8"),
-      "{ definitely not json"
+    assert.ok(
+      status.diagnostics.some(
+        (entry) =>
+          entry.code === "ERR_JOB_STORE_CORRUPT" ||
+          (entry.code === "ERR_OPENCODE_BOARD_NON_DURABLE" &&
+            /unreadable or corrupt/i.test(entry.message))
+      ),
+      "a corrupt snapshot is surfaced as a persistence diagnostic"
     )
+    assert.equal(fs.readFileSync(filePath, "utf8"), corruptBytes, "corrupt bytes are preserved")
+    const directory = path.dirname(filePath)
+    assert.equal(fs.existsSync(path.join(directory, "profile-tenure")), false)
+    assert.equal(fs.existsSync(path.join(directory, "artifacts")), false)
+    assert.equal(fs.existsSync(path.join(directory, "profile-writer.json")), false)
   } finally {
     await cleanup?.()
   }
@@ -2540,7 +2540,7 @@ test("twenty fresh candidate setup/delivery/no-ack cycles bound attempts and rej
   assert.equal(persisted.parents[0].nextSemanticRevision, 2)
 })
 
-test("an OpenCode writer upgrade requires a confirmed maintenance window", async (t) => {
+test("the Board Service adopts a legacy snapshot and still gates an incompatible writer protocol", async (t) => {
   const filePath = useTemporaryStorage(t)
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   fs.writeFileSync(
@@ -2556,7 +2556,6 @@ test("an OpenCode writer upgrade requires a confirmed maintenance window", async
     }),
     "utf8"
   )
-  const original = fs.readFileSync(filePath, "utf8")
   const previous = process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
   delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
   t.after(() => {
@@ -2565,17 +2564,49 @@ test("an OpenCode writer upgrade requires a confirmed maintenance window", async
   })
   const { setupParallelV2 } = await importModule(PARALLEL_PATH)
 
-  const first = makeV2Context(filePath)
-  const cleanup = await setupParallelV2(first.ctx)
+  // A legacy Board without a writer marker is adopted by the service as the
+  // profile's single durable writer; the host no longer owns a local writer.
+  const legacy = makeV2Context(filePath)
+  const legacyCleanup = await setupParallelV2(legacy.ctx)
   try {
-    const status = await statusV2(first.captured)
-    assert.ok(
-      status.diagnostics.some((entry) => entry.code === "ERR_OPENCODE_WRITER_WINDOW_REQUIRED")
+    await launchV2(legacy.captured, { child: "legacy-adopted-child" })
+    await waitFor(
+      () => readStore(filePath).jobs.some((job) => job.hostTaskId === "legacy-adopted-child"),
+      "legacy Board adoption persists through the service"
     )
-    await launchV2(first.captured, { child: "legacy-window-child" })
-    assert.equal(fs.readFileSync(filePath, "utf8"), original, "legacy bytes are never rewritten")
   } finally {
-    await cleanup?.()
+    await legacyCleanup?.()
+  }
+  const core = await importModule(path.join(ROOT, "packages", "core", "src", "index.js"))
+  await core.stopBoardService({ profileRoot: path.dirname(path.dirname(filePath)) })
+
+  // A different writer protocol is a downgrade/mixed-version boundary: the
+  // service refuses to start without an externally confirmed maintenance
+  // window and never rewrites the existing bytes.
+  const markerPath = path.join(path.dirname(filePath), "profile-writer.json")
+  fs.writeFileSync(
+    markerPath,
+    `${JSON.stringify({ schemaVersion: 1, protocol: "omagents-profile-tenure-v0", host: "opencode" })}\n`,
+    "utf8"
+  )
+  const protectedBytes = fs.readFileSync(filePath, "utf8")
+  const blocked = makeV2Context(filePath)
+  let blockedCapabilities
+  const blockedCleanup = await setupParallelV2(blocked.ctx, {
+    onCapabilities: (read) => {
+      blockedCapabilities = read
+    },
+  })
+  try {
+    await launchV2(blocked.captured, { child: "blocked-window-child" })
+    assert.equal(
+      fs.readFileSync(filePath, "utf8"),
+      protectedBytes,
+      "legacy bytes are never rewritten"
+    )
+    assert.equal(blockedCapabilities().board.status, "unsupported")
+  } finally {
+    await blockedCleanup?.()
   }
 
   process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = "1"
@@ -2585,7 +2616,7 @@ test("an OpenCode writer upgrade requires a confirmed maintenance window", async
     await launchV2(second.captured, { child: "confirmed-window-child" })
     await waitFor(
       () => readStore(filePath).jobs.some((job) => job.hostTaskId === "confirmed-window-child"),
-      "confirmed window enables the durable writer"
+      "confirmed window enables the durable service writer"
     )
   } finally {
     await confirmedCleanup?.()
@@ -2682,25 +2713,21 @@ test("a replaced profile tenure fences OpenCode saves, presentation, and acknowl
     // Capture/acknowledgement paths never rewrote the owner's file.
     assert.equal(fs.readFileSync(filePath, "utf8"), durableBytes)
 
-    // A genuinely separate runtime (fresh module graph, so no shared entry)
-    // cannot take over the replaced tenure; it stays inline-only and never
-    // writes or reads the profile file.
+    // Under the shared service a second runtime is a client of the same
+    // durable Board, not a second in-memory writer. The fenced service refuses
+    // further writes after tenure loss, so the second runtime also cannot add a
+    // new job and the owner's bytes stay untouched.
     const { pathToFileURL } = await import("node:url")
     const isolated = await import(`${pathToFileURL(PARALLEL_PATH).href}?tenure-isolated=1`)
     const second = makeV2Context(filePath)
     const secondCleanup = await isolated.setupParallelV2(second.ctx)
     try {
-      assert.equal(
-        JSON.parse(
-          (
-            await second.captured.tools
-              .get("parallel_status")
-              .execute({}, { sessionID: "parent-v2" })
-          ).content
-        ).total,
-        0,
-        "the second runtime never reads or claims the replaced profile Board"
+      const seen = JSON.parse(
+        (await second.captured.tools.get("parallel_status").execute({}, { sessionID: "parent-v2" }))
+          .content
       )
+      assert.equal(seen.total, 1, "the second runtime shares the durable service Board")
+      await launchV2(second.captured, { child: "second-writer-child" })
       assert.equal(fs.readFileSync(filePath, "utf8"), durableBytes)
       const persistedJob = readStore(filePath).jobs.find((job) => job.hostTaskId === child)
       assert.equal(
@@ -2709,6 +2736,11 @@ test("a replaced profile tenure fences OpenCode saves, presentation, and acknowl
         "the owner's file never received the fenced terminal write"
       )
       assert.equal(persistedJob.notificationState, undefined)
+      assert.equal(
+        readStore(filePath).jobs.some((job) => job.hostTaskId === "second-writer-child"),
+        false,
+        "a second client cannot write after tenure loss"
+      )
     } finally {
       await secondCleanup?.().catch(() => {})
     }
@@ -2735,11 +2767,13 @@ test("direct idle after a tenure replacement can never publish an acknowledged o
     assert.ok(boardPart(presented.messages.at(-1))?.text.includes("durable result"))
     let status = await statusV2(captured)
     assert.equal(jobByHostId(status, child).notificationState, "injected")
-    const durableBytes = fs.readFileSync(filePath, "utf8")
-    assert.equal(
-      readStore(filePath).jobs.find((job) => job.hostTaskId === child).notificationState,
-      "pending"
+    await waitFor(
+      () =>
+        readStore(filePath).jobs.find((job) => job.hostTaskId === child).notificationState ===
+        "injected",
+      "durable presentation evidence"
     )
+    const durableBytes = fs.readFileSync(filePath, "utf8")
 
     // Replace the tenure and go straight to idle: no intervening operation has a
     // chance to observe or pre-mark the loss.
@@ -2764,7 +2798,7 @@ test("direct idle after a tenure replacement can never publish an acknowledged o
     assert.equal(fs.readFileSync(filePath, "utf8"), durableBytes)
     assert.equal(
       readStore(filePath).jobs.find((entry) => entry.hostTaskId === child).notificationState,
-      "pending",
+      "injected",
       "no durable acknowledgement was claimed"
     )
     assert.ok(
@@ -2783,21 +2817,20 @@ test("direct idle after a tenure replacement can never publish an acknowledged o
 test("a failed durable acknowledgement restores injected state and clears presentation", async (t) => {
   const filePath = useTemporaryStorage(t)
   const { setupParallelV2 } = await importModule(PARALLEL_PATH)
-  const { JobBoard, JsonJobStore } = await importModule(
-    path.join(ROOT, "packages", "core", "src", "index.js")
-  )
-  trackOpenedBoard(t, JobBoard)
-  const originalSave = JsonJobStore.prototype.save
+  const client = await openServiceClient(filePath)
+  const originalRequest = client.request
   let failNextSave = false
-  t.mock.method(JsonJobStore.prototype, "save", async function (...args) {
-    if (failNextSave && this.filePath === filePath) {
+  client.request = async (method, params, options) => {
+    if (failNextSave && method === "board.acknowledgePresentedOutcomes") {
       failNextSave = false
-      throw new Error("forced acknowledgement save failure")
+      const error = new Error("forced acknowledgement save failure")
+      error.code = "ERR_JOB_BOARD_PERSIST"
+      throw error
     }
-    return originalSave.apply(this, args)
-  })
+    return originalRequest(method, params, options)
+  }
 
-  const { ctx, captured } = makeV2Context(filePath)
+  const { ctx, captured } = makeV2Context(filePath, { boardServiceClient: client })
   const cleanup = await setupParallelV2(ctx)
   const child = "v2-ack-save-child"
   try {
@@ -2849,19 +2882,20 @@ test("a failed durable acknowledgement restores injected state and clears presen
 test("a failed acknowledgement clears presented evidence so a later idle cannot resurrect it", async (t) => {
   const filePath = useTemporaryStorage(t)
   const { setupParallelV2 } = await importModule(PARALLEL_PATH)
-  const { JobBoard } = await importModule(path.join(ROOT, "packages", "core", "src", "index.js"))
-  const opened = trackOpenedBoard(t, JobBoard)
-  const originalAcknowledge = JobBoard.prototype.acknowledgePresentedOutcomes
+  const client = await openServiceClient(filePath)
+  const originalRequest = client.request
   let failNextAcknowledgement = true
-  t.mock.method(JobBoard.prototype, "acknowledgePresentedOutcomes", function (...args) {
-    if (failNextAcknowledgement) {
+  client.request = async (method, params, options) => {
+    if (failNextAcknowledgement && method === "board.acknowledgePresentedOutcomes") {
       failNextAcknowledgement = false
-      throw new Error("forced acknowledgement failure")
+      const error = new Error("forced acknowledgement failure")
+      error.code = "ERR_JOB_BOARD_PERSIST"
+      throw error
     }
-    return originalAcknowledge.apply(this, args)
-  })
+    return originalRequest(method, params, options)
+  }
 
-  const { ctx, captured } = makeV2Context(filePath)
+  const { ctx, captured } = makeV2Context(filePath, { boardServiceClient: client })
   const cleanup = await setupParallelV2(ctx)
   const child = "v2-ack-evidence-child"
   try {

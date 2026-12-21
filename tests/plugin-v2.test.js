@@ -90,8 +90,8 @@ function makeFakeV2Context(t, options = {}) {
 
   const ctx = {
     omagents: {
-      jobStorePath: path.join(storageDirectory, "job-board.json"),
-      tuiStatePath: path.join(storageDirectory, "tui-state.json"),
+      jobStorePath: path.join(storageDirectory, "omagents", "job-board.json"),
+      tuiStatePath: path.join(storageDirectory, "omagents", "tui-state.json"),
       ensureBaseEnvironment: async () => {
         captured.pythonProvisions += 1
         return { status: "reused" }
@@ -386,9 +386,13 @@ test("V2 setup does not override user-configured MCP servers", async (t) => {
   }
   captured.mcps.context7 = { type: "remote", url: "https://example.com/custom" }
   captured.mcps.websearch = customWebsearch
-  await mod.default.setup(ctx)
-  assert.strictEqual(captured.mcps.context7.url, "https://example.com/custom")
-  assert.deepStrictEqual(captured.mcps.websearch, customWebsearch)
+  const cleanup = await mod.default.setup(ctx)
+  try {
+    assert.strictEqual(captured.mcps.context7.url, "https://example.com/custom")
+    assert.deepStrictEqual(captured.mcps.websearch, customWebsearch)
+  } finally {
+    if (typeof cleanup === "function") await cleanup()
+  }
 })
 
 test("V2 setup registers parallel_status/cancel_task tools and /ps command", async (t) => {

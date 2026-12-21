@@ -19,6 +19,7 @@ test("V1 system prompt replaces every Superpowers docs root with docs", () => {
       } });
       const output = { system: [] };
       await plugin["experimental.chat.system.transform"]({}, output);
+      await plugin.dispose?.();
       console.log(JSON.stringify(output.system));
     } finally {
       fs.rmSync(storage, { recursive: true, force: true });
