@@ -1573,7 +1573,7 @@ const SCENARIOS = {
     const fake = createFakeRunner()
     const board = await createPiBoard({ core, configDir, runner: fake })
     try {
-      const job = board.launch({
+      const job = await board.launch({
         parentSessionId: "eval-parent",
         description: "offline settlement sample",
         prompt: "do the lifecycle task",
@@ -1581,6 +1581,9 @@ const SCENARIOS = {
       ctx.emit("launch.running", { state: board.board.get(job.id).executionState })
       fake.last.emitExit({ state: "completed", resultSummary: "eval settled result" })
       ctx.emit("child.exit", { state: "completed" })
+      // The Board lives in the shared service now, so settlement arrives over
+      // RPC instead of being applied synchronously in this process.
+      await waitFor(() => board.board.get(job.id)?.executionState === "completed")
       const current = board.board.get(job.id)
       assert.equal(current.executionState, "completed")
       assert.equal(current.notificationState, "pending")
@@ -1607,18 +1610,19 @@ const SCENARIOS = {
     const fake = createFakeRunner()
     const board = await createPiBoard({ core, configDir, runner: fake })
     try {
-      const job = board.launch({
+      const job = await board.launch({
         parentSessionId: "eval-parent",
         description: "offline cancellation sample",
         prompt: "do the lifecycle task",
       })
       ctx.emit("launch.running", { state: board.board.get(job.id).executionState })
-      assert.equal(board.cancel(job.id).executionState, "cancelling")
+      assert.equal((await board.cancel(job.id)).executionState, "cancelling")
       ctx.emit("job.cancelling", { signals: fake.last.cancelled })
-      board.cancel(job.id)
+      await board.cancel(job.id)
       assert.equal(fake.last.cancelled, 1, "repeated cancellation must not send a second signal")
       assert.equal(board.board.get(job.id).executionState, "cancelling")
       fake.last.emitExit({ state: "cancelled" })
+      await waitFor(() => board.board.get(job.id)?.executionState === "cancelled")
       const current = board.board.get(job.id)
       assert.equal(current.executionState, "cancelled")
       ctx.emit("job.terminal", { state: current.executionState })
@@ -1639,7 +1643,7 @@ const SCENARIOS = {
     ctx.trackStorage(configDir)
     const fake = createFakeRunner()
     const first = await createPiBoard({ core, configDir, runner: fake })
-    const job = first.launch({
+    const job = await first.launch({
       parentSessionId: "eval-parent",
       description: "offline restart sample",
       prompt: "do the lifecycle task",
@@ -1651,7 +1655,11 @@ const SCENARIOS = {
     const second = await createPiBoard({ core, configDir, runner: createFakeRunner() })
     try {
       ctx.emit("board.reopened")
+      // Pi session shutdown interrupts live children; the shared service records
+      // that outcome and a reopened client reads it back.
+      await waitFor(() => second.board.get(job.id)?.executionState === "interrupted")
       const recovered = second.board.get(job.id)
+      assert.equal(recovered.id, job.id)
       assert.equal(recovered.executionState, "interrupted")
       assert.equal(recovered.notificationState, "pending")
       assert.equal(recovered.error.code, "HOST_RESTARTED")

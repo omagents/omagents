@@ -54,7 +54,7 @@
       "id": "pi-restart",
       "suite": "core",
       "hosts": ["pi"],
-      "title": "A restart reconciles an unfinished job to interrupted and never completed",
+      "title": "A Pi session shutdown interrupts its live child and a reopened client reads the outcome",
       "scenario": "pi-restart",
       "expect": {
         "output": {

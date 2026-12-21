@@ -1,4 +1,10 @@
-export { connectBoardService, ensureBoardService, stopBoardService } from "./client.js"
+export {
+  callBoardService,
+  connectBoardService,
+  createBoardServiceClient,
+  ensureBoardService,
+  stopBoardService,
+} from "./client.js"
 export { acquireBoardServiceKernelLock } from "./kernel-lock.js"
 export {
   BOARD_SERVICE_PROTOCOL,
@@ -6,3 +12,4 @@ export {
   resolveBoardServicePaths,
 } from "./paths.js"
 export { classifyBoardServiceRecovery } from "./recovery.js"
+export { BOARD_SERVICE_JSONRPC_VERSION, BOARD_SERVICE_MAX_FRAME_BYTES } from "./protocol.js"

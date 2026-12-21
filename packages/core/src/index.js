@@ -28,6 +28,20 @@ export {
   renderHostToolPolicy,
   resolveHostToolPolicy,
 } from "./hosts/tool-policy.js"
+export {
+  BOARD_SERVICE_JSONRPC_VERSION,
+  BOARD_SERVICE_MAX_FRAME_BYTES,
+  BOARD_SERVICE_PROTOCOL,
+  BOARD_SERVICE_SCHEMA_VERSION,
+  acquireBoardServiceKernelLock,
+  callBoardService,
+  classifyBoardServiceRecovery,
+  connectBoardService,
+  createBoardServiceClient,
+  ensureBoardService,
+  resolveBoardServicePaths,
+  stopBoardService,
+} from "./board-service/index.js"
 export { JobBoard } from "./job-board/job-board.js"
 export {
   buildJobResult,

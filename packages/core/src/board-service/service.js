@@ -1,4 +1,5 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
+import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import net from "node:net"
 
@@ -9,29 +10,14 @@ import {
   BOARD_SERVICE_SCHEMA_VERSION,
   resolveBoardServicePaths,
 } from "./paths.js"
+import { createBoardServicePeer } from "./protocol.js"
 import { classifyBoardServiceRecovery } from "./recovery.js"
-
-const MAX_HANDSHAKE_BYTES = 16 * 1024
-
-function tokenDigest(token) {
-  return createHash("sha256").update(token).digest()
-}
-
-function tokensEqual(left, right) {
-  return typeof left === "string" && timingSafeEqual(tokenDigest(left), tokenDigest(right))
-}
-
-function errorResponse(code, message) {
-  return {
-    protocol: BOARD_SERVICE_PROTOCOL,
-    error: { code, message },
-  }
-}
+import { createBoardServiceRuntime } from "./runtime.js"
 
 /**
- * Run the sole service candidate that acquired the profile's kernel lock.
- * Board mutations are intentionally not opened in Task 1; this process is the
- * exclusive lifecycle/queue owner to which the later Board RPC is attached.
+ * Run the sole service candidate that acquired the profile kernel lock. The
+ * Board, artifact store, research registration, and LSP pool are created only
+ * in this process; clients never receive a durable-store handle.
  */
 export async function runBoardService({
   profileRoot,
@@ -52,6 +38,7 @@ export async function runBoardService({
   const serviceId = randomUUID()
   const token = randomBytes(32).toString("hex")
   const startedAt = new Date().toISOString()
+  let runtime
   const status = {
     protocol: BOARD_SERVICE_PROTOCOL,
     schemaVersion: BOARD_SERVICE_SCHEMA_VERSION,
@@ -68,6 +55,9 @@ export async function runBoardService({
   let server
   try {
     await cleanupBoardServiceResidue(paths, { platform })
+    runtime = await createBoardServiceRuntime({ profileRoot: paths.profileRoot, recovery })
+    if (!runtime.board) status.mutationAdmission = "recovery_required"
+    status.board = runtime.board ? "durable" : "unavailable"
     await writeJsonFileAtomic(paths.lifecyclePath, {
       schemaVersion: BOARD_SERVICE_SCHEMA_VERSION,
       protocol: BOARD_SERVICE_PROTOCOL,
@@ -80,65 +70,69 @@ export async function runBoardService({
       recovery,
     })
 
+    const connections = new Set()
     let requestShutdown = () => {}
     server = net.createServer((socket) => {
-      socket.setEncoding("utf8")
-      socket.setTimeout(5000, () => socket.destroy())
-      let buffer = ""
-      let handled = false
-
-      socket.on("data", (chunk) => {
-        if (handled) return
-        buffer += chunk
-        if (buffer.length > MAX_HANDSHAKE_BYTES) {
-          handled = true
-          socket.destroy()
-          return
-        }
-        const newline = buffer.indexOf("\n")
-        if (newline < 0) return
-        handled = true
-
-        let message
-        try {
-          message = JSON.parse(buffer.slice(0, newline))
-        } catch {
-          socket.end(
-            `${JSON.stringify(errorResponse("ERR_BOARD_SERVICE_REQUEST", "Invalid JSON"))}\n`
-          )
-          return
-        }
-
-        if (
-          message?.protocol !== BOARD_SERVICE_PROTOCOL ||
-          message?.profileId !== paths.profileId ||
-          !tokensEqual(message?.token, token)
-        ) {
-          socket.end(
-            `${JSON.stringify(errorResponse("ERR_BOARD_SERVICE_AUTH", "Board Service authorization failed"))}\n`
-          )
-          return
-        }
-
-        if (message?.method === "shutdown") {
-          socket.end(`${JSON.stringify({ ...status, stopping: true })}\n`)
-          requestShutdown()
-          return
-        }
-        if (message?.method !== "status") {
-          socket.end(
-            `${JSON.stringify(errorResponse("ERR_BOARD_SERVICE_REQUEST", "Unsupported method"))}\n`
-          )
-          return
-        }
-        socket.end(`${JSON.stringify(status)}\n`)
+      const writers = new Map()
+      let subscribed = false
+      const peer = createBoardServicePeer(socket, {
+        protocol: BOARD_SERVICE_PROTOCOL,
+        profileId: paths.profileId,
+        token,
+        service: { serviceId, pid: process.pid },
+        timeoutMs: 5000,
+        onRequest: async (method, params) => {
+          if (method === "status") return status
+          if (method === "board.subscribe") {
+            // Validate the management invocation before attaching a listener.
+            await runtime.execute("board.snapshot", params, { peer, writers })
+            subscribed = true
+            return { subscribed: true }
+          }
+          if (method === "shutdown") {
+            setImmediate(() => requestShutdown())
+            return { ...status, stopping: true }
+          }
+          return runtime.execute(method, params, { peer, writers })
+        },
+        onClose: () => {
+          connections.delete(connection)
+          subscribed = false
+          for (const writer of writers.values()) {
+            Promise.resolve(writer.abort?.()).catch(() => {})
+          }
+          writers.clear()
+        },
       })
+      const connection = {
+        socket,
+        peer,
+        writers,
+        get subscribed() {
+          return subscribed
+        },
+      }
+      connections.add(connection)
+      socket.setTimeout(0)
+    })
+
+    const unsubscribe = runtime.board?.subscribe((event) => {
+      for (const connection of connections) {
+        if (!connection.subscribed || connection.peer.closed) continue
+        connection.peer.notify("board.changed", { revision: event?.revision })
+      }
     })
 
     const completion = new Promise((resolve, reject) => {
       server.once("close", () => {
         ;(async () => {
           let failure
+          unsubscribe?.()
+          try {
+            await runtime.close()
+          } catch (error) {
+            failure = error
+          }
           try {
             await writeJsonFileAtomic(paths.lifecyclePath, {
               schemaVersion: BOARD_SERVICE_SCHEMA_VERSION,
@@ -153,7 +147,7 @@ export async function runBoardService({
               recovery,
             })
           } catch (error) {
-            failure = error
+            failure ??= error
           }
           await fs.rm(paths.endpointPath, { force: true }).catch(() => {})
           if (platform !== "win32") await fs.rm(paths.socketPath, { force: true }).catch(() => {})
@@ -167,7 +161,9 @@ export async function runBoardService({
         })().catch(reject)
       })
       requestShutdown = () => {
-        if (server.listening) server.close()
+        if (!server.listening) return
+        server.close()
+        for (const connection of connections) connection.socket.destroy()
       }
     })
 
@@ -190,15 +186,34 @@ export async function runBoardService({
     const onSignal = () => requestShutdown()
     process.once("SIGTERM", onSignal)
     process.once("SIGINT", onSignal)
+
+    // On-demand services must not accumulate forever: exit after an idle
+    // period with no clients, or as soon as the profile directory is gone
+    // (for example a removed temporary test profile). A later client simply
+    // starts a fresh service.
+    const configuredIdle = Number(process.env.OMAGENTS_BOARD_SERVICE_IDLE_MS)
+    const idleMs = Number.isFinite(configuredIdle) && configuredIdle > 0 ? configuredIdle : 30000
+    let idleSince = Date.now()
+    const idleTimer = setInterval(() => {
+      if (connections.size > 0) {
+        idleSince = Date.now()
+        return
+      }
+      const profileMissing = !existsSync(paths.profileRoot)
+      if (profileMissing || Date.now() - idleSince >= idleMs) requestShutdown()
+    }, 1000)
+    idleTimer.unref?.()
     try {
       return await completion
     } finally {
+      clearInterval(idleTimer)
       process.off("SIGTERM", onSignal)
       process.off("SIGINT", onSignal)
     }
   } catch (error) {
     // A failed start after the running record is durable remains crash-unknown
     // on the next attempt. No Board effect is reclassified or retried here.
+    await runtime?.close().catch(() => {})
     await fs.rm(paths.endpointPath, { force: true }).catch(() => {})
     if (platform !== "win32") await fs.rm(paths.socketPath, { force: true }).catch(() => {})
     await lock.release().catch(() => {})

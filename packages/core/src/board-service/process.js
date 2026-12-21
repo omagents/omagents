@@ -18,7 +18,8 @@ function parseArguments(argv) {
 
 try {
   await runBoardService(parseArguments(process.argv.slice(2)))
-} catch {
+} catch (error) {
+  console.error("BOARD_SERVICE_START_ERROR", error?.stack || error?.message || String(error))
   // Startup/shutdown evidence remains in the private lifecycle record. The
   // launching client has a bounded wait and never treats this exit as an effect.
   process.exitCode = 1
