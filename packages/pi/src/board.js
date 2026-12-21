@@ -301,6 +301,93 @@ export async function createPiBoard({
     )
   }
 
+  // A late event addressed to another attempt/generation is evidence only; it
+  // can never backfill execution, admission, or typed results.
+  function isForeignAttemptEvent(event, job) {
+    const boundAttempt = job.launch?.hostAttemptId
+    const eventAttempt = event?.hostAttemptId
+    return eventAttempt !== undefined && boundAttempt !== undefined && eventAttempt !== boundAttempt
+  }
+
+  // Admission evidence is derived from the runner's own classification; an
+  // unproven or contradictory event records nothing.
+  function settlementAdmissionRequest({ attemptId, event, job, keyed }) {
+    if (attemptId === undefined) return undefined
+    if (typeof board.recordLaunchAdmission !== "function") return undefined
+    if (job.launch === undefined) return undefined
+    if (!keyed && job.launch.admission === undefined) return undefined
+    if (event.state !== "failed") return undefined
+    const hash = job.launch.requestHash === undefined ? {} : { requestHash: job.launch.requestHash }
+    if (
+      event.failedSafe === true &&
+      typeof core.isTrustedFailedSafeEvidence === "function" &&
+      core.isTrustedFailedSafeEvidence(event.spawnEvidence)
+    ) {
+      return {
+        admission: { state: "failed-safe", evidence: event.spawnEvidence, ...hash },
+        failureCode: "ERR_PI_ADMISSION_FAILED_SAFE",
+        failureLabel: "failed-safe",
+      }
+    }
+    if (event.direct === "unknown" && job.launch.admission !== "unknown") {
+      return {
+        admission: {
+          state: "unknown",
+          nativeProcess: "unknown",
+          handoff: { state: "unknown" },
+          ...hash,
+        },
+        failureCode: "ERR_PI_ADMISSION_UNKNOWN",
+        failureLabel: "unknown",
+      }
+    }
+    return undefined
+  }
+
+  function recordSettlementAdmission({ jobId, attemptId, event, job, keyed }) {
+    const request = settlementAdmissionRequest({ attemptId, event, job, keyed })
+    if (request === undefined) return
+    trackResult(
+      board.recordLaunchAdmission({ jobId, attemptId, ...request.admission }).catch((error) => {
+        report(
+          request.failureCode,
+          `Job Board ${request.failureLabel} admission failed: ${error.message}`
+        )
+      })
+    )
+  }
+
+  function recordSettlementResult({ jobId, event, eventAttempt, boundAttempt, keyed }) {
+    if (event.result === undefined) return
+    if (typeof board.recordResult !== "function") return
+    if (!resultWriter || storeDegraded()) return
+    const typed = event.result
+    // A keyed result must carry the runner's own attempt identity; a legacy
+    // unkeyed launch may fall back to its single bound attempt.
+    const resultAttempt = eventAttempt ?? (keyed ? undefined : boundAttempt)
+    if (resultAttempt === undefined && keyed) return
+    trackResult(
+      board
+        .recordResult(jobId, typed, {
+          writer: resultWriter,
+          ...(resultAttempt === undefined ? {} : { attemptId: resultAttempt }),
+        })
+        .then(async () => {
+          // The Board reference is durable before its blobs are promoted, so a
+          // crash leaves link_pending work for maintenance rather than an
+          // unreadable artifact.
+          await board.flush()
+          const ids = (typed.artifacts ?? []).map((artifact) => artifact.id)
+          if (ids.length > 0 && typeof artifacts?.markReferenced === "function") {
+            await artifacts.markReferenced(ids)
+          }
+        })
+        .catch((error) => {
+          report("ERR_PI_TYPED_RESULT", `Job Board typed result failed: ${error.message}`)
+        })
+    )
+  }
+
   async function settle(jobId, event) {
     if (closed) {
       await recordReaping(jobId, event?.reaping)
@@ -310,9 +397,7 @@ export async function createPiBoard({
     if (!job) return
     const boundAttempt = job.launch?.hostAttemptId
     const eventAttempt = event?.hostAttemptId
-    if (eventAttempt !== undefined && boundAttempt !== undefined && eventAttempt !== boundAttempt) {
-      // A late event addressed to another attempt/generation is evidence only;
-      // it can never backfill execution, admission, or typed results.
+    if (isForeignAttemptEvent(event, job)) {
       await recordReaping(jobId, event.reaping)
       return
     }
@@ -334,94 +419,9 @@ export async function createPiBoard({
       handles.delete(jobId)
     }
 
-    if (
-      attemptId !== undefined &&
-      typeof board.recordLaunchAdmission === "function" &&
-      job.launch !== undefined &&
-      (keyed || job.launch.admission !== undefined)
-    ) {
-      const requestHash = job.launch.requestHash
-      const hash = requestHash === undefined ? {} : { requestHash }
-      if (
-        event.state === "failed" &&
-        event.failedSafe === true &&
-        typeof core.isTrustedFailedSafeEvidence === "function" &&
-        core.isTrustedFailedSafeEvidence(event.spawnEvidence)
-      ) {
-        trackResult(
-          board
-            .recordLaunchAdmission({
-              jobId,
-              attemptId,
-              state: "failed-safe",
-              evidence: event.spawnEvidence,
-              ...hash,
-            })
-            .catch((error) => {
-              report(
-                "ERR_PI_ADMISSION_FAILED_SAFE",
-                `Job Board failed-safe admission failed: ${error.message}`
-              )
-            })
-        )
-      } else if (
-        event.state === "failed" &&
-        event.direct === "unknown" &&
-        job.launch.admission !== "unknown"
-      ) {
-        trackResult(
-          board
-            .recordLaunchAdmission({
-              jobId,
-              attemptId,
-              state: "unknown",
-              nativeProcess: "unknown",
-              handoff: { state: "unknown" },
-              ...hash,
-            })
-            .catch((error) => {
-              report(
-                "ERR_PI_ADMISSION_UNKNOWN",
-                `Job Board unknown admission failed: ${error.message}`
-              )
-            })
-        )
-      }
-    }
+    recordSettlementAdmission({ jobId, attemptId, event, job, keyed })
+    recordSettlementResult({ jobId, event, eventAttempt, boundAttempt, keyed })
 
-    if (
-      event.result !== undefined &&
-      typeof board.recordResult === "function" &&
-      resultWriter &&
-      !storeDegraded()
-    ) {
-      const typed = event.result
-      // A keyed result must carry the runner's own attempt identity; a legacy
-      // unkeyed launch may fall back to its single bound attempt.
-      const resultAttempt = eventAttempt ?? (keyed ? undefined : boundAttempt)
-      if (resultAttempt !== undefined || !keyed) {
-        trackResult(
-          board
-            .recordResult(jobId, typed, {
-              writer: resultWriter,
-              ...(resultAttempt === undefined ? {} : { attemptId: resultAttempt }),
-            })
-            .then(async () => {
-              // The Board reference is durable before its blobs are promoted, so a
-              // crash leaves link_pending work for maintenance rather than an
-              // unreadable artifact.
-              await board.flush()
-              const ids = (typed.artifacts ?? []).map((artifact) => artifact.id)
-              if (ids.length > 0 && typeof artifacts?.markReferenced === "function") {
-                await artifacts.markReferenced(ids)
-              }
-            })
-            .catch((error) => {
-              report("ERR_PI_TYPED_RESULT", `Job Board typed result failed: ${error.message}`)
-            })
-        )
-      }
-    }
     try {
       onTerminal?.(board.get(jobId))
     } catch (error) {

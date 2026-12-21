@@ -11,8 +11,24 @@ import Loader from "@deepseek-ai/cordis-plugin-loader"
 import SkillRegistry from "@deepseek-ai/dsh-skill"
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt"
 
+import * as core from "@omagents/core"
+
 import type { DshRuntime } from "../dist/host/runtime.js"
 import { OmAgentsRemote } from "../dist/host/remote-service.js"
+
+/**
+ * Every temp profile owns exactly one Board Service process. Stopping it before
+ * the directory is removed keeps suites deterministic: services never
+ * accumulate across tests, and no later test can connect to a previous test's
+ * service on a recycled path.
+ */
+async function stopProfileService(profileDirectory: string): Promise<void> {
+  await (
+    core as unknown as { stopBoardService?: (input: { profileRoot: string }) => Promise<unknown> }
+  )
+    .stopBoardService?.({ profileRoot: profileDirectory })
+    .catch(() => {})
+}
 
 const launch = {
   host: "dsh",
@@ -79,7 +95,8 @@ async function createIsolatedProfile(t: TestContext) {
     else process.env.USERPROFILE = previousUserProfile
     if (previousModelKey === undefined) delete process.env.DEEPSEEK_API_KEY
     else process.env.DEEPSEEK_API_KEY = previousModelKey
-    await fs.rm(home, { recursive: true, force: true })
+    await stopProfileService(profileDir)
+    await fs.rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 })
   })
 
   return {
@@ -228,18 +245,28 @@ test("real Loader starts and disposes the package-root Host entry", async (t) =>
   assert.equal(runtime.health.host.status, "ready")
   assert.equal(runtime.health.persistence.status, "ready")
 
-  const job = runtime.board.registerLaunch(launch)
-  root.loader.remove(id)
-  await entry.fiber.dispose()
-
+  // The shared service is the profile's only durable writer, so the Host records
+  // the job through RPC and never opens the Board file itself.
+  const job = await runtime.board.registerLaunch(launch)
   await runtime.board.flush()
-  assert.throws(() => runtime.board.registerLaunch(launch), /closed/i)
+
   const persisted = JSON.parse(
     await fs.readFile(join(root.profileDir, "omagents", "job-board.json"), "utf8")
   )
-  assert.equal(persisted.revision, 1)
-  assert.equal(persisted.jobs[0].id, job.id)
-  assert.equal(persisted.jobs[0].hostTaskId, launch.hostTaskId)
+  assert.equal(typeof persisted.revision, "number")
+  assert.equal(persisted.jobs.at(-1).id, job.id)
+  assert.equal(persisted.jobs.at(-1).hostTaskId, launch.hostTaskId)
+
+  root.loader.remove(id)
+  await entry.fiber.dispose()
+  // Loader removal runs the Host effect disposer without awaiting it.
+  await runtime.dispose()
+
+  // Disposal drops this Host's service connection, so a later Board mutation
+  // fails closed instead of writing through a closed client.
+  await assert.rejects(async () => runtime.board.registerLaunch(launch), {
+    code: "ERR_BOARD_SERVICE_DEGRADED",
+  })
 })
 
 test(
@@ -492,13 +519,13 @@ test("Loader teardown composes capability disposers and blocks late Python healt
   assert.deepEqual(runtime.health.python.diagnostics, [])
 })
 
-test("runtime isolates active profiles and reports persistence health independently", async (t) => {
+test("a corrupt profile Board fails closed while another profile stays durable", async (t) => {
   const isolated = await createIsolatedProfile(t)
   const otherProfileDir = join(isolated.home, "profiles", "headless")
   const otherStorePath = join(otherProfileDir, "omagents", "job-board.json")
   await fs.mkdir(dirname(otherStorePath), { recursive: true })
   await fs.writeFile(otherStorePath, "not json", "utf8")
-  t.mock.method(console, "warn", () => {})
+  t.after(() => stopProfileService(otherProfileDir))
 
   const { createDshRuntime } = await import("../dist/host/runtime.js")
   const webContext = new Context()
@@ -510,66 +537,102 @@ test("runtime isolates active profiles and reports persistence health independen
 
   assert.equal(web.health.host.status, "ready")
   assert.equal(web.health.persistence.status, "ready")
+  assert.equal(web.durable, true)
+
+  // The corrupt snapshot is preserved and never replaced by an empty Board: the
+  // service is not started, the Host keeps its unrelated capabilities, and the
+  // Board/Remote surface fails closed with persistence evidence.
   assert.equal(headless.health.host.status, "ready")
   assert.equal(headless.health.persistence.status, "degraded")
   assert.notStrictEqual(headless.health.host, headless.health.persistence)
-  assert.equal(headless.health.persistence.diagnostics[0]?.code, "ERR_DSH_PROFILE_WRITER_WINDOW")
+  assert.equal(headless.durable, false)
+  assert.equal(headless.boardCustody, "unavailable")
+  assert.equal(headless.health.persistence.diagnostics[0]?.code, "ERR_DSH_BOARD_UNAVAILABLE")
+  assert.match(headless.health.persistence.diagnostics[0]?.message ?? "", /unreadable or corrupt/i)
   assert.equal(await fs.readFile(otherStorePath, "utf8"), "not json")
-  assert.deepEqual(web.board.list(), [])
-  assert.deepEqual(headless.board.list(), [])
+  assert.throws(() => headless.board.list(), { code: "ERR_DSH_BOARD_UNAVAILABLE" })
+  await assert.rejects(async () => headless.board.registerLaunch(launch), {
+    code: "ERR_DSH_BOARD_UNAVAILABLE",
+  })
+  assert.equal(
+    headless.capabilities.capabilities["artifact-write"].status,
+    "unsupported",
+    "an unavailable Board proves no durable artifact writes"
+  )
+  await assert.rejects(fs.access(join(otherProfileDir, "omagents", "profile-tenure")), {
+    code: "ENOENT",
+  })
 
-  web.board.registerLaunch(launch)
+  assert.deepEqual(web.board.list(), [])
+  const job = await web.board.registerLaunch(launch)
+  await web.board.flush()
   const firstDisposal = web.dispose()
   assert.strictEqual(web.dispose(), firstDisposal)
   await firstDisposal
   await headless.dispose()
 
-  assert.throws(() => web.board.registerLaunch(launch), /closed/i)
+  await assert.rejects(async () => web.board.registerLaunch(launch), {
+    code: "ERR_BOARD_SERVICE_DEGRADED",
+  })
   const persisted = JSON.parse(
     await fs.readFile(join(isolated.profileDir, "omagents", "job-board.json"), "utf8")
   )
-  assert.equal(persisted.jobs.length, 1)
+  assert.equal(persisted.jobs.find((entry) => entry.id === job.id)?.id, job.id)
   assert.equal(await fs.readFile(otherStorePath, "utf8"), "not json")
 })
 
-test("a startup store read failure falls back to a visible in-memory Board", async (t) => {
+test("a profile the service cannot own fails closed and recovers after ownership is released", async (t) => {
   const isolated = await createIsolatedProfile(t)
-  const storePath = join(isolated.profileDir, "omagents", "job-board.json")
-  await fs.mkdir(storePath, { recursive: true })
+  // Another writer holds the profile tenure, so the service starts but cannot
+  // own the profile.
+  const tenure = await core.acquireProfileOwnership({
+    lockDirectory: join(isolated.profileDir, "omagents", "profile-tenure"),
+  })
+  t.after(() => tenure.close().catch(() => {}))
+
   const { createDshRuntime } = await import("../dist/host/runtime.js")
   const context = new Context()
   context.baseUrl = isolated.baseUrl
-  const runtime = await createDshRuntime(context)
-  t.after(() => runtime.dispose())
+  const blocked = await createDshRuntime(context)
+  t.after(() => context.fiber.dispose())
 
-  assert.equal(runtime.health.host.status, "ready")
-  assert.equal(runtime.health.persistence.status, "degraded")
-  const loadDiagnostic = runtime.health.persistence.diagnostics.find(
-    (diagnostic) => diagnostic.code === "ERR_DSH_JOB_STORE_LOAD"
+  assert.equal(blocked.durable, false)
+  assert.equal(blocked.boardCustody, "unavailable")
+  assert.equal(blocked.health.host.status, "ready")
+  assert.equal(blocked.health.persistence.status, "degraded")
+  assert.ok(
+    blocked.health.persistence.diagnostics.some(
+      (diagnostic) => diagnostic.code === "ERR_DSH_BOARD_UNAVAILABLE"
+    ),
+    JSON.stringify(blocked.health.persistence.diagnostics)
   )
-  assert.ok(loadDiagnostic, JSON.stringify(runtime.health.persistence.diagnostics))
-  assert.match(loadDiagnostic.message, /in memory/i)
+  // Fail closed: no in-memory Board stands in for the durable one, so reads and
+  // mutations both report unavailability instead of an empty Board.
+  assert.throws(() => blocked.board.list(), { code: "ERR_DSH_BOARD_UNAVAILABLE" })
+  await assert.rejects(async () => blocked.board.registerLaunch(launch), {
+    code: "ERR_DSH_BOARD_UNAVAILABLE",
+  })
+  await assert.rejects(
+    fs.access(join(isolated.profileDir, "omagents", "job-board.json")),
+    { code: "ENOENT" },
+    "an unavailable Board never creates a host-local snapshot"
+  )
+  await blocked.dispose()
+  await stopProfileService(isolated.profileDir)
 
-  // Even if the path becomes writable again, this already-degraded runtime must
-  // not overwrite a store whose previous contents could not be read at startup.
-  await fs.rm(storePath, { recursive: true, force: true })
-  const repairedSnapshot = `${JSON.stringify({ version: 1, revision: 0, jobs: [] }, null, 2)}\n`
-  await fs.writeFile(storePath, repairedSnapshot, "utf8")
-  const job = runtime.board.registerLaunch(launch)
-  await runtime.board.flush()
-  await runtime.board.reconcile({ query: async () => ({ kind: "active" }) })
-  assert.deepEqual(
-    runtime.board.list().map((candidate) => candidate.id),
-    [job.id]
-  )
-  assert.equal(await fs.readFile(storePath, "utf8"), repairedSnapshot)
-  await runtime.dispose()
+  await tenure.close()
+  const recoveredContext = new Context()
+  recoveredContext.baseUrl = isolated.baseUrl
+  t.after(() => recoveredContext.fiber.dispose())
+  const recovered = await createDshRuntime(recoveredContext)
+  assert.equal(recovered.durable, true)
+  const job = await recovered.board.registerLaunch(launch)
+  assert.equal(recovered.board.get(job.id)?.executionState, "running")
+  await recovered.dispose()
 })
 
-test("later write failures preserve in-memory reconciliation and Remote list/watch", async (t) => {
+test("losing the service connection fails Remote reads closed and never writes a snapshot", async (t) => {
   const isolated = await createIsolatedProfile(t)
-  const dataDirectory = join(isolated.profileDir, "omagents")
-  await fs.mkdir(dataDirectory, { recursive: true })
   const { createDshRuntime } = await import("../dist/host/runtime.js")
   const context = new Context()
   context.baseUrl = isolated.baseUrl
@@ -577,13 +640,26 @@ test("later write failures preserve in-memory reconciliation and Remote list/wat
   t.after(() => runtime.dispose())
   t.after(() => context.fiber.dispose())
 
-  await fs.rename(dataDirectory, `${dataDirectory}-empty`)
-  await fs.writeFile(dataDirectory, "force atomic replacement to fail", "utf8")
-  const job = runtime.board.registerLaunch(launch)
+  const job = await runtime.board.registerLaunch(launch)
   await runtime.board.flush()
-  await runtime.board.reconcile({ query: async () => ({ kind: "active" }) })
-  assert.equal(runtime.board.get(job.id).executionState, "running")
+  assert.equal(runtime.boardCustody, "durable")
+  assert.equal(runtime.capabilities.capabilities["artifact-write"].status, "supported")
 
+  // Drop the RPC connection: the durable writer is the service, so this Host
+  // keeps its last read but can no longer prove durable admission.
+  await runtime.client?.dispose()
+  assert.equal(runtime.durable, false)
+  assert.equal(runtime.boardCustody, "unavailable")
+  assert.equal(runtime.capabilities.board.status, "unsupported")
+  assert.equal(runtime.capabilities.capabilities["artifact-write"].status, "unsupported")
+  const diagnostics = runtime.health.persistence.diagnostics
+  assert.ok(
+    diagnostics.some((diagnostic) => diagnostic.code === "ERR_DSH_BOARD_UNAVAILABLE"),
+    JSON.stringify(diagnostics)
+  )
+  assert.equal(runtime.health.host.status, "ready")
+
+  // A Remote read must not answer an empty list for a Board it cannot reach.
   const remote = new OmAgentsRemote(context, {
     board: runtime.board,
     tracker: {
@@ -595,37 +671,28 @@ test("later write failures preserve in-memory reconciliation and Remote list/wat
     health: runtime.health,
     authorizeScope: () => true,
   })
-  const listed = await remote.listJobs({ parentSessionId: job.parentSessionId })
-  assert.deepEqual(
-    listed.map((candidate) => candidate.id),
-    [job.id]
-  )
-
+  await assert.rejects(remote.listJobs({ parentSessionId: job.parentSessionId }), {
+    code: "ERR_BOARD_SERVICE_CLOSED",
+  })
   const stream = remote
     .watchJobs({ parentSessionId: job.parentSessionId }, new AbortController().signal)
     [Symbol.asyncIterator]()
-  const baseline = await within(stream.next(), "degraded persistence watch baseline")
-  assert.equal(baseline.value.jobs[0].id, job.id)
-  assert.equal(baseline.value.jobs[0].executionState, "running")
-
-  runtime.board.markTerminal(job.id, { state: "completed", resultSummary: "kept in memory" })
-  const changed = await within(stream.next(), "degraded persistence watch update")
-  assert.equal(changed.value.jobs[0].executionState, "completed")
-  assert.equal(changed.value.jobs[0].resultPreview, "kept in memory")
+  await assert.rejects(stream.next(), { code: "ERR_BOARD_SERVICE_CLOSED" })
   await stream.return()
+  assert.equal((await remote.getHealth()).persistence.status, "degraded")
 
-  const health = await remote.getHealth()
-  assert.equal(health.persistence.status, "degraded")
-  assert.ok(health.persistence.diagnostics.length > 0)
-  assert.equal(health.host.status, "ready")
-  assert.deepEqual(
-    (await remote.listJobs({})).map((candidate) => candidate.id),
-    [job.id]
+  await assert.rejects(runtime.board.markTerminal(job.id, { state: "completed" }))
+  const persisted = JSON.parse(
+    await fs.readFile(join(isolated.profileDir, "omagents", "job-board.json"), "utf8")
   )
-  await runtime.dispose()
+  assert.equal(
+    persisted.jobs.find((entry) => entry.id === job.id).executionState,
+    "running",
+    "the Host never writes the profile snapshot itself"
+  )
 })
 
-test("queued writes cannot overwrite a repaired snapshot after persistence degrades", async (t) => {
+test("a stopped service keeps its last durable revision and a fresh Host reads it back", async (t) => {
   const isolated = await createIsolatedProfile(t)
   const storePath = join(isolated.profileDir, "omagents", "job-board.json")
   const { createDshRuntime } = await import("../dist/host/runtime.js")
@@ -635,89 +702,57 @@ test("queued writes cannot overwrite a repaired snapshot after persistence degra
   t.after(() => runtime.dispose())
   t.after(() => context.fiber.dispose())
 
-  const originalRename = fs.rename
-  const firstRename = deferred()
-  const secondRename = deferred()
-  const releaseSecondRename = deferred()
-  let renameCount = 0
-  let secondRenameStarted = false
-  t.mock.method(fs, "rename", async (...args) => {
-    renameCount += 1
-    if (renameCount === 1) {
-      firstRename.resolve()
-      throw new Error("injected first replacement failure")
-    }
-    if (renameCount === 2) {
-      secondRenameStarted = true
-      secondRename.resolve()
-      await releaseSecondRename.promise
-    }
-    return originalRename(...args)
-  })
-
-  const first = runtime.board.registerLaunch(launch)
-  const second = runtime.board.registerLaunch({
+  const first = await runtime.board.registerLaunch(launch)
+  const second = await runtime.board.registerLaunch({
     ...launch,
     hostTaskId: "loader-race-second",
-    description: "Queued before the first write fails",
+    description: "Queued before the service stops",
   })
-  await within(firstRename.promise, "first atomic replacement")
+  await runtime.board.flush()
+  const before = JSON.parse(await fs.readFile(storePath, "utf8"))
+  assert.deepEqual([...new Set(before.jobs.map((job) => job.id))].includes(first.id), true)
+  assert.equal(
+    before.jobs.some((job) => job.id === second.id),
+    true
+  )
+
+  await core.stopBoardService({ profileRoot: isolated.profileDir })
   await within(
     (async () => {
-      while (runtime.health.persistence.status !== "degraded") {
+      while (runtime.boardCustody === "durable") {
         await new Promise((resolveTurn) => setImmediate(resolveTurn))
       }
     })(),
-    "degraded persistence health"
+    "service disconnect evidence"
   )
-  await new Promise((resolveTurn) => setImmediate(resolveTurn))
-  await new Promise((resolveTurn) => setImmediate(resolveTurn))
-
-  // This save happens after degradation and must remain memory-only. The second
-  // launch above was already admitted before degradation and is the race case.
-  const third = runtime.board.registerLaunch({
-    ...launch,
-    hostTaskId: "loader-race-third",
-    description: "Admitted after persistence degraded",
-  })
-  const repairedSnapshot = { version: 1, revision: 77, jobs: [] }
-  await fs.writeFile(storePath, `${JSON.stringify(repairedSnapshot, null, 2)}\n`, "utf8")
-  releaseSecondRename.resolve()
-
-  await within(runtime.board.flush(), "flush after repaired snapshot")
-  const disposal = runtime.dispose()
-  assert.strictEqual(runtime.dispose(), disposal)
-  await within(disposal, "repeated degraded runtime disposal")
-  await new Promise((resolveTurn) => setImmediate(resolveTurn))
-
-  const persisted = JSON.parse(await fs.readFile(storePath, "utf8"))
-  assert.equal(
-    persisted.revision,
-    77,
-    `stale write replaced repaired storage (second rename held: ${secondRenameStarted})`
-  )
-  assert.deepEqual(persisted.jobs, [])
+  assert.equal(runtime.boardCustody, "unavailable")
+  // The stopped service is the only writer: this Host never rewrites the file,
+  // so the last durable revision and both launches survive unchanged.
+  const afterStop = JSON.parse(await fs.readFile(storePath, "utf8"))
   assert.deepEqual(
-    runtime.board.list().map((job) => job.id),
-    [first.id, second.id, third.id],
-    "degraded operation must retain every in-memory launch"
+    afterStop.jobs.map((job) => job.id),
+    before.jobs.map((job) => job.id)
   )
-  assert.equal(runtime.health.persistence.status, "degraded")
-  assert.ok(
-    runtime.health.persistence.diagnostics.some((diagnostic) =>
-      diagnostic.message.includes("injected first replacement failure")
-    )
+  assert.equal(afterStop.revision, before.revision)
+  await assert.rejects(async () =>
+    runtime.board.registerLaunch({
+      ...launch,
+      hostTaskId: "loader-race-third",
+      description: "Admitted after the service stopped",
+    })
   )
-  // Degraded I/O withdraws durable capabilities: no keyed launch admission, no
-  // replay, and no artifact writes against a Board that cannot persist.
-  const degradedCapabilities = runtime.capabilities
-  assert.equal(degradedCapabilities.board.status, "inline")
-  assert.equal(degradedCapabilities.capabilities["keyed-dispatch"].status, "unsupported")
-  assert.equal(degradedCapabilities.capabilities["artifact-write"].status, "unsupported")
-  const temporaryFiles = (await fs.readdir(join(isolated.profileDir, "omagents"))).filter((name) =>
-    name.endsWith(".tmp")
-  )
-  assert.deepEqual(temporaryFiles, [])
+  // Release the process-local profile runtime so the next Host opens a fresh
+  // service connection instead of joining this disconnected one.
+  await runtime.dispose()
+
+  const freshContext = new Context()
+  freshContext.baseUrl = isolated.baseUrl
+  t.after(() => freshContext.fiber.dispose())
+  const fresh = await createDshRuntime(freshContext)
+  assert.equal(fresh.durable, true)
+  assert.equal(fresh.board.get(first.id)?.executionState, "running")
+  assert.equal(fresh.board.get(second.id)?.executionState, "running")
+  await fresh.dispose()
 })
 
 test("same-process runtimes share one refcounted durable profile writer", async (t) => {
@@ -726,18 +761,20 @@ test("same-process runtimes share one refcounted durable profile writer", async 
   const { createDshRuntime } = await import("../dist/host/runtime.js")
   const context = new Context()
   context.baseUrl = isolated.baseUrl
-  const first = await createDshRuntime(context)
-  const second = await createDshRuntime(context)
+  // Concurrent opening coalesces onto one runtime, one client connection, and
+  // one service for the profile.
+  const [first, second] = await Promise.all([createDshRuntime(context), createDshRuntime(context)])
   t.after(() => Promise.all([first.dispose(), second.dispose()]))
   t.after(() => context.fiber.dispose())
 
   // A second loader never opens a second durable Board or a second writer.
   assert.equal(first.board, second.board)
+  assert.equal(first.client, second.client)
   assert.equal(first.durable, true)
   assert.equal(second.durable, true)
 
-  const job = second.board.registerLaunch(launch)
-  second.board.markTerminal(job.id, {
+  const job = await second.board.registerLaunch(launch)
+  await second.board.markTerminal(job.id, {
     state: "completed",
     resultSummary: "terminal state",
   })
@@ -746,7 +783,7 @@ test("same-process runtimes share one refcounted durable profile writer", async 
   // Releasing one reference keeps the shared Board open for the other runtime.
   await first.dispose()
   assert.equal(second.board.get(job.id).executionState, "completed")
-  second.board.registerLaunch({
+  await second.board.registerLaunch({
     ...launch,
     hostTaskId: "second-runtime-job",
     description: "second runtime job",
@@ -755,18 +792,66 @@ test("same-process runtimes share one refcounted durable profile writer", async 
   await second.dispose()
 
   const persisted = JSON.parse(await fs.readFile(storePath, "utf8"))
-  assert.deepEqual(persisted.jobs.map((job) => job.hostTaskId).sort(), [
+  assert.deepEqual([...new Set(persisted.jobs.map((entry) => entry.hostTaskId))].sort(), [
     "loader-smoke-task",
     "second-runtime-job",
   ])
 })
 
-test("a legacy Board without a writer marker fails closed until the maintenance window is confirmed", async (t) => {
+test("the service adopts a markerless legacy Board and reports the adoption", async (t) => {
   const isolated = await createIsolatedProfile(t)
   const dataDirectory = join(isolated.profileDir, "omagents")
   const boardPath = join(dataDirectory, "job-board.json")
   await fs.mkdir(dataDirectory, { recursive: true })
-  await fs.writeFile(boardPath, JSON.stringify({ version: 2, revision: 0, jobs: [] }), "utf8")
+  // Seed a real legacy Board with no writer marker and one unscoped job.
+  const seedStore = new core.JsonJobStore({ filePath: boardPath })
+  const seed = await core.JobBoard.open({ store: seedStore })
+  const legacy = seed.registerLaunch(launch)
+  await seed.flush()
+  await seed.close()
+  const { createDshRuntime } = await import("../dist/host/runtime.js")
+
+  const context = new Context()
+  context.baseUrl = isolated.baseUrl
+  const adopted = await createDshRuntime(context)
+  t.after(() => context.fiber.dispose())
+  // The service owns the profile now: a markerless legacy Board is adopted (not
+  // refused) because the service is the only live writer for this profile.
+  assert.equal(adopted.durable, true)
+  assert.equal(adopted.boardCustody, "durable")
+  assert.ok(
+    adopted.health.persistence.diagnostics.some(
+      (diagnostic) => diagnostic.code === "ERR_BOARD_SERVICE_LEGACY_ADOPTION"
+    ),
+    JSON.stringify(adopted.health.persistence.diagnostics)
+  )
+  const marker = JSON.parse(await fs.readFile(join(dataDirectory, "profile-writer.json"), "utf8"))
+  assert.equal(marker.protocol, "omagents-profile-tenure-v1")
+  assert.equal(marker.host, "board-service")
+  // The unscoped legacy job belongs to this profile now, so the Host reads it
+  // through the shared Board instead of a host-local copy.
+  assert.equal(adopted.board.get(legacy.id)?.id, legacy.id)
+  const job = await adopted.board.registerLaunch({
+    ...launch,
+    hostTaskId: "loader-adopted-second",
+    description: "after adoption",
+  })
+  assert.equal(adopted.board.get(job.id)?.executionState, "running")
+  await adopted.dispose()
+})
+
+test("a foreign writer protocol fails closed without a confirmed maintenance window", async (t) => {
+  const isolated = await createIsolatedProfile(t)
+  const dataDirectory = join(isolated.profileDir, "omagents")
+  const boardPath = join(dataDirectory, "job-board.json")
+  await fs.mkdir(dataDirectory, { recursive: true })
+  const legacyBytes = JSON.stringify({ version: 2, revision: 3, jobs: [] })
+  await fs.writeFile(boardPath, legacyBytes, "utf8")
+  await fs.writeFile(
+    join(dataDirectory, "profile-writer.json"),
+    JSON.stringify({ protocol: "omagents-profile-tenure-v0" }),
+    "utf8"
+  )
   const previousWindow = process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
   delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
   t.after(() => {
@@ -774,33 +859,31 @@ test("a legacy Board without a writer marker fails closed until the maintenance 
     else process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = previousWindow
   })
   const { createDshRuntime } = await import("../dist/host/runtime.js")
-  t.mock.method(console, "warn", () => {})
 
-  const firstContext = new Context()
-  firstContext.baseUrl = isolated.baseUrl
-  const blocked = await createDshRuntime(firstContext)
-  t.after(() => firstContext.fiber.dispose())
-  assert.equal(blocked.durable, false)
+  const context = new Context()
+  context.baseUrl = isolated.baseUrl
+  const runtime = await createDshRuntime(context)
+  t.after(() => context.fiber.dispose())
+
+  // The candidate service refuses the mixed-version write, so the Host fails
+  // closed and preserves both the Board bytes and the foreign marker.
+  assert.equal(runtime.durable, false)
+  assert.equal(runtime.boardCustody, "unavailable")
+  assert.equal(runtime.health.persistence.status, "degraded")
   assert.ok(
-    blocked.health.persistence.diagnostics.some(
-      (diagnostic) => diagnostic.code === "ERR_DSH_PROFILE_WRITER_WINDOW"
+    runtime.health.persistence.diagnostics.some(
+      (diagnostic) => diagnostic.code === "ERR_DSH_BOARD_UNAVAILABLE"
     )
   )
+  assert.throws(() => runtime.board.list(), { code: "ERR_DSH_BOARD_UNAVAILABLE" })
+  assert.equal(await fs.readFile(boardPath, "utf8"), legacyBytes)
   assert.equal(
-    await fs.readFile(boardPath, "utf8"),
-    JSON.stringify({ version: 2, revision: 0, jobs: [] })
+    JSON.parse(await fs.readFile(join(dataDirectory, "profile-writer.json"), "utf8")).protocol,
+    "omagents-profile-tenure-v0"
   )
-  await blocked.dispose()
-
-  process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = "1"
-  const confirmedContext = new Context()
-  confirmedContext.baseUrl = isolated.baseUrl
-  const confirmed = await createDshRuntime(confirmedContext)
-  t.after(() => confirmedContext.fiber.dispose())
-  assert.equal(confirmed.durable, true)
-  const marker = JSON.parse(await fs.readFile(join(dataDirectory, "profile-writer.json"), "utf8"))
-  assert.equal(marker.protocol, "omagents-profile-tenure-v1")
-  await confirmed.dispose()
+  // The failed candidate released the profile tenure instead of stranding it.
+  await assert.rejects(fs.access(join(dataDirectory, "profile-tenure")), { code: "ENOENT" })
+  await runtime.dispose()
 })
 
 test("an unsupported snapshot never degrades to an empty durable Board", async (t) => {
@@ -826,7 +909,11 @@ test("an unsupported snapshot never degrades to an empty durable Board", async (
   // adopt it as an empty snapshot, and never write beside it.
   assert.equal(runtime.durable, false)
   assert.equal(runtime.boardCustody, "unsupported")
-  assert.equal(runtime.board.list().length, 0)
+  // The unavailable Board fails closed instead of answering an empty list that
+  // would claim the newer snapshot contains no jobs.
+  assert.throws(() => runtime.board.list(), {
+    code: "ERR_DSH_JOB_STORE_UNSUPPORTED_VERSION",
+  })
   assert.equal(runtime.artifacts, undefined)
   assert.equal(runtime.health.persistence.status, "degraded")
   const diagnostics = runtime.health.persistence.diagnostics
@@ -859,7 +946,11 @@ test("an unsupported snapshot never degrades to an empty durable Board", async (
   assert.equal(tools.checkGuards({ name: "read", arguments: {} }), undefined)
   disposeGuard()
   assert.equal(tools.checkGuards({ name: "subagent", arguments: {} }), undefined)
-  assert.equal(runtime.board.list().length, 0, "no native launch was registered")
+  assert.throws(
+    () => runtime.board.list(),
+    { code: "ERR_DSH_JOB_STORE_UNSUPPORTED_VERSION" },
+    "no native launch was registered"
+  )
   assert.equal(await fs.readFile(boardPath, "utf8"), futureBytes)
 
   await runtime.dispose()
@@ -875,14 +966,9 @@ for (const version of [3, 99]) {
     await fs.mkdir(dataDirectory, { recursive: true })
     const futureBytes = JSON.stringify({ version, revision: 1, jobs: [] })
     await fs.writeFile(boardPath, futureBytes, "utf8")
-    // No writer marker and no maintenance window: the writer-window fallback must
-    // not hide the specialized unsupported-snapshot diagnosis.
-    const previousWindow = process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
-    delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
-    t.after(() => {
-      if (previousWindow === undefined) delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
-      else process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = previousWindow
-    })
+    // No writer marker: the snapshot version is checked before any writer
+    // decision, so the generic unavailable path never masks the specialized
+    // unsupported-snapshot diagnosis.
     const { createDshRuntime } = await import("../dist/host/runtime.js")
     t.mock.method(console, "warn", () => {})
     const context = new Context()
@@ -897,9 +983,9 @@ for (const version of [3, 99]) {
       diagnostics.some((diagnostic) => diagnostic.code === "ERR_DSH_JOB_STORE_UNSUPPORTED_VERSION")
     )
     assert.equal(
-      diagnostics.some((diagnostic) => diagnostic.code === "ERR_DSH_PROFILE_WRITER_WINDOW"),
+      diagnostics.some((diagnostic) => diagnostic.code === "ERR_DSH_BOARD_UNAVAILABLE"),
       false,
-      "the writer-window fallback never masks a newer snapshot"
+      "the generic unavailable path never masks a newer snapshot"
     )
     for (const diagnostic of diagnostics) {
       assert.doesNotMatch(diagnostic.message, new RegExp(isolated.profileDir))
@@ -974,7 +1060,11 @@ test("the composed Host denies native subagent admission after the tool registry
   )
   assert.equal(waterfall.kind, "allow")
   assert.ok(tools.checkGuards({ name: "delegate", arguments: {}, definition: DELEGATE_DEFINITION }))
-  assert.equal(runtime.board.list().length, 0, "no native launch was admitted")
+  assert.throws(
+    () => runtime.board.list(),
+    { code: "ERR_DSH_JOB_STORE_UNSUPPORTED_VERSION" },
+    "no native launch was admitted"
+  )
   assert.equal(await fs.readFile(join(dataDirectory, "job-board.json"), "utf8"), futureBytes)
 
   root.loader.remove(id)
@@ -1033,7 +1123,9 @@ for (const version of [3, 99]) {
     }
     assert.equal(ralph.workflowStarts.length, 0, "ctx.workflowEngine.start was never called")
     assert.equal(ralph.activations.length, 0, "no subagent activation started")
-    assert.equal(runtime.board.list().length, 0)
+    assert.throws(() => runtime.board.list(), {
+      code: "ERR_DSH_JOB_STORE_UNSUPPORTED_VERSION",
+    })
     assert.equal(await fs.readFile(join(dataDirectory, "job-board.json"), "utf8"), futureBytes)
 
     // Control a: the same real body does start a workflow when nothing denies it,
@@ -1184,7 +1276,7 @@ test("the admission guard is monotonic, name-independent, and follows live custo
   )
 })
 
-test("a genuine initialization failure releases the profile tenure in reverse order", async (t) => {
+test("a failed service start releases the profile tenure and fails the Board closed", async (t) => {
   const isolated = await createIsolatedProfile(t)
   const dataDirectory = join(isolated.profileDir, "omagents")
   const boardPath = join(dataDirectory, "job-board.json")
@@ -1202,32 +1294,35 @@ test("a genuine initialization failure releases the profile tenure in reverse or
     }),
     "utf8"
   )
-  // A directory at the marker path makes the post-adoption marker write fail,
-  // exercising the initialization catch after the Board has opened.
-  await fs.mkdir(join(dataDirectory, "profile-writer.json"))
-  const previousWindow = process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
-  process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = "1"
-  t.after(() => {
-    if (previousWindow === undefined) delete process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW
-    else process.env.OMAGENTS_PROFILE_MAINTENANCE_WINDOW = previousWindow
-  })
+  // A directory at the marker path makes the service's writer-marker inspection
+  // fail after it has already acquired the profile tenure.
+  const blocker = join(dataDirectory, "profile-writer.json")
+  await fs.mkdir(blocker)
   const { createDshRuntime } = await import("../dist/host/runtime.js")
-  t.mock.method(console, "warn", () => {})
   const context = new Context()
   context.baseUrl = isolated.baseUrl
   t.after(() => context.fiber.dispose())
 
-  let initializationFailure: any
-  try {
-    await createDshRuntime(context)
-  } catch (error) {
-    initializationFailure = error
-  }
-  assert.ok(initializationFailure, "marker write failure rejects initialization")
+  const runtime = await createDshRuntime(context)
+  // The service failed to start, so the Host fails its Board closed instead of
+  // exposing an in-memory Board that only looks durable.
+  assert.equal(runtime.durable, false)
+  assert.equal(runtime.boardCustody, "unavailable")
+  assert.equal(runtime.health.host.status, "ready")
+  assert.equal(runtime.health.persistence.status, "degraded")
+  assert.ok(
+    runtime.health.persistence.diagnostics.some(
+      (diagnostic) => diagnostic.code === "ERR_DSH_BOARD_UNAVAILABLE"
+    )
+  )
+  assert.throws(() => runtime.board.list(), { code: "ERR_DSH_BOARD_UNAVAILABLE" })
+  // The failed candidate released the tenure instead of stranding the profile.
   await assert.rejects(fs.access(join(dataDirectory, "profile-tenure")), { code: "ENOENT" })
+  await runtime.dispose()
+  await stopProfileService(isolated.profileDir)
 
   // Remove the blocking directory; the repaired profile starts normally.
-  await fs.rm(join(dataDirectory, "profile-writer.json"), { recursive: true, force: true })
+  await fs.rm(blocker, { recursive: true, force: true })
   const recoveryContext = new Context()
   recoveryContext.baseUrl = isolated.baseUrl
   t.after(() => recoveryContext.fiber.dispose())

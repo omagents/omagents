@@ -908,3 +908,48 @@ test("a second Pi instance joins the running service without interrupting live j
   assert.equal(first.board.get(running.id).executionState, "running")
   await first.dispose()
 })
+
+test("an exit event addressed to another attempt records only reaping evidence", async (t) => {
+  const fake = createFakeRunner()
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const job = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const boundAttempt = piBoard.board.get(job.id).launch.hostAttemptId
+  assert.ok(boundAttempt.length > 0)
+
+  // A late event for a different native attempt/generation is evidence only: it
+  // can never backfill execution, notification, or a typed result.
+  await fake.last.emitExit({
+    hostAttemptId: "another-attempt",
+    state: "completed",
+    resultSummary: "foreign summary",
+    reaping: { schemaVersion: 1, direct: "exited", stdout: "clean" },
+  })
+
+  const stored = piBoard.board.get(job.id)
+  assert.equal(stored.executionState, "running")
+  assert.equal(stored.notificationState, undefined)
+  assert.equal(stored.resultSummary, undefined)
+  assert.equal(stored.reaping.direct, "exited")
+  assert.equal(stored.reaping.stdout, "clean")
+
+  // The bound attempt still settles normally afterwards.
+  await fake.last.options.onExit({ state: "completed", resultSummary: "own summary" })
+  assert.equal(piBoard.board.get(job.id).executionState, "completed")
+  assert.equal(piBoard.board.get(job.id).resultSummary, "own summary")
+  await piBoard.dispose()
+})
+
+test("a late exit after disposal never revives the interrupted job", async (t) => {
+  const fake = createFakeRunner()
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const job = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const exit = fake.last.options.onExit
+  await piBoard.dispose()
+
+  const settle = exit({ state: "completed", resultSummary: "too late" })
+  assert.equal(typeof settle?.then, "function", "settlement is still tracked after disposal")
+  await settle.catch(() => {})
+  // The closed session records reaping evidence only; execution stays interrupted.
+  assert.equal(piBoard.board.get(job.id).executionState, "interrupted")
+  assert.notEqual(piBoard.board.get(job.id).executionState, "completed")
+})

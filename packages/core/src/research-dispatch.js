@@ -391,6 +391,193 @@ export function createResearchDispatcher({
     }
   }
 
+  // A persisted attempt is authoritative: a live attempt is reused, a Board
+  // terminal failure whose durable record is missing is reconciled first, and a
+  // second native call is never started.
+  async function existingAttemptResolution(attempt, { hasLive, reconcile }) {
+    if (attempt === undefined || attempt.admission === "terminal") return undefined
+    if (attempt.admission === "admitted") {
+      const job =
+        board !== undefined && typeof board.get === "function"
+          ? board.get(attempt.jobId)
+          : undefined
+      if (job === undefined || !TERMINAL_FAILURE_STATES.has(job.executionState)) {
+        return actionFor(attempt, { action: "reuse", replay: "never" })
+      }
+      // The Board already settled this attempt as an authoritative terminal
+      // failure but the host's durable terminal record is missing (for example
+      // a transient engine or registration-write failure in the terminal hook).
+      // Reconcile here before ever returning reuse; a failure surfaces so the
+      // next dispatch retries.
+      await reconcile()
+      return undefined
+    }
+    const startable = attempt.admission === "prepared" || attempt.admission === "starting"
+    if (!hasLive() || !startable) {
+      return actionFor(attempt, { action: "reconcile", effects: "unknown", replay: "never" })
+    }
+    return actionFor(attempt, { action: "reuse", effects: "pending", replay: "safe" })
+  }
+
+  function resolveLeaseInputs(dispatch, options) {
+    const lastAttempt = dispatch?.generations?.[String(dispatch.currentGeneration)]
+    const previousAttempts = isObject(options.previousAttempts)
+      ? normalizeLeaseAttempts(options.previousAttempts)
+      : isObject(lastAttempt?.leaseAttempts)
+        ? normalizeLeaseAttempts(lastAttempt.leaseAttempts)
+        : undefined
+    return {
+      leaseGeneration: Number.isInteger(dispatch?.nextGeneration) ? dispatch.nextGeneration : 1,
+      previousJobId: dispatch?.previousJobId,
+      previousAttempts,
+    }
+  }
+
+  // The engine's rendered template must agree with its own digests and cover
+  // exactly the leased task set before any durable record is written.
+  function assertDispatchTemplateEvidence(rendered, template, leaseAttempts) {
+    const templateDigest = sha256(canonicalJson(template))
+    if (
+      rendered.templateDigest !== undefined &&
+      (!SHA256_PATTERN.test(rendered.templateDigest) || rendered.templateDigest !== templateDigest)
+    ) {
+      throw digestConflict("The dispatch engine returned a mismatched template digest")
+    }
+    for (const field of ["actionDigest", "leaseDigest"]) {
+      if (!SHA256_PATTERN.test(rendered[field] ?? "")) {
+        throw digestConflict(`The dispatch engine returned an invalid ${field}`)
+      }
+    }
+    if (Object.keys(leaseAttempts).sort().join() !== template.taskIds.slice().sort().join()) {
+      throw digestConflict("The dispatch lease attempts do not cover the template tasks")
+    }
+    return templateDigest
+  }
+
+  function buildResultBinding({
+    runId,
+    dispatchId,
+    leaseGeneration,
+    sealed,
+    rendered,
+    leaseAttempts,
+    template,
+  }) {
+    return {
+      schemaVersion: 1,
+      kind: "research",
+      runId,
+      dispatchId,
+      leaseGeneration,
+      planSha256: sealed.planSha256,
+      actionDigest: rendered.actionDigest,
+      leaseDigest: rendered.leaseDigest,
+      leaseAttempts,
+      taskIds: template.taskIds.slice(),
+    }
+  }
+
+  function buildAttemptRecord({
+    dispatchId,
+    leaseGeneration,
+    registration,
+    hostAttemptId,
+    launchKey,
+    sealed,
+    template,
+    templateDigest,
+    rendered,
+    leaseAttempts,
+    resultBinding,
+    date,
+    previousJobId,
+  }) {
+    return {
+      schemaVersion: RESEARCH_DISPATCH_SCHEMA_VERSION,
+      dispatchId,
+      leaseGeneration,
+      host: registration.host,
+      profileId: registration.profileId,
+      parentSessionId: registration.parentSessionId,
+      hostAttemptId,
+      launchKey,
+      planSha256: sealed.planSha256,
+      template,
+      launchTemplate: {
+        agent: isNonEmptyString(template.agent) ? template.agent : "research",
+        cwd: isNonEmptyString(template.cwd) ? template.cwd : registration.projectRoot,
+        prompts: template.prompts,
+      },
+      templateDigest,
+      actionDigest: rendered.actionDigest,
+      leaseDigest: rendered.leaseDigest,
+      leaseAttempts,
+      resultBinding,
+      date,
+      searchProvider: isNonEmptyString(template.searchProvider)
+        ? template.searchProvider
+        : "unknown",
+      rendererVersion: isNonEmptyString(template.rendererVersion)
+        ? template.rendererVersion
+        : "unknown",
+      admission: "prepared",
+      preparedAt: now(),
+      ...(previousJobId === undefined ? {} : { previousJobId }),
+    }
+  }
+
+  // A conflicting writer already owns a generation; return its record instead of
+  // claiming a second native start.
+  async function persistPreparedAttempt({
+    invocation,
+    runId,
+    dispatchId,
+    leaseGeneration,
+    attemptRecord,
+    template,
+  }) {
+    try {
+      await mutateRun({
+        invocation,
+        runId,
+        mutate: (draft) => {
+          const existing = draft.dispatches?.[dispatchId]
+          const next = isObject(existing)
+            ? existing
+            : {
+                schemaVersion: RESEARCH_DISPATCH_SCHEMA_VERSION,
+                dispatchId,
+                createdAt: now(),
+                generations: {},
+              }
+          if (isObject(next.generations[String(leaseGeneration)])) {
+            throw invalidState("Another writer prepared this dispatch generation")
+          }
+          next.generations[String(leaseGeneration)] = attemptRecord
+          next.currentGeneration = leaseGeneration
+          next.nextGeneration = leaseGeneration + 1
+          next.taskIds = template.taskIds.slice()
+          draft.dispatches = { ...(draft.dispatches ?? {}), [dispatchId]: next }
+          draft.dispatchPreparedAt = now()
+          return attemptRecord
+        },
+      })
+      return undefined
+    } catch (error) {
+      if (error instanceof ResearchError && error.code === RESEARCH_ERROR_CODES.INVALID_STATE) {
+        const latest = await readState({ invocation, runId, dispatchId })
+        if (latest.attempt !== undefined) {
+          return actionFor(latest.attempt, {
+            action: "reconcile",
+            effects: "unknown",
+            replay: "never",
+          })
+        }
+      }
+      throw error
+    }
+  }
+
   const api = {
     /**
      * Resolve or create the current attempt record. A persisted record is
@@ -405,40 +592,14 @@ export function createResearchDispatcher({
       )
       const { invocation, runId, dispatchId } = options
       let state = await readState({ invocation, runId, dispatchId })
-      let attempt = state.attempt
-      if (attempt !== undefined && attempt.admission !== "terminal") {
-        let reconciledTerminal = false
-        if (attempt.admission === "admitted") {
-          const job =
-            board !== undefined && typeof board.get === "function"
-              ? board.get(attempt.jobId)
-              : undefined
-          if (job === undefined || !TERMINAL_FAILURE_STATES.has(job.executionState)) {
-            return actionFor(attempt, { action: "reuse", replay: "never" })
-          }
-          // The Board already settled this attempt as an authoritative terminal
-          // failure but the host's durable terminal record is missing (for
-          // example a transient engine or registration-write failure in the
-          // terminal hook). Reconcile here before ever returning reuse; a
-          // failure surfaces so the next dispatch retries.
+      const resolved = await existingAttemptResolution(state.attempt, {
+        hasLive: () => liveAttempts.has(liveKey(dispatchId, state.attempt.leaseGeneration)),
+        reconcile: async () => {
           await api.reconcileTerminal({ invocation, runId, dispatchId })
           state = await readState({ invocation, runId, dispatchId })
-          attempt = state.attempt
-          reconciledTerminal = true
-        }
-        if (!reconciledTerminal) {
-          const live = liveAttempts.has(liveKey(dispatchId, attempt.leaseGeneration))
-          const startable = attempt.admission === "prepared" || attempt.admission === "starting"
-          if (!live || !startable) {
-            return actionFor(attempt, {
-              action: "reconcile",
-              effects: "unknown",
-              replay: "never",
-            })
-          }
-          return actionFor(attempt, { action: "reuse", effects: "pending", replay: "safe" })
-        }
-      }
+        },
+      })
+      if (resolved !== undefined) return resolved
 
       // Live durable eligibility is checked before the sealed-plan read and
       // every engine invocation; each durable mutation rechecks it inside the
@@ -447,16 +608,10 @@ export function createResearchDispatcher({
       const sealed = await registrations.readSealedPlan({ invocation, runId })
       state = await readState({ invocation, runId, dispatchId })
       const { registration, dispatch } = state
-      const leaseGeneration = Number.isInteger(dispatch?.nextGeneration)
-        ? dispatch.nextGeneration
-        : 1
-      const previousJobId = dispatch?.previousJobId
-      const lastAttempt = dispatch?.generations?.[String(dispatch.currentGeneration)]
-      const previousAttempts = isObject(options.previousAttempts)
-        ? normalizeLeaseAttempts(options.previousAttempts)
-        : isObject(lastAttempt?.leaseAttempts)
-          ? normalizeLeaseAttempts(lastAttempt.leaseAttempts)
-          : undefined
+      const { leaseGeneration, previousJobId, previousAttempts } = resolveLeaseInputs(
+        dispatch,
+        options
+      )
       const rendered = await engine.describeDispatch({
         registration,
         layout: resolveRegisteredLayout(registration),
@@ -469,72 +624,37 @@ export function createResearchDispatcher({
       })
       const template = normalizeTemplate(rendered.template)
       const leaseAttempts = normalizeLeaseAttempts(rendered.leaseAttempts)
-      const templateDigest = sha256(canonicalJson(template))
-      if (
-        rendered.templateDigest !== undefined &&
-        (!SHA256_PATTERN.test(rendered.templateDigest) ||
-          rendered.templateDigest !== templateDigest)
-      ) {
-        throw digestConflict("The dispatch engine returned a mismatched template digest")
-      }
-      for (const field of ["actionDigest", "leaseDigest"]) {
-        if (!SHA256_PATTERN.test(rendered[field] ?? "")) {
-          throw digestConflict(`The dispatch engine returned an invalid ${field}`)
-        }
-      }
-      if (Object.keys(leaseAttempts).sort().join() !== template.taskIds.slice().sort().join()) {
-        throw digestConflict("The dispatch lease attempts do not cover the template tasks")
-      }
+      const templateDigest = assertDispatchTemplateEvidence(rendered, template, leaseAttempts)
       const hostAttemptId = newId()
       if (!isNonEmptyString(hostAttemptId)) {
         throw digestConflict("The host could not allocate a native attempt identity")
       }
       const launchKey = dispatchLaunchKey(dispatchId, leaseGeneration)
       const date = new Date(now()).toISOString().slice(0, 10)
-      const resultBinding = {
-        schemaVersion: 1,
-        kind: "research",
+      const resultBinding = buildResultBinding({
         runId,
         dispatchId,
         leaseGeneration,
-        planSha256: sealed.planSha256,
-        actionDigest: rendered.actionDigest,
-        leaseDigest: rendered.leaseDigest,
+        sealed,
+        rendered,
         leaseAttempts,
-        taskIds: template.taskIds.slice(),
-      }
-      const attemptRecord = {
-        schemaVersion: RESEARCH_DISPATCH_SCHEMA_VERSION,
+        template,
+      })
+      const attemptRecord = buildAttemptRecord({
         dispatchId,
         leaseGeneration,
-        host: registration.host,
-        profileId: registration.profileId,
-        parentSessionId: registration.parentSessionId,
+        registration,
         hostAttemptId,
         launchKey,
-        planSha256: sealed.planSha256,
+        sealed,
         template,
-        launchTemplate: {
-          agent: isNonEmptyString(template.agent) ? template.agent : "research",
-          cwd: isNonEmptyString(template.cwd) ? template.cwd : registration.projectRoot,
-          prompts: template.prompts,
-        },
         templateDigest,
-        actionDigest: rendered.actionDigest,
-        leaseDigest: rendered.leaseDigest,
+        rendered,
         leaseAttempts,
         resultBinding,
         date,
-        searchProvider: isNonEmptyString(template.searchProvider)
-          ? template.searchProvider
-          : "unknown",
-        rendererVersion: isNonEmptyString(template.rendererVersion)
-          ? template.rendererVersion
-          : "unknown",
-        admission: "prepared",
-        preparedAt: now(),
-        ...(previousJobId === undefined ? {} : { previousJobId }),
-      }
+        previousJobId,
+      })
       attemptRecord.recordDigest = attemptRecordDigest(attemptRecord)
       verifyDispatchAttempt(attemptRecord, { dispatchId, planSha256: sealed.planSha256 })
 
@@ -556,47 +676,15 @@ export function createResearchDispatcher({
         resultBinding,
       })
 
-      try {
-        await mutateRun({
-          invocation,
-          runId,
-          mutate: (draft) => {
-            const existing = draft.dispatches?.[dispatchId]
-            const next = isObject(existing)
-              ? existing
-              : {
-                  schemaVersion: RESEARCH_DISPATCH_SCHEMA_VERSION,
-                  dispatchId,
-                  createdAt: now(),
-                  generations: {},
-                }
-            if (isObject(next.generations[String(leaseGeneration)])) {
-              throw invalidState("Another writer prepared this dispatch generation")
-            }
-            next.generations[String(leaseGeneration)] = attemptRecord
-            next.currentGeneration = leaseGeneration
-            next.nextGeneration = leaseGeneration + 1
-            next.taskIds = template.taskIds.slice()
-            draft.dispatches = { ...(draft.dispatches ?? {}), [dispatchId]: next }
-            draft.dispatchPreparedAt = now()
-            return attemptRecord
-          },
-        })
-      } catch (error) {
-        // A conflicting writer already owns a generation; return its record
-        // instead of claiming a second native start.
-        if (error instanceof ResearchError && error.code === RESEARCH_ERROR_CODES.INVALID_STATE) {
-          const latest = await readState({ invocation, runId, dispatchId })
-          if (latest.attempt !== undefined) {
-            return actionFor(latest.attempt, {
-              action: "reconcile",
-              effects: "unknown",
-              replay: "never",
-            })
-          }
-        }
-        throw error
-      }
+      const conflict = await persistPreparedAttempt({
+        invocation,
+        runId,
+        dispatchId,
+        leaseGeneration,
+        attemptRecord,
+        template,
+      })
+      if (conflict !== undefined) return conflict
       liveAttempts.add(liveKey(dispatchId, leaseGeneration))
       return actionFor(attemptRecord, { action: "start", replay: "never" })
     },

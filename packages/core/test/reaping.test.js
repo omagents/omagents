@@ -193,3 +193,81 @@ test("a future reaping sub-version stays opaque and cannot be modified", async (
   )
   assert.deepEqual(reopened.get(job.id).reaping, future)
 })
+
+test("the first reaping snapshot is stored as a detached copy with schemaVersion 1", async () => {
+  const board = await openBoard()
+  const job = launch(board, "attempt-copy")
+
+  const input = {
+    schemaVersion: 1,
+    direct: "exited",
+    stdout: "clean",
+    artifacts: { stdout: STDOUT_ID },
+    supervisor: { ipc: "clean" },
+    problems: ["JSONL_MALFORMED"],
+  }
+  await board.updateReaping(job.id, input)
+  const stored = board.get(job.id).reaping
+
+  assert.deepEqual(stored, {
+    schemaVersion: 1,
+    direct: "exited",
+    stdout: "clean",
+    artifacts: { stdout: STDOUT_ID },
+    supervisor: { ipc: "clean" },
+    problems: ["JSONL_MALFORMED"],
+  })
+  assert.notEqual(stored, input, "the stored snapshot is not the caller's object")
+  assert.notEqual(stored.artifacts, input.artifacts)
+  assert.notEqual(stored.problems, input.problems)
+
+  // Mutating the caller's object after the write cannot change durable state.
+  input.artifacts.stdout = STDERR_ID
+  input.problems.push("STDIO_OVERFLOW")
+  assert.deepEqual(board.get(job.id).reaping, stored)
+})
+
+test("a merge never introduces an empty artifacts, supervisor, problems, or evidence key", async () => {
+  const board = await openBoard()
+  const job = launch(board, "attempt-sparse")
+
+  await board.updateReaping(job.id, { schemaVersion: 1, direct: "unknown" })
+  await board.updateReaping(job.id, { schemaVersion: 1, stderr: "timeout", lateBytes: 7 })
+
+  const stored = board.get(job.id).reaping
+  assert.deepEqual(Object.keys(stored).sort(), ["direct", "lateBytes", "schemaVersion", "stderr"])
+  assert.equal(stored.direct, "unknown")
+  assert.equal(stored.stderr, "timeout")
+  assert.equal(stored.stdout, undefined, "an absent stream stays absent")
+
+  // A single-sided late-byte observation keeps its value instead of defaulting.
+  await board.updateReaping(job.id, { schemaVersion: 1, lateBytes: 3 })
+  assert.equal(board.get(job.id).reaping.lateBytes, 7, "late bytes never decrease")
+})
+
+test("merged problems and evidence keep first-seen order without duplicates", async () => {
+  const board = await openBoard()
+  const job = launch(board, "attempt-order")
+
+  await board.updateReaping(job.id, {
+    schemaVersion: 1,
+    problems: ["B_PROBLEM", "A_PROBLEM"],
+    evidence: ["DIRECT_EXIT"],
+    supervisor: { ipc: "clean", deadman: "heartbeat-timeout" },
+  })
+  await board.updateReaping(job.id, {
+    schemaVersion: 1,
+    problems: ["A_PROBLEM", "C_PROBLEM"],
+    evidence: ["REAPING_UNKNOWN", "DIRECT_EXIT"],
+    supervisor: { error: { code: "EPIPE", message: "lost" }, ipc: "failed" },
+  })
+
+  const stored = board.get(job.id).reaping
+  assert.deepEqual(stored.problems, ["B_PROBLEM", "A_PROBLEM", "C_PROBLEM"])
+  assert.deepEqual(stored.evidence, ["DIRECT_EXIT", "REAPING_UNKNOWN"])
+  assert.deepEqual(stored.supervisor, {
+    ipc: "failed",
+    deadman: "heartbeat-timeout",
+    error: { code: "EPIPE", message: "lost" },
+  })
+})

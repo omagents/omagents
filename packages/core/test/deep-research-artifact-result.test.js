@@ -2105,3 +2105,117 @@ testPinned(
     )
   }
 )
+
+// ---------------------------------------------------------------------------
+// prepareDispatch characterization
+// ---------------------------------------------------------------------------
+
+testPinned(
+  "an admitted attempt whose Board job failed reconciles before a fresh generation",
+  async (t) => {
+    const fixture = await dispatchSetup(t)
+    const first = await fixture.dispatcher.prepareDispatch({
+      invocation: fixture.invocation,
+      runId: fixture.registration.runId,
+      dispatchId: fixture.dispatchId,
+    })
+    await admitPrepared(fixture, first, { terminal: "failed" })
+    assert.equal(fixture.engine.requeueCalls().length, 0)
+
+    // The durable admission says "admitted" while the Board already settled an
+    // authoritative terminal failure, so preparation must reconcile first.
+    const second = await fixture.dispatcher.prepareDispatch({
+      invocation: fixture.invocation,
+      runId: fixture.registration.runId,
+      dispatchId: fixture.dispatchId,
+    })
+    assert.equal(fixture.engine.requeueCalls().length, 1)
+    assert.equal(second.action, "start")
+    assert.equal(second.leaseGeneration, 2)
+    assert.equal(fixture.engine.describeCalls().length, 2)
+  }
+)
+
+testPinned("a live admitted attempt is reused with replay never", async (t) => {
+  const fixture = await dispatchSetup(t)
+  const prepared = await fixture.dispatcher.prepareDispatch({
+    invocation: fixture.invocation,
+    runId: fixture.registration.runId,
+    dispatchId: fixture.dispatchId,
+  })
+  // A durable admission with a still-running Board job is a live attempt.
+  await admitPrepared(fixture, prepared, { terminal: null })
+  const reused = await fixture.dispatcher.prepareDispatch({
+    invocation: fixture.invocation,
+    runId: fixture.registration.runId,
+    dispatchId: fixture.dispatchId,
+  })
+  assert.equal(reused.action, "reuse")
+  assert.equal(reused.replay, "never")
+  assert.equal(reused.attempt.hostAttemptId, prepared.attempt.hostAttemptId)
+  assert.equal(fixture.engine.describeCalls().length, 1)
+  assert.equal(fixture.engine.prepareCalls().length, 1)
+})
+
+testPinned("a starting attempt is reused as pending and replayable in-process", async (t) => {
+  const fixture = await dispatchSetup(t)
+  const prepared = await fixture.dispatcher.prepareDispatch({
+    invocation: fixture.invocation,
+    runId: fixture.registration.runId,
+    dispatchId: fixture.dispatchId,
+  })
+  await fixture.dispatcher.markStarting({
+    invocation: fixture.invocation,
+    runId: fixture.registration.runId,
+    dispatchId: fixture.dispatchId,
+  })
+  const joined = await fixture.dispatcher.prepareDispatch({
+    invocation: fixture.invocation,
+    runId: fixture.registration.runId,
+    dispatchId: fixture.dispatchId,
+  })
+  assert.equal(joined.action, "reuse")
+  assert.equal(joined.effects, "pending")
+  assert.equal(joined.replay, "safe")
+})
+
+testPinned("the dispatch engine's template evidence must match its own hashes", async (t) => {
+  const cases = [
+    {
+      name: "template digest",
+      override: (rendered) => ({ ...rendered, templateDigest: sha256("other-template") }),
+      message: "The dispatch engine returned a mismatched template digest",
+    },
+    {
+      name: "action digest",
+      override: (rendered) => ({ ...rendered, actionDigest: "not-a-digest" }),
+      message: "The dispatch engine returned an invalid actionDigest",
+    },
+    {
+      name: "lease digest",
+      override: (rendered) => ({ ...rendered, leaseDigest: "" }),
+      message: "The dispatch engine returned an invalid leaseDigest",
+    },
+    {
+      name: "lease coverage",
+      override: (rendered) => ({ ...rendered, leaseAttempts: { "task-1": 1 } }),
+      message: "The dispatch lease attempts do not cover the template tasks",
+    },
+  ]
+  for (const entry of cases) {
+    const fixture = await dispatchSetup(t)
+    const original = fixture.engine.describeDispatch.bind(fixture.engine)
+    fixture.engine.describeDispatch = async (input) => entry.override(await original(input))
+    await assert.rejects(
+      fixture.dispatcher.prepareDispatch({
+        invocation: fixture.invocation,
+        runId: fixture.registration.runId,
+        dispatchId: fixture.dispatchId,
+      }),
+      (error) =>
+        error.code === RESEARCH_ERROR_CODES.DIGEST_CONFLICT && error.message === entry.message,
+      entry.name
+    )
+    assert.equal(fixture.engine.prepareCalls().length, 0, entry.name)
+  }
+})

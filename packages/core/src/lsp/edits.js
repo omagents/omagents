@@ -1328,7 +1328,385 @@ export function createLspEdits({
       })
     )
 
-    return journal.withRootLock(async (lock) => {
+    /**
+     * One apply under the per-root lock, decomposed into the durable phases it
+     * sequences. Each helper owns exactly one transition group; the callback
+     * reads as the phase order every observer depends on.
+     */
+    function assertNoBlockingTransactions(record) {
+      const blockers = journal
+        .list()
+        .filter((entry) => entry.transactionId !== record.transactionId && blocksNewWrites(entry))
+      if (blockers.length > 0) {
+        throw editError(
+          LSP_EDIT_ERROR_CODES.RECOVERY_REQUIRED,
+          "another unresolved LSP transaction blocks new writes on this root",
+          { transactionId: blockers[0].transactionId, phase: blockers[0].phase }
+        )
+      }
+    }
+
+    // A resolved journal is an idempotent replay of this token. An unresolved
+    // one refuses a second apply without touching the workspace.
+    function readExistingApplyJournal(record, tokenHash) {
+      let existing
+      try {
+        existing = journal.load(record.transactionId)
+      } catch {
+        existing = undefined
+      }
+      if (!existing) return undefined
+      if (isJournalResolved(existing)) {
+        record.status = "consumed"
+        tokens.delete(tokenHash)
+        return {
+          alreadyConsumed: true,
+          transactionId: existing.transactionId,
+          transaction: toPublicOutcome(existing),
+        }
+      }
+      throw editError(
+        LSP_EDIT_ERROR_CODES.ALREADY_CONSUMED,
+        "the apply token is already consumed by an unresolved transaction",
+        { transactionId: existing.transactionId, phase: existing.phase }
+      )
+    }
+
+    function reserveApplyTransaction(lock) {
+      const prepared = journal.reserve({
+        transactionId: record.transactionId,
+        tokenHash,
+        principal: invocation.principal,
+        sessionId: invocation.principal.sessionId,
+        configGeneration: record.configGeneration,
+        serverGeneration: record.serverGeneration,
+        editDigest: record.editDigest,
+        grantDigest,
+        operationKind: record.operationKind,
+        operations,
+        notificationIntents: record.notificationIntents,
+        selected: record.selected,
+        lock,
+      })
+      return journal.transition(
+        prepared,
+        (draft) => {
+          draft.phase = "authorized"
+          draft.grantDigest = grantDigest
+        },
+        { lock }
+      )
+    }
+
+    // Stage the after-image and backup for every document before the applying
+    // transition. A crash here is provably mutation-free and startup cleans
+    // these staging files.
+    function stageDocumentImages(current, lock) {
+      if (record.fileOperation) return current
+      for (const document of record.documents) {
+        const operation = current.operations.find((entry) => entry.source === document.path)
+        if (!operation) continue
+        current = stageDocumentImage(current, lock, { document, operation })
+      }
+      return current
+    }
+
+    function stageDocumentImage(current, lock, { document, operation }) {
+      runFault("before-staging", { transactionId: current.transactionId, operation })
+      const beforeRead = readVerifiedBeforeImage(document)
+      const staged = adapter.stage({
+        transactionId: current.transactionId,
+        operationId: operation.id,
+        filePath: operation.source,
+        bytes: document.bytes,
+        backupBytes: beforeRead.bytes,
+        backupHash: document.expectedHash,
+        backupIdentity: document.expectedIdentity,
+        backupMode: document.mode,
+        mode: document.mode,
+        invocation,
+      })
+      current = journal.transition(
+        current,
+        (draft) => {
+          const target = draft.operations.find((entry) => entry.id === operation.id)
+          if (target) {
+            target.state = "staged"
+            target.stagingPath = staged.path ?? null
+            target.stagingHash = staged.contentHash ?? null
+            target.stagingIdentity = staged.identity ?? null
+            target.stagingMode = staged.mode ?? document.mode
+            target.backupPath = staged.backupPath ?? null
+            target.backupHash = staged.backupHash ?? document.expectedHash
+            target.backupIdentity = staged.backupIdentity ?? document.expectedIdentity
+            target.backupMode = staged.backupMode ?? document.mode
+          }
+        },
+        { lock }
+      )
+      assertStagedAfterImage(staged, document)
+      runFault("after-staging", { transactionId: current.transactionId, operation })
+      return current
+    }
+
+    function readVerifiedBeforeImage(document) {
+      let beforeRead
+      try {
+        beforeRead = readAuthorizedFile(document.path, invocation)
+      } catch {
+        throw editError(
+          LSP_EDIT_ERROR_CODES.STALE,
+          "the document can no longer be read for its before-image"
+        )
+      }
+      const beforeMode = Number.isInteger(beforeRead.mode)
+        ? beforeRead.mode & 0o7777
+        : document.mode
+      if (
+        beforeRead.contentHash !== document.expectedHash ||
+        !sameIdentity(beforeRead.identity, document.expectedIdentity) ||
+        beforeMode !== document.mode
+      ) {
+        throw editError(
+          LSP_EDIT_ERROR_CODES.STALE,
+          "the document before-image changed before staging"
+        )
+      }
+      return beforeRead
+    }
+
+    function assertStagedAfterImage(staged, document) {
+      if (typeof staged.path !== "string") return
+      let stagedRead
+      try {
+        stagedRead = readAuthorizedFile(staged.path, invocation)
+      } catch {
+        throw editError(
+          LSP_EDIT_ERROR_CODES.UNSUPPORTED,
+          "the staged after-image cannot be read securely"
+        )
+      }
+      const stagedMode = Number.isInteger(stagedRead.mode)
+        ? stagedRead.mode & 0o7777
+        : document.mode
+      if (
+        stagedRead.contentHash !== staged.contentHash ||
+        !sameIdentity(stagedRead.identity, staged.identity) ||
+        stagedMode !== (Number.isInteger(staged.mode) ? staged.mode : document.mode)
+      ) {
+        throw editError(
+          LSP_EDIT_ERROR_CODES.UNSUPPORTED,
+          "the staged after-image does not match its reported evidence"
+        )
+      }
+      if (stagedRead.contentHash !== document.afterHash || stagedMode !== document.mode) {
+        throw editError(
+          LSP_EDIT_ERROR_CODES.CONFLICT,
+          "the staged after-image does not match the previewed result"
+        )
+      }
+    }
+
+    // Token and grant are consumed atomically with this durable transition.
+    function beginApplying(current, lock) {
+      const next = journal.transition(
+        current,
+        (draft) => {
+          draft.phase = "applying"
+          draft.selected = { ...(draft.selected ?? {}), consumedAt: clock() }
+        },
+        { lock }
+      )
+      record.status = "consumed"
+      return next
+    }
+
+    function applyAllOperations(current, { lock, signal }) {
+      let failedOperations = 0
+      for (const operation of current.operations) {
+        if (signal?.aborted) {
+          current = journal.transition(
+            current,
+            (draft) => {
+              draft.phase = "recovery_required"
+              draft.recoveryReason = "aborted-after-mutation"
+            },
+            { lock }
+          )
+          throw editError(
+            LSP_EDIT_ERROR_CODES.CANCELLED,
+            "the apply was cancelled after mutation started",
+            { transactionId: current.transactionId, phase: current.phase }
+          )
+        }
+        try {
+          current = applyOneOperation(current, operation, lock)
+        } catch (error) {
+          // A simulated crash proves nothing about the workspace, so it must
+          // escape before any failure evidence is recorded.
+          if (error?.simulatedCrash === true) throw error
+          failedOperations += 1
+          current = journal.transition(
+            current,
+            (draft) => {
+              const target = draft.operations.find((entry) => entry.id === operation.id)
+              if (target) target.state = "failed"
+            },
+            { lock }
+          )
+          if (signal?.aborted) throw error
+        }
+      }
+      return { current, failedOperations }
+    }
+
+    function applyOneOperation(current, operation, lock) {
+      const document = record.documents.find((entry) => entry.path === operation.source)
+      current = journal.transition(
+        current,
+        (draft) => {
+          const target = draft.operations.find((entry) => entry.id === operation.id)
+          if (target) target.state = "applying"
+        },
+        { lock }
+      )
+      runFault("before-mutation", { transactionId: current.transactionId, operation })
+      const applied = applyOperationMutation(operation, document)
+      runFault("after-mutation", { transactionId: current.transactionId, operation })
+      current = journal.transition(
+        current,
+        (draft) => {
+          const target = draft.operations.find((entry) => entry.id === operation.id)
+          if (target) {
+            target.state = "applied"
+            target.afterHash = applied.contentHash ?? document?.afterHash
+            target.afterIdentity = applied.identity ?? applied.destinationIdentity ?? null
+          }
+        },
+        { lock }
+      )
+      runFault("after-mutation-record", { transactionId: current.transactionId, operation })
+      return current
+    }
+
+    function applyOperationMutation(operation, document) {
+      if (operation.kind === "rename") {
+        return adapter.applyRename({
+          source: operation.source,
+          destination: operation.destination,
+          expectedSourceIdentity: operation.expectedIdentities.source,
+          expectedSourceHash: operation.expectedHashes.source,
+          invocation,
+        })
+      }
+      if (operation.kind === "create") {
+        return adapter.applyCreate({
+          filePath: operation.source,
+          bytes: document.bytes,
+          mode: operation.mode,
+          invocation,
+        })
+      }
+      if (operation.kind === "delete") {
+        return adapter.applyUnlink({
+          filePath: operation.source,
+          expectedIdentity: operation.expectedIdentities.source,
+          expectedHash: operation.expectedHashes.source,
+          invocation,
+        })
+      }
+      return adapter.applyReplace({
+        filePath: operation.source,
+        bytes: document.bytes,
+        mode: document.mode,
+        expectedIdentity: operation.expectedIdentities.source,
+        expectedHash: operation.expectedHashes.source,
+        invocation,
+      })
+    }
+
+    // A writethrough failure gates the root: the durable journal records why and
+    // the original engine error is rethrown unchanged.
+    function recordWritethrough(current, lock) {
+      if (typeof suppressWrites !== "function") return current
+      const changedPaths = current.operations.map((operation) => operation.source)
+      try {
+        suppressWrites(changedPaths, {
+          transactionId: current.transactionId,
+          invocation,
+          operations: current.operations,
+        })
+        return current
+      } catch (error) {
+        const affectedServers = Array.isArray(error.resyncRequired)
+          ? error.resyncRequired.filter((entry) => typeof entry === "string")
+          : []
+        journal.transition(
+          current,
+          (draft) => {
+            draft.phase = "recovery_required"
+            draft.recoveryReason = "writethrough-evidence-mismatch"
+            if (!Array.isArray(draft.resyncRequired)) draft.resyncRequired = []
+            for (const server of affectedServers) {
+              if (!draft.resyncRequired.includes(server)) {
+                draft.resyncRequired.push(server)
+              }
+            }
+            draft.selected = {
+              ...(draft.selected ?? {}),
+              writethroughFailure: {
+                servers: affectedServers,
+                at: clock(),
+              },
+            }
+          },
+          { lock }
+        )
+        throw error
+      }
+    }
+
+    function recordCompletionPhase(current, lock, failedOperations) {
+      return journal.transition(
+        current,
+        (draft) => {
+          draft.phase = failedOperations === 0 ? "applied" : "partial"
+          if (failedOperations > 0) draft.recoveryReason = "operation-failed"
+        },
+        { lock }
+      )
+    }
+
+    // Unresolved notifications keep the root gated; recovery is required.
+    function finalizeApply(current, lock) {
+      try {
+        requireAllNotificationsSettled(current)
+        const outcome =
+          current.phase === "partial"
+            ? "accepted-partial"
+            : current.notificationIntents.some((intent) => intent.state === "resynced")
+              ? "accepted-applied"
+              : "accepted-applied"
+        const resolved = journal.transition(
+          current,
+          (draft) => {
+            draft.phase = "resolved"
+            draft.outcome = outcome
+            draft.resolvedAt = clock()
+            draft.resyncRequired = []
+          },
+          { lock }
+        )
+        record.status = "retired"
+        tokens.delete(tokenHash)
+        return resolved
+      } catch (error) {
+        if (!(error instanceof LspEditError)) throw error
+        return current
+      }
+    }
+
+    async function applyUnderRootLock(lock) {
       const tenure = adapter.beginTenure({
         transactionId: record.transactionId,
         paths: [
@@ -1342,353 +1720,33 @@ export function createLspEdits({
         // Re-validate only under the per-root transaction tenure. A concurrent
         // writer cannot change a file between this check and the first mutation.
         assertCurrentState(record, invocation)
-        const blockers = journal
-          .list()
-          .filter((entry) => entry.transactionId !== record.transactionId && blocksNewWrites(entry))
-        if (blockers.length > 0) {
-          throw editError(
-            LSP_EDIT_ERROR_CODES.RECOVERY_REQUIRED,
-            "another unresolved LSP transaction blocks new writes on this root",
-            { transactionId: blockers[0].transactionId, phase: blockers[0].phase }
-          )
-        }
-        let existing
-        try {
-          existing = journal.load(record.transactionId)
-        } catch {
-          existing = undefined
-        }
-        if (existing) {
-          if (isJournalResolved(existing)) {
-            record.status = "consumed"
-            tokens.delete(tokenHash)
-            return {
-              alreadyConsumed: true,
-              transactionId: existing.transactionId,
-              transaction: toPublicOutcome(existing),
-            }
-          }
-          throw editError(
-            LSP_EDIT_ERROR_CODES.ALREADY_CONSUMED,
-            "the apply token is already consumed by an unresolved transaction",
-            { transactionId: existing.transactionId, phase: existing.phase }
-          )
-        }
+        assertNoBlockingTransactions(record)
+        const existing = readExistingApplyJournal(record, tokenHash)
+        if (existing) return existing
 
-        const prepared = journal.reserve({
-          transactionId: record.transactionId,
-          tokenHash,
-          principal: invocation.principal,
-          sessionId: invocation.principal.sessionId,
-          configGeneration: record.configGeneration,
-          serverGeneration: record.serverGeneration,
-          editDigest: record.editDigest,
-          grantDigest,
-          operationKind: record.operationKind,
-          operations,
-          notificationIntents: record.notificationIntents,
-          selected: record.selected,
-          lock,
-        })
-        let current = prepared
-        current = journal.transition(
-          current,
-          (draft) => {
-            draft.phase = "authorized"
-            draft.grantDigest = grantDigest
-          },
-          { lock }
-        )
-
+        let current = reserveApplyTransaction(lock)
         if (signal?.aborted) {
           return abortPristine(current, { lock, tokenHash, record })
         }
 
-        // Stage/backup before the applying transition. A crash here is provably
-        // mutation-free and startup cleans these staging files.
-        if (!record.fileOperation) {
-          for (const document of record.documents) {
-            const operation = current.operations.find((entry) => entry.source === document.path)
-            if (!operation) continue
-            runFault("before-staging", { transactionId: current.transactionId, operation })
-            let beforeRead
-            try {
-              beforeRead = readAuthorizedFile(document.path, invocation)
-            } catch (error) {
-              throw editError(
-                LSP_EDIT_ERROR_CODES.STALE,
-                "the document can no longer be read for its before-image"
-              )
-            }
-            const beforeMode = Number.isInteger(beforeRead.mode)
-              ? beforeRead.mode & 0o7777
-              : document.mode
-            if (
-              beforeRead.contentHash !== document.expectedHash ||
-              !sameIdentity(beforeRead.identity, document.expectedIdentity) ||
-              beforeMode !== document.mode
-            ) {
-              throw editError(
-                LSP_EDIT_ERROR_CODES.STALE,
-                "the document before-image changed before staging"
-              )
-            }
-            const staged = adapter.stage({
-              transactionId: current.transactionId,
-              operationId: operation.id,
-              filePath: operation.source,
-              bytes: document.bytes,
-              backupBytes: beforeRead.bytes,
-              backupHash: document.expectedHash,
-              backupIdentity: document.expectedIdentity,
-              backupMode: document.mode,
-              mode: document.mode,
-              invocation,
-            })
-            current = journal.transition(
-              current,
-              (draft) => {
-                const target = draft.operations.find((entry) => entry.id === operation.id)
-                if (target) {
-                  target.state = "staged"
-                  target.stagingPath = staged.path ?? null
-                  target.stagingHash = staged.contentHash ?? null
-                  target.stagingIdentity = staged.identity ?? null
-                  target.stagingMode = staged.mode ?? document.mode
-                  target.backupPath = staged.backupPath ?? null
-                  target.backupHash = staged.backupHash ?? document.expectedHash
-                  target.backupIdentity = staged.backupIdentity ?? document.expectedIdentity
-                  target.backupMode = staged.backupMode ?? document.mode
-                }
-              },
-              { lock }
-            )
-            if (typeof staged.path === "string") {
-              let stagedRead
-              try {
-                stagedRead = readAuthorizedFile(staged.path, invocation)
-              } catch {
-                throw editError(
-                  LSP_EDIT_ERROR_CODES.UNSUPPORTED,
-                  "the staged after-image cannot be read securely"
-                )
-              }
-              const stagedMode = Number.isInteger(stagedRead.mode)
-                ? stagedRead.mode & 0o7777
-                : document.mode
-              if (
-                stagedRead.contentHash !== staged.contentHash ||
-                !sameIdentity(stagedRead.identity, staged.identity) ||
-                stagedMode !== (Number.isInteger(staged.mode) ? staged.mode : document.mode)
-              ) {
-                throw editError(
-                  LSP_EDIT_ERROR_CODES.UNSUPPORTED,
-                  "the staged after-image does not match its reported evidence"
-                )
-              }
-              if (stagedRead.contentHash !== document.afterHash || stagedMode !== document.mode) {
-                throw editError(
-                  LSP_EDIT_ERROR_CODES.CONFLICT,
-                  "the staged after-image does not match the previewed result"
-                )
-              }
-            }
-            runFault("after-staging", { transactionId: current.transactionId, operation })
-          }
-        }
-
+        current = stageDocumentImages(current, lock)
         if (signal?.aborted) {
           return abortPristine(current, { lock, tokenHash, record })
         }
 
-        // Token and grant are consumed atomically with this durable transition.
-        current = journal.transition(
-          current,
-          (draft) => {
-            draft.phase = "applying"
-            draft.selected = { ...(draft.selected ?? {}), consumedAt: clock() }
-          },
-          { lock }
-        )
-        record.status = "consumed"
+        current = beginApplying(current, lock)
+        const applied = applyAllOperations(current, { lock, signal })
+        current = applied.current
+        current = recordWritethrough(current, lock)
+        current = recordCompletionPhase(current, lock, applied.failedOperations)
 
-        let failedOperations = 0
-        for (const operation of current.operations) {
-          if (signal?.aborted) {
-            current = journal.transition(
-              current,
-              (draft) => {
-                draft.phase = "recovery_required"
-                draft.recoveryReason = "aborted-after-mutation"
-              },
-              { lock }
-            )
-            throw editError(
-              LSP_EDIT_ERROR_CODES.CANCELLED,
-              "the apply was cancelled after mutation started",
-              { transactionId: current.transactionId, phase: current.phase }
-            )
-          }
-          const document = record.documents.find((entry) => entry.path === operation.source)
-          try {
-            current = journal.transition(
-              current,
-              (draft) => {
-                const target = draft.operations.find((entry) => entry.id === operation.id)
-                if (target) target.state = "applying"
-              },
-              { lock }
-            )
-            runFault("before-mutation", {
-              transactionId: current.transactionId,
-              operation,
-            })
-            let applied
-            if (operation.kind === "rename") {
-              applied = adapter.applyRename({
-                source: operation.source,
-                destination: operation.destination,
-                expectedSourceIdentity: operation.expectedIdentities.source,
-                expectedSourceHash: operation.expectedHashes.source,
-                invocation,
-              })
-            } else if (operation.kind === "create") {
-              applied = adapter.applyCreate({
-                filePath: operation.source,
-                bytes: document.bytes,
-                mode: operation.mode,
-                invocation,
-              })
-            } else if (operation.kind === "delete") {
-              applied = adapter.applyUnlink({
-                filePath: operation.source,
-                expectedIdentity: operation.expectedIdentities.source,
-                expectedHash: operation.expectedHashes.source,
-                invocation,
-              })
-            } else {
-              applied = adapter.applyReplace({
-                filePath: operation.source,
-                bytes: document.bytes,
-                mode: document.mode,
-                expectedIdentity: operation.expectedIdentities.source,
-                expectedHash: operation.expectedHashes.source,
-                invocation,
-              })
-            }
-            runFault("after-mutation", {
-              transactionId: current.transactionId,
-              operation,
-            })
-            current = journal.transition(
-              current,
-              (draft) => {
-                const target = draft.operations.find((entry) => entry.id === operation.id)
-                if (target) {
-                  target.state = "applied"
-                  target.afterHash = applied.contentHash ?? document?.afterHash
-                  target.afterIdentity = applied.identity ?? applied.destinationIdentity ?? null
-                }
-              },
-              { lock }
-            )
-            runFault("after-mutation-record", {
-              transactionId: current.transactionId,
-              operation,
-            })
-          } catch (error) {
-            if (error?.simulatedCrash === true) throw error
-            failedOperations += 1
-            current = journal.transition(
-              current,
-              (draft) => {
-                const target = draft.operations.find((entry) => entry.id === operation.id)
-                if (target) target.state = "failed"
-              },
-              { lock }
-            )
-            if (signal?.aborted) throw error
-          }
-        }
-
-        const changedPaths = current.operations.map((operation) => operation.source)
-        if (typeof suppressWrites === "function") {
-          try {
-            suppressWrites(changedPaths, {
-              transactionId: current.transactionId,
-              invocation,
-              operations: current.operations,
-            })
-          } catch (error) {
-            const affectedServers = Array.isArray(error.resyncRequired)
-              ? error.resyncRequired.filter((entry) => typeof entry === "string")
-              : []
-            current = journal.transition(
-              current,
-              (draft) => {
-                draft.phase = "recovery_required"
-                draft.recoveryReason = "writethrough-evidence-mismatch"
-                if (!Array.isArray(draft.resyncRequired)) draft.resyncRequired = []
-                for (const server of affectedServers) {
-                  if (!draft.resyncRequired.includes(server)) {
-                    draft.resyncRequired.push(server)
-                  }
-                }
-                draft.selected = {
-                  ...(draft.selected ?? {}),
-                  writethroughFailure: {
-                    servers: affectedServers,
-                    at: clock(),
-                  },
-                }
-              },
-              { lock }
-            )
-            throw error
-          }
-        }
-
-        current = journal.transition(
-          current,
-          (draft) => {
-            draft.phase = failedOperations === 0 ? "applied" : "partial"
-            if (failedOperations > 0) draft.recoveryReason = "operation-failed"
-          },
-          { lock }
-        )
-
-        if (record.notificationIntents.length > 0 && failedOperations === 0) {
+        if (record.notificationIntents.length > 0 && applied.failedOperations === 0) {
           const sent = await sendNotificationIntents(current, { lock, invocation })
           current = sent.journal
         }
 
         runFault("before-finalize", { transactionId: current.transactionId })
-
-        let outcome
-        try {
-          requireAllNotificationsSettled(current)
-          outcome =
-            current.phase === "partial"
-              ? "accepted-partial"
-              : current.notificationIntents.some((intent) => intent.state === "resynced")
-                ? "accepted-applied"
-                : "accepted-applied"
-          current = journal.transition(
-            current,
-            (draft) => {
-              draft.phase = "resolved"
-              draft.outcome = outcome
-              draft.resolvedAt = clock()
-              draft.resyncRequired = []
-            },
-            { lock }
-          )
-          record.status = "retired"
-          tokens.delete(tokenHash)
-        } catch (error) {
-          if (!(error instanceof LspEditError)) throw error
-          // Unresolved notifications keep the root gated; recovery is required.
-        }
+        current = finalizeApply(current, lock)
 
         runFault("after-terminal-fsync", {
           transactionId: current.transactionId,
@@ -1702,7 +1760,9 @@ export function createLspEdits({
       } finally {
         adapter.endTenure()
       }
-    })
+    }
+
+    return journal.withRootLock(applyUnderRootLock)
   }
 
   function abortPristine(current, { lock, tokenHash, record }) {

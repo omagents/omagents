@@ -37,7 +37,7 @@ import { authorizeHealth, createInvocationContext, stableWatchProjectionHash, vi
 const projectJobView = view;
 const makeInvocation = createInvocationContext;
 import { sanitizeHealthDto } from "./health.js";
-import { badJobRequest, cancellationFailed, jobNotFound, scopeDenied, } from "./remote-access.js";
+import { badJobRequest, boardUnavailable, cancellationFailed, jobNotFound, scopeDenied, } from "./remote-access.js";
 /** A single pending wake coalesces bursts without withholding the newest state. */
 class WakeSignal {
     pending = false;
@@ -151,7 +151,18 @@ let OmAgentsRemote = (() => {
             this.authorizationRecheckMs = options.authorizationRecheckMs ?? 5_000;
             ctx.effect(() => () => this.lifetime.abort(), "omagents Remote watch streams");
         }
+        /**
+         * A Board that cannot serve this profile has no honest projection: an empty
+         * list would claim "no jobs". The Remote surface therefore fails closed while
+         * `getHealth` keeps reporting the persistence diagnostic.
+         */
+        assertBoardAvailable() {
+            if (this.board.available === false) {
+                throw boardUnavailable(this.health.persistence.diagnostics[0]?.reason ?? "");
+            }
+        }
         async listJobs(scope) {
+            this.assertBoardAvailable();
             const normalized = normalizeScope(scope);
             this.assertAuthorized(normalized, "omagents/listJobs", "session-scope-unauthorized");
             await this.reconcile(normalized);
@@ -164,6 +175,7 @@ let OmAgentsRemote = (() => {
             return this.readJobs(normalized);
         }
         async cancelJob(jobId) {
+            this.assertBoardAvailable();
             const normalized = normalizeJobId(jobId);
             const job = this.board.get(normalized);
             if (!job)
@@ -223,6 +235,7 @@ let OmAgentsRemote = (() => {
             };
         }
         async *streamJobs(scope, signal, registerClose) {
+            this.assertBoardAvailable();
             const normalized = normalizeScope(scope);
             this.assertAuthorized(normalized, "omagents/watchJobs", "session-scope-unauthorized");
             const lifetime = AbortSignal.any([signal, this.lifetime.signal]);

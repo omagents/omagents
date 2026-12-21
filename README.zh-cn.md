@@ -157,7 +157,7 @@ Pi 还将受信任的研究路径暴露为原生工具：`research_create_run` �
 
 ### Board 所有权与受限结果
 
-每个持久化 profile Board 只有一个 owner，通过 Core tenure 目录获取。获得该 tenure 的 runtime 是持久写入者。DSH 在同一进程内对每个 profile 路径使用一个带引用计数的 singleton，因此第二个 loader 会加入同一 Board 而不是争用。未能获取 tenure 的 runtime——通常是另一个进程，或未加入 singleton 的同进程宿主——仅保留实例本地的内存 Board 来运行 unkeyed 子任务，并返回有界 inline 结果；它不会写入共享 Board、写入或回收共享工件，也不会启动 keyed 或 research 工作。崩溃、owner 文件不可读或所有权不确定时，持久状态保持只读并进入 `recovery_required`；本次 rollout 不支持自动接管陈旧锁或陈旧 tenure。恢复需要在所有可能的 writer 都已停止的、由操作者确认的维护窗口内显式清除 tenure。Pi 先获取旧的 `job-board.lock`，再获取同一个 `profile-tenure` 目录，并按相反顺序释放；只有同时持有两把锁才是持久写入者，仅删除旧锁绝不能在 tenure 失败后恢复持久性。所有宿主都不支持混版本并发 writer。
+每个持久化 profile Board 只有一个 owner，通过 Core tenure 目录获取。获得该 tenure 的 runtime 是持久写入者。每个 profile 的 Board Service 为 DSH 和 Pi 持有该 tenure，因此同一 profile 上的所有 DSH 或 Pi 进程读写同一个持久化 Board；DSH 在同一进程内对每个 profile 路径使用一个带引用计数的 singleton，因此第二个 loader 会加入同一 Board 而不是争用。当该 service 无法启动或无法拥有 profile 时，DSH 失败关闭：不创建宿主本地的内存 Board，通过持久化健康状况报告降级，并使 Board 与 Remote 操作不可用。仍在自身进程内获取所有权的宿主（OpenCode）在那里就是持久写入者；未能获取 tenure 的 runtime 仅保留实例本地的内存 Board 来运行 unkeyed 子任务，并返回有界 inline 结果；它不会写入共享 Board、写入或回收共享工件，也不会启动 keyed 或 research 工作。崩溃、owner 文件不可读或所有权不确定时，持久状态保持只读并进入 `recovery_required`；本次 rollout 不支持自动接管陈旧锁或陈旧 tenure。恢复需要在所有可能的 writer 都已停止的、由操作者确认的维护窗口内显式清除 tenure。Pi 先获取旧的 `job-board.lock`，再获取同一个 `profile-tenure` 目录，并按相反顺序释放；只有同时持有两把锁才是持久写入者，仅删除旧锁绝不能在 tenure 失败后恢复持久性。所有宿主都不支持混版本并发 writer。
 
 结果可以通过不透明 ID 引用工件，OpenCode、DSH 和 Pi 通过 `read_artifact` 读取：偏移按字节计算，单次调用最多返回 64 KiB，每次调用都重新检查 job scope，缺失与越界 ID 返回相同的 not-found。类型化结果由 content hash 标识，因此相同 summary 的不同 payload 会再次投递，旧版 summary 也永远不会覆盖它。终态并不证明进程树已被回收：Pi 记录直接 leader 的证据，并将后代状态保持为 `unknown`。
 

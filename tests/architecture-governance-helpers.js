@@ -381,9 +381,18 @@ export function surfaceBudgetViolations(baseline, current) {
 }
 
 const COMPLEXITY_HOTSPOTS = {
-  "packages/core/src/lsp/request-contract.js": "validateLspRequest",
-  "packages/opencode/src/parallel.js": "routeV2Event",
-  "packages/core/src/job-board/job-board.js": "#prepareLaunch",
+  "packages/core/src/lsp/request-contract.js": ["validateLspRequest"],
+  "packages/opencode/src/parallel.js": ["routeV2Event"],
+  "packages/core/src/job-board/job-board.js": [
+    "#prepareLaunch",
+    "mergeReaping",
+    "#validateRetryLinkage",
+  ],
+  "packages/core/src/lsp/edits.js": ["applyUnderRootLock"],
+  "packages/core/src/research-result.js": ["validateResearchCompletionManifest"],
+  "packages/core/src/research-dispatch.js": ["prepareDispatch"],
+  "packages/core/src/storage/schema.js": ["validateSegment"],
+  "packages/pi/src/board.js": ["settle"],
 }
 
 function namedFunction(source, functionName) {
@@ -450,12 +459,17 @@ export function measureCyclomaticComplexity(sourceText, functionName) {
 }
 
 export function measureComplexityHotspots(root = ROOT) {
-  return Object.fromEntries(
-    Object.entries(COMPLEXITY_HOTSPOTS).map(([file, functionName]) => [
-      `${file}:${functionName}`,
-      measureCyclomaticComplexity(fs.readFileSync(path.join(root, file), "utf8"), functionName),
-    ])
-  )
+  const measurements = {}
+  for (const [file, functionNames] of Object.entries(COMPLEXITY_HOTSPOTS)) {
+    const sourceText = fs.readFileSync(path.join(root, file), "utf8")
+    for (const functionName of functionNames) {
+      measurements[`${file}:${functionName}`] = measureCyclomaticComplexity(
+        sourceText,
+        functionName
+      )
+    }
+  }
+  return measurements
 }
 
 export function complexityRatchetViolations(baseline, current) {

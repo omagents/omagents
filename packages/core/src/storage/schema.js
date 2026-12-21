@@ -482,15 +482,10 @@ function validateRetryBarrier(segment, currentAttempt, segmentPath) {
   }
 }
 
-function validateSegment(
+function validateSegmentIdentity(
   segment,
-  delivery,
-  expectedIndex,
-  segmentCount,
-  deliveryPath,
-  segmentKeys
+  { delivery, expectedIndex, segmentCount, path, segmentKeys }
 ) {
-  const path = `${deliveryPath}.segments[${expectedIndex}]`
   requireObject(segment, path)
   if (segment.index !== expectedIndex) invalid(`${path}.index must equal ${expectedIndex}`)
   if (segment.count !== segmentCount) invalid(`${path}.count must equal ${segmentCount}`)
@@ -501,7 +496,9 @@ function validateSegment(
   const segmentKey = JSON.stringify([delivery.eventId, segment.index])
   if (segmentKeys.has(segmentKey)) invalid(`duplicate event segment: ${segmentKey}`)
   segmentKeys.add(segmentKey)
+}
 
+function indexSegmentAttempts(segment, path) {
   const attemptIds = new Set()
   const attemptsById = new Map()
   for (const [attemptIndex, attempt] of segment.attempts.entries()) {
@@ -512,7 +509,12 @@ function validateSegment(
     attemptIds.add(attempt.attemptId)
     attemptsById.set(attempt.attemptId, { attempt, attemptIndex })
   }
+  return attemptsById
+}
 
+// Every non-current attempt must prove how it stopped being current, and a
+// replacement link must always point at a later retained attempt.
+function validateSegmentAttemptLinks(segment, path, attemptsById) {
   for (const [attemptIndex, attempt] of segment.attempts.entries()) {
     if (
       attempt.attemptId !== segment.currentAttemptId &&
@@ -532,20 +534,22 @@ function validateSegment(
       )
     }
   }
+}
 
-  const currentAttempt = attemptsById.get(segment.currentAttemptId)?.attempt
+function assertSegmentCurrentAttempt(segment, path, currentAttempt) {
   if (segment.currentAttemptId !== undefined && !currentAttempt) {
     invalid(`${path}.currentAttemptId must reference a segment attempt`)
   }
-  if (currentAttempt) {
-    if (
-      currentAttempt.replacedByAttemptId !== undefined ||
-      currentAttempt.invalidatedAt !== undefined
-    ) {
-      invalid(`${path}.currentAttemptId must reference an eligible attempt`)
-    }
+  if (
+    currentAttempt &&
+    (currentAttempt.replacedByAttemptId !== undefined || currentAttempt.invalidatedAt !== undefined)
+  ) {
+    invalid(`${path}.currentAttemptId must reference an eligible attempt`)
   }
+}
 
+// Segment state and current-attempt evidence must agree in both directions.
+function assertSegmentStateEvidence(segment, path, currentAttempt) {
   if (segment.state === "acknowledged") {
     if (!currentAttempt || currentAttempt.acknowledgedAt === undefined) {
       invalid(`${path}.acknowledged state requires a current acknowledged attempt`)
@@ -565,6 +569,24 @@ function validateSegment(
   if (segment.state === "acknowledged" && segment.retryBarrier !== undefined) {
     invalid(`${path}.retryBarrier is invalid for an acknowledged segment`)
   }
+}
+
+function validateSegment(
+  segment,
+  delivery,
+  expectedIndex,
+  segmentCount,
+  deliveryPath,
+  segmentKeys
+) {
+  const path = `${deliveryPath}.segments[${expectedIndex}]`
+  validateSegmentIdentity(segment, { delivery, expectedIndex, segmentCount, path, segmentKeys })
+  const attemptsById = indexSegmentAttempts(segment, path)
+  validateSegmentAttemptLinks(segment, path, attemptsById)
+
+  const currentAttempt = attemptsById.get(segment.currentAttemptId)?.attempt
+  assertSegmentCurrentAttempt(segment, path, currentAttempt)
+  assertSegmentStateEvidence(segment, path, currentAttempt)
   validateRetryBarrier(segment, currentAttempt, path)
 }
 

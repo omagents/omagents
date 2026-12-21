@@ -2743,3 +2743,173 @@ test("Pi cancellation followed by disposal preserves sent delivery", async (t) =
   assert.equal(settled.error.code, "LAUNCH_DISPOSED")
   assert.deepEqual(runner.cancels, [launched.job.id])
 })
+
+// ---------------------------------------------------------------------------
+// Retry linkage characterization
+// ---------------------------------------------------------------------------
+
+function retryGrantFor(previousJobId, { leaseGeneration = 2, dispatchId = "dispatch-1" } = {}) {
+  return core.createAuthoritativeTerminalRetryGrant({
+    runId: "run-1",
+    dispatchId,
+    leaseGeneration,
+    previousJobId,
+  })
+}
+
+test("an authoritative terminal retry grant links a terminal predecessor exactly once", async () => {
+  const { board } = await openBoard()
+  const first = await prepared(board)
+  board.markTerminal(first.job.id, { state: "completed" })
+
+  const retry = await prepared(board, {
+    launchKey: "dispatch-1:2",
+    hostTaskId: "attempt-2",
+    hostAttemptId: "attempt-2",
+    previousJobId: first.job.id,
+    retryGrant: retryGrantFor(first.job.id),
+  })
+  assert.equal(retry.action, "start")
+  assert.equal(retry.job.launch.previousJobId, first.job.id)
+  assert.equal(retry.job.launch.hostAttemptId, "attempt-2")
+})
+
+test("a retry grant is rejected when it is untrusted, mismatched, or unproven terminal", async () => {
+  const { board } = await openBoard()
+  const first = await prepared(board)
+
+  await assert.rejects(
+    prepared(board, {
+      launchKey: "dispatch-1:2",
+      hostTaskId: "attempt-2",
+      hostAttemptId: "attempt-2",
+      previousJobId: first.job.id,
+      retryGrant: { ...retryGrantFor(first.job.id) },
+    }),
+    exactLaunchError({
+      code: "LAUNCH_RETRY_LINKAGE",
+      message: "An authoritative terminal retry requires a trusted host grant",
+    })
+  )
+  await assert.rejects(
+    prepared(board, {
+      launchKey: "dispatch-1:2",
+      hostTaskId: "attempt-3",
+      hostAttemptId: "attempt-3",
+      previousJobId: first.job.id,
+      retryGrant: retryGrantFor(first.job.id, { leaseGeneration: 3 }),
+    }),
+    exactLaunchError({
+      code: "LAUNCH_RETRY_LINKAGE",
+      message: "The retry grant does not match the launch generation and predecessor",
+      launchKey: "dispatch-1:2",
+      previousJobId: first.job.id,
+    })
+  )
+  // The predecessor is still running, so even a trusted grant cannot retry it.
+  await assert.rejects(
+    prepared(board, {
+      launchKey: "dispatch-1:2",
+      hostTaskId: "attempt-4",
+      hostAttemptId: "attempt-4",
+      previousJobId: first.job.id,
+      retryGrant: retryGrantFor(first.job.id),
+    }),
+    exactLaunchError({
+      code: "LAUNCH_RETRY_LINKAGE",
+      message: "An authoritative terminal retry requires a terminal predecessor",
+      launchKey: "dispatch-1:2",
+      previousJobId: first.job.id,
+    })
+  )
+})
+
+test("retry linkage refuses a live predecessor, a foreign scope, and a reused attempt", async () => {
+  const { board } = await openBoard()
+  const first = await prepared(board)
+
+  await assert.rejects(
+    prepared(board, {
+      launchKey: "dispatch-1:2",
+      hostTaskId: "attempt-2",
+      hostAttemptId: "attempt-2",
+      previousJobId: first.job.id,
+    }),
+    exactLaunchError({
+      code: "LAUNCH_RETRY_LINKAGE",
+      message: "A retry requires a proven failed-safe not_created predecessor",
+      launchKey: "dispatch-1:2",
+      previousJobId: first.job.id,
+      admission: "prepared",
+    })
+  )
+  await assert.rejects(
+    prepared(board, {
+      launchKey: "dispatch-1:2",
+      hostTaskId: "attempt-3",
+      hostAttemptId: "attempt-1",
+      previousJobId: first.job.id,
+    }),
+    exactLaunchError({
+      code: "LAUNCH_RETRY_LINKAGE",
+      message: "A retry must use a fresh host attempt identity",
+      launchKey: "dispatch-1:2",
+      previousJobId: first.job.id,
+    })
+  )
+  await assert.rejects(
+    prepared(board, {
+      launchKey: "dispatch-1:2",
+      hostTaskId: "attempt-4",
+      hostAttemptId: "attempt-4",
+      parentSessionId: "parent-2",
+      previousJobId: first.job.id,
+    }),
+    exactLaunchError({
+      code: "LAUNCH_RETRY_LINKAGE",
+      message: "A retry must keep its predecessor's host, profile, and parent session",
+      launchKey: "dispatch-1:2",
+      previousJobId: first.job.id,
+    })
+  )
+  await assert.rejects(
+    prepared(board, {
+      launchKey: "dispatch-2:2",
+      hostTaskId: "attempt-5",
+      hostAttemptId: "attempt-5",
+      previousJobId: first.job.id,
+    }),
+    exactLaunchError({
+      code: "LAUNCH_RETRY_LINKAGE",
+      message: "A retry must advance a generation of the same dispatch launch key",
+      launchKey: "dispatch-2:2",
+      previousJobId: first.job.id,
+    })
+  )
+})
+
+test("a higher generation without retry linkage names the earlier generation", async () => {
+  const { board } = await openBoard()
+  const first = await prepared(board)
+
+  await assert.rejects(
+    prepared(board, {
+      launchKey: "dispatch-1:2",
+      hostTaskId: "attempt-2",
+      hostAttemptId: "attempt-2",
+    }),
+    exactLaunchError({
+      code: "LAUNCH_RETRY_LINKAGE",
+      message: "A higher launch generation requires previousJobId retry linkage",
+      launchKey: "dispatch-1:2",
+      previousJobId: first.job.id,
+    })
+  )
+  // A first generation with no predecessor stays valid.
+  const firstGeneration = await prepared(board, {
+    launchKey: "dispatch-9:1",
+    hostTaskId: "attempt-9",
+    hostAttemptId: "attempt-9",
+  })
+  assert.equal(firstGeneration.action, "start")
+})

@@ -210,6 +210,29 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
       lockDirectory: path.join(profileRoot, "omagents", "profile-tenure"),
     })
     if (ownership.status === "owned") {
+      try {
+        await startOwnedRuntime()
+      } catch (error) {
+        // The candidate never published an endpoint, so no client ever observed
+        // a durable effect from this attempt. Releasing the tenure here keeps a
+        // deterministic startup failure (an unreadable writer marker, a refused
+        // mixed-version write, an unreadable store) retryable; a process that
+        // dies while serving still leaves `recovery_required` evidence.
+        runtime.ownership = undefined
+        runtime.board = undefined
+        runtime.store = undefined
+        runtime.artifacts = undefined
+        await ownership.close?.().catch(() => {})
+        throw error
+      }
+    } else {
+      runtime.diagnostics.push({
+        code: ownership.code ?? "ERR_BOARD_SERVICE_OWNERSHIP",
+        message: "The Board Service does not own the profile tenure; durable operations are closed",
+      })
+    }
+
+    async function startOwnedRuntime() {
       runtime.ownership = ownership
       const boardPath = path.join(profileRoot, "omagents", "job-board.json")
       // The service now holds the exclusive kernel lock and the profile tenure,
@@ -258,11 +281,6 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
         ownership,
         mutationQueue,
         authorize: { job: (owner) => runtime.board.get(owner.jobId) },
-      })
-    } else {
-      runtime.diagnostics.push({
-        code: ownership.code ?? "ERR_BOARD_SERVICE_OWNERSHIP",
-        message: "The Board Service does not own the profile tenure; durable operations are closed",
       })
     }
   }

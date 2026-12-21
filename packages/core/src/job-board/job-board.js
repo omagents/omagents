@@ -60,24 +60,14 @@ function strongerValue(existingValue, incomingValue, rank) {
   return (rank[incomingValue] ?? 0) >= (rank[existingValue] ?? 0) ? incomingValue : existingValue
 }
 
-/**
- * Merge reaping evidence monotonically. Clean/EOF evidence can never be replaced
- * by unknown or timeout, parser completion is one-way, artifact IDs, problems,
- * counters and supervisor observations accumulate, and adverse `failedSafe` or
- * supervisor-IPC evidence is never forgotten. Execution/notification are not
- * part of this object.
- */
-function mergeReaping(existing, incoming) {
-  validateReaping(incoming, "reaping")
-  if (existing === undefined) return structuredClone(incoming)
-  validateReaping(existing, "reaping")
-
-  const merged = { ...structuredClone(existing), ...structuredClone(incoming), schemaVersion: 1 }
+function mergeReapingTransport(merged, existing, incoming) {
   merged.direct = strongerValue(existing.direct, incoming.direct, REAPING_DIRECT_RANK)
   for (const stream of ["stdout", "stderr"]) {
     merged[stream] = strongerValue(existing[stream], incoming[stream], REAPING_STREAM_RANK)
   }
+}
 
+function mergeReapingSafety(merged, existing, incoming) {
   if (existing.parserEnded === true || incoming.parserEnded === true) merged.parserEnded = true
   else if (existing.parserEnded !== undefined || incoming.parserEnded !== undefined) {
     merged.parserEnded = false
@@ -87,15 +77,19 @@ function mergeReaping(existing, incoming) {
   // and once false a later snapshot cannot re-assert safety.
   if (existing.failedSafe === false || incoming.failedSafe === false) merged.failedSafe = false
   else if (existing.failedSafe === true || incoming.failedSafe === true) merged.failedSafe = true
+}
 
+function mergeReapingArtifacts(existing, incoming) {
   const artifacts = { ...(existing.artifacts ?? {}) }
   for (const stream of ["stdout", "stderr"]) {
     if (artifacts[stream] === undefined && incoming.artifacts?.[stream] !== undefined) {
       artifacts[stream] = incoming.artifacts[stream]
     }
   }
-  if (Object.keys(artifacts).length > 0) merged.artifacts = artifacts
+  return Object.keys(artifacts).length > 0 ? artifacts : undefined
+}
 
+function mergeReapingSupervisor(existing, incoming) {
   const supervisor = { ...(existing.supervisor ?? {}), ...(incoming.supervisor ?? {}) }
   // `ipc` is optional evidence. Writing an unproven `undefined` would make the
   // merged record non-JSON-safe and abort the whole commit, so an absent value
@@ -109,8 +103,10 @@ function mergeReaping(existing, incoming) {
   if (existing.supervisor?.exit !== undefined) supervisor.exit = existing.supervisor.exit
   if (existing.supervisor?.deadman !== undefined) supervisor.deadman = existing.supervisor.deadman
   if (existing.supervisor?.error !== undefined) supervisor.error = existing.supervisor.error
-  if (Object.keys(supervisor).length > 0) merged.supervisor = supervisor
+  return Object.keys(supervisor).length > 0 ? supervisor : undefined
+}
 
+function mergeReapingLists(merged, existing, incoming) {
   const problems = [...new Set([...(existing.problems ?? []), ...(incoming.problems ?? [])])]
   if (problems.length > 0) merged.problems = problems
   const evidence = [...new Set([...(existing.evidence ?? []), ...(incoming.evidence ?? [])])]
@@ -118,23 +114,181 @@ function mergeReaping(existing, incoming) {
   if (existing.lateBytes !== undefined || incoming.lateBytes !== undefined) {
     merged.lateBytes = Math.max(existing.lateBytes ?? 0, incoming.lateBytes ?? 0)
   }
+}
 
-  for (const key of [
-    "direct",
-    "stdout",
-    "stderr",
-    "parserEnded",
-    "descendants",
-    "failedSafe",
-    "artifacts",
-    "supervisor",
-    "problems",
-    "evidence",
-    "lateBytes",
-  ]) {
+const REAPING_UNPROVEN_KEYS = [
+  "direct",
+  "stdout",
+  "stderr",
+  "parserEnded",
+  "descendants",
+  "failedSafe",
+  "artifacts",
+  "supervisor",
+  "problems",
+  "evidence",
+  "lateBytes",
+]
+
+/**
+ * Merge reaping evidence monotonically. Clean/EOF evidence can never be replaced
+ * by unknown or timeout, parser completion is one-way, artifact IDs, problems,
+ * counters and supervisor observations accumulate, and adverse `failedSafe` or
+ * supervisor-IPC evidence is never forgotten. Execution/notification are not
+ * part of this object.
+ */
+function mergeReaping(existing, incoming) {
+  validateReaping(incoming, "reaping")
+  if (existing === undefined) return structuredClone(incoming)
+  validateReaping(existing, "reaping")
+
+  const merged = { ...structuredClone(existing), ...structuredClone(incoming), schemaVersion: 1 }
+  mergeReapingTransport(merged, existing, incoming)
+  mergeReapingSafety(merged, existing, incoming)
+
+  const artifacts = mergeReapingArtifacts(existing, incoming)
+  if (artifacts !== undefined) merged.artifacts = artifacts
+  const supervisor = mergeReapingSupervisor(existing, incoming)
+  if (supervisor !== undefined) merged.supervisor = supervisor
+  mergeReapingLists(merged, existing, incoming)
+
+  // An unproven field is deleted rather than stored as an explicit `undefined`.
+  for (const key of REAPING_UNPROVEN_KEYS) {
     if (merged[key] === undefined) delete merged[key]
   }
   return merged
+}
+
+// A retry scope is the exact host/profile/parent triple the launch key was
+// allocated in; a first generation is searched inside that same scope.
+function retryScopeMatches(record, launch, profileId) {
+  return (
+    record.host === launch.host &&
+    (record.profileId ?? null) === (profileId ?? null) &&
+    record.parentSessionId === launch.parentSessionId
+  )
+}
+
+function retryDetails(launch) {
+  return { launchKey: launch.launchKey, previousJobId: launch.previousJobId }
+}
+
+// Generations are ordered per dispatch prefix. A higher generation without an
+// explicit predecessor is only valid when no earlier generation exists.
+function assertNoEarlierLaunchGeneration({ launch, current, profileId, jobs, tombstones }) {
+  const earlier = jobs.find((job) => {
+    if (!retryScopeMatches(job, launch, profileId) || job.launch?.launchKey === undefined) {
+      return false
+    }
+    const info = parseLaunchGeneration(job.launch.launchKey)
+    return info?.prefix === current.prefix && info.generation < current.generation
+  })
+  const earlierTombstone = tombstones.find((entry) => {
+    if (
+      entry.launch === undefined ||
+      entry.host !== launch.host ||
+      (entry.profileId ?? null) !== (profileId ?? null) ||
+      entry.parentSessionId !== launch.parentSessionId
+    ) {
+      return false
+    }
+    const info = parseLaunchGeneration(entry.launch.key)
+    return info?.prefix === current.prefix && info.generation < current.generation
+  })
+  if (earlier || earlierTombstone) {
+    throw new LaunchError(
+      LAUNCH_ERROR_CODES.RETRY_LINKAGE,
+      "A higher launch generation requires previousJobId retry linkage",
+      {
+        launchKey: launch.launchKey,
+        previousJobId: earlier?.id ?? earlierTombstone.jobId,
+      }
+    )
+  }
+}
+
+function assertRetryGeneration({ launch, current, previousKey, previousAttempt, hostAttemptId }) {
+  const previousGeneration = parseLaunchGeneration(previousKey)
+  if (!current || !previousGeneration || previousGeneration.prefix !== current.prefix) {
+    throw new LaunchError(
+      LAUNCH_ERROR_CODES.RETRY_LINKAGE,
+      "A retry must advance a generation of the same dispatch launch key",
+      retryDetails(launch)
+    )
+  }
+  if (current.generation <= previousGeneration.generation) {
+    throw new LaunchError(
+      LAUNCH_ERROR_CODES.RETRY_LINKAGE,
+      "A retry must use a greater launch generation than its predecessor",
+      retryDetails(launch)
+    )
+  }
+  if (previousAttempt === hostAttemptId) {
+    throw new LaunchError(
+      LAUNCH_ERROR_CODES.RETRY_LINKAGE,
+      "A retry must use a fresh host attempt identity",
+      retryDetails(launch)
+    )
+  }
+}
+
+function assertRetryPredecessorScope(launch, profileId, predecessor, tombstone) {
+  const predecessorScope = predecessor
+    ? {
+        host: predecessor.host,
+        profileId: predecessor.profileId,
+        parentSessionId: predecessor.parentSessionId,
+      }
+    : tombstone
+      ? {
+          host: tombstone.host,
+          profileId: tombstone.profileId,
+          parentSessionId: tombstone.parentSessionId,
+        }
+      : undefined
+  if (
+    !predecessorScope ||
+    predecessorScope.host !== launch.host ||
+    (predecessorScope.profileId ?? null) !== (profileId ?? null) ||
+    predecessorScope.parentSessionId !== launch.parentSessionId
+  ) {
+    throw new LaunchError(
+      LAUNCH_ERROR_CODES.RETRY_LINKAGE,
+      "A retry must keep its predecessor's host, profile, and parent session",
+      retryDetails(launch)
+    )
+  }
+}
+
+function assertAuthoritativeTerminalPredecessor(launch, predecessor) {
+  assertAuthoritativeTerminalRetryGrant(launch.retryGrant, {
+    launchKey: launch.launchKey,
+    previousJobId: launch.previousJobId,
+  })
+  if (predecessor === undefined || !isTerminalState(predecessor.executionState)) {
+    throw new LaunchError(
+      LAUNCH_ERROR_CODES.RETRY_LINKAGE,
+      "An authoritative terminal retry requires a terminal predecessor",
+      retryDetails(launch)
+    )
+  }
+}
+
+function assertFailedSafePredecessor({ launch, predecessor, admission, nativeProcess }) {
+  if (admission !== "failed-safe" || nativeProcess !== "not_created") {
+    throw new LaunchError(
+      LAUNCH_ERROR_CODES.RETRY_LINKAGE,
+      "A retry requires a proven failed-safe not_created predecessor",
+      { ...retryDetails(launch), admission: admission ?? null }
+    )
+  }
+  if (predecessor && !isTerminalState(predecessor.executionState)) {
+    throw new LaunchError(
+      LAUNCH_ERROR_CODES.RETRY_LINKAGE,
+      "A retry predecessor must be terminal",
+      retryDetails(launch)
+    )
+  }
 }
 
 function recoveryError(kind, reason) {
@@ -1966,39 +2120,15 @@ export class JobBoard {
    */
   #validateRetryLinkage({ launch, profileId, hostAttemptId }) {
     const current = parseLaunchGeneration(launch.launchKey)
-    const sameScope = (job) =>
-      job.host === launch.host &&
-      (job.profileId ?? null) === (profileId ?? null) &&
-      job.parentSessionId === launch.parentSessionId
-
     if (launch.previousJobId === undefined) {
-      if (!current) return
-      const earlier = this.list().find((job) => {
-        if (!sameScope(job) || job.launch?.launchKey === undefined) return false
-        const info = parseLaunchGeneration(job.launch.launchKey)
-        return info?.prefix === current.prefix && info.generation < current.generation
-      })
-      const earlierTombstone = this.#tombstones.find((entry) => {
-        if (
-          entry.launch === undefined ||
-          entry.host !== launch.host ||
-          (entry.profileId ?? null) !== (profileId ?? null) ||
-          entry.parentSessionId !== launch.parentSessionId
-        ) {
-          return false
-        }
-        const info = parseLaunchGeneration(entry.launch.key)
-        return info?.prefix === current.prefix && info.generation < current.generation
-      })
-      if (earlier || earlierTombstone) {
-        throw new LaunchError(
-          LAUNCH_ERROR_CODES.RETRY_LINKAGE,
-          "A higher launch generation requires previousJobId retry linkage",
-          {
-            launchKey: launch.launchKey,
-            previousJobId: earlier?.id ?? earlierTombstone.jobId,
-          }
-        )
+      if (current) {
+        assertNoEarlierLaunchGeneration({
+          launch,
+          current,
+          profileId,
+          jobs: this.list(),
+          tombstones: this.#tombstones,
+        })
       }
       return
     }
@@ -2011,95 +2141,28 @@ export class JobBoard {
       throw new LaunchError(
         LAUNCH_ERROR_CODES.RETRY_LINKAGE,
         "previousJobId does not reference a retained or pruned job",
-        { launchKey: launch.launchKey, previousJobId: launch.previousJobId }
+        retryDetails(launch)
       )
     }
-    const previousKey = predecessor?.launch?.launchKey ?? tombstone?.launch?.key
-    const previousAttempt = predecessor?.launch?.hostAttemptId ?? tombstone?.launch?.attemptId
-    const previousGeneration = parseLaunchGeneration(previousKey)
-    if (!current || !previousGeneration || previousGeneration.prefix !== current.prefix) {
-      throw new LaunchError(
-        LAUNCH_ERROR_CODES.RETRY_LINKAGE,
-        "A retry must advance a generation of the same dispatch launch key",
-        { launchKey: launch.launchKey, previousJobId: launch.previousJobId }
-      )
-    }
-    if (current.generation <= previousGeneration.generation) {
-      throw new LaunchError(
-        LAUNCH_ERROR_CODES.RETRY_LINKAGE,
-        "A retry must use a greater launch generation than its predecessor",
-        { launchKey: launch.launchKey, previousJobId: launch.previousJobId }
-      )
-    }
-    if (previousAttempt === hostAttemptId) {
-      throw new LaunchError(
-        LAUNCH_ERROR_CODES.RETRY_LINKAGE,
-        "A retry must use a fresh host attempt identity",
-        { launchKey: launch.launchKey, previousJobId: launch.previousJobId }
-      )
-    }
-    const predecessorScope = predecessor
-      ? {
-          host: predecessor.host,
-          profileId: predecessor.profileId,
-          parentSessionId: predecessor.parentSessionId,
-        }
-      : tombstone
-        ? {
-            host: tombstone.host,
-            profileId: tombstone.profileId,
-            parentSessionId: tombstone.parentSessionId,
-          }
-        : undefined
-    if (
-      !predecessorScope ||
-      predecessorScope.host !== launch.host ||
-      (predecessorScope.profileId ?? null) !== (profileId ?? null) ||
-      predecessorScope.parentSessionId !== launch.parentSessionId
-    ) {
-      throw new LaunchError(
-        LAUNCH_ERROR_CODES.RETRY_LINKAGE,
-        "A retry must keep its predecessor's host, profile, and parent session",
-        { launchKey: launch.launchKey, previousJobId: launch.previousJobId }
-      )
-    }
-    const predecessorAdmission = predecessor?.launch?.admission ?? tombstone?.launch?.admission
-    const predecessorProcess =
-      predecessor?.launch?.nativeProcess ?? tombstone?.launch?.nativeProcess
+    assertRetryGeneration({
+      launch,
+      current,
+      previousKey: predecessor?.launch?.launchKey ?? tombstone?.launch?.key,
+      previousAttempt: predecessor?.launch?.hostAttemptId ?? tombstone?.launch?.attemptId,
+      hostAttemptId,
+    })
+    assertRetryPredecessorScope(launch, profileId, predecessor, tombstone)
+
     if (launch.retryGrant !== undefined) {
-      assertAuthoritativeTerminalRetryGrant(launch.retryGrant, {
-        launchKey: launch.launchKey,
-        previousJobId: launch.previousJobId,
-      })
-      const terminalPredecessor =
-        predecessor !== undefined && isTerminalState(predecessor.executionState)
-      if (!terminalPredecessor) {
-        throw new LaunchError(
-          LAUNCH_ERROR_CODES.RETRY_LINKAGE,
-          "An authoritative terminal retry requires a terminal predecessor",
-          { launchKey: launch.launchKey, previousJobId: launch.previousJobId }
-        )
-      }
+      assertAuthoritativeTerminalPredecessor(launch, predecessor)
       return
     }
-    if (predecessorAdmission !== "failed-safe" || predecessorProcess !== "not_created") {
-      throw new LaunchError(
-        LAUNCH_ERROR_CODES.RETRY_LINKAGE,
-        "A retry requires a proven failed-safe not_created predecessor",
-        {
-          launchKey: launch.launchKey,
-          previousJobId: launch.previousJobId,
-          admission: predecessorAdmission ?? null,
-        }
-      )
-    }
-    if (predecessor && !isTerminalState(predecessor.executionState)) {
-      throw new LaunchError(
-        LAUNCH_ERROR_CODES.RETRY_LINKAGE,
-        "A retry predecessor must be terminal",
-        { launchKey: launch.launchKey, previousJobId: launch.previousJobId }
-      )
-    }
+    assertFailedSafePredecessor({
+      launch,
+      predecessor,
+      admission: predecessor?.launch?.admission ?? tombstone?.launch?.admission,
+      nativeProcess: predecessor?.launch?.nativeProcess ?? tombstone?.launch?.nativeProcess,
+    })
   }
 
   #indexLaunchRecord(job) {

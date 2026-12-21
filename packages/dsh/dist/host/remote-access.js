@@ -28,6 +28,13 @@ export function cancellationFailed(jobId, cause) {
     const raw = cause instanceof Error ? cause.message : String(cause ?? "");
     return new RemoteError("omagents/cancel-failed", "The native subagent cancellation could not be admitted", { jobId, reason: sanitizePublicText(raw) });
 }
+/**
+ * The shared Board is not reachable for this profile. Reads must never be
+ * answered with an empty list: "no jobs" and "no Board" are different facts.
+ */
+export function boardUnavailable(reason) {
+    return new RemoteError("omagents/board-unavailable", "The OmAgents Job Board is unavailable for this profile", { reason: sanitizePublicText(reason) });
+}
 export function badJobRequest(path, message) {
     return new RemoteError("gateway/bad-request", message, {
         issues: [{ path, message }],

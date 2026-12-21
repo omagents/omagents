@@ -732,6 +732,13 @@ export const COMPLEXITY_BASELINE = {
   "packages/core/src/lsp/request-contract.js:validateLspRequest": 6,
   "packages/opencode/src/parallel.js:routeV2Event": 13,
   "packages/core/src/job-board/job-board.js:#prepareLaunch": 15,
+  "packages/core/src/job-board/job-board.js:mergeReaping": 6,
+  "packages/core/src/job-board/job-board.js:#validateRetryLinkage": 11,
+  "packages/core/src/lsp/edits.js:applyUnderRootLock": 7,
+  "packages/core/src/research-result.js:validateResearchCompletionManifest": 1,
+  "packages/core/src/research-dispatch.js:prepareDispatch": 6,
+  "packages/core/src/storage/schema.js:validateSegment": 1,
+  "packages/pi/src/board.js:settle": 9,
 }
 
 export const SUPPLY_CHAIN_BASELINE = {

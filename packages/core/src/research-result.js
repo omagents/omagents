@@ -104,36 +104,34 @@ function safeEvidenceRelativePath(relativePath) {
   return relativePath
 }
 
-/**
- * Validate an untrusted completion manifest against the trusted attempt and the
- * exact bytes the engine staged. Any mismatch fails closed before a Board write.
- */
-export function validateResearchCompletionManifest(
-  exported,
-  { attempt, dispatchId, stagingDir } = {}
-) {
+function completionManifestOf(exported) {
   if (!isObject(exported) || !isObject(exported.manifest)) {
     throw completionError(
       RESEARCH_COMPLETION_ERROR_CODES.INVALID_STATE,
       "The completion engine did not return a manifest"
     )
   }
-  const manifest = exported.manifest
-  if (manifest.schemaVersion !== RESEARCH_COMPLETION_SCHEMA_VERSION) {
-    if (
-      Number.isInteger(manifest.schemaVersion) &&
-      manifest.schemaVersion > RESEARCH_COMPLETION_SCHEMA_VERSION
-    ) {
-      throw completionError(
-        RESEARCH_COMPLETION_ERROR_CODES.UNSUPPORTED,
-        "The completion manifest was written by a newer version"
-      )
-    }
+  return exported.manifest
+}
+
+function assertCompletionSchema(manifest) {
+  if (manifest.schemaVersion === RESEARCH_COMPLETION_SCHEMA_VERSION) return
+  if (
+    Number.isInteger(manifest.schemaVersion) &&
+    manifest.schemaVersion > RESEARCH_COMPLETION_SCHEMA_VERSION
+  ) {
     throw completionError(
-      RESEARCH_COMPLETION_ERROR_CODES.INVALID_STATE,
-      "The completion manifest schema is unsupported"
+      RESEARCH_COMPLETION_ERROR_CODES.UNSUPPORTED,
+      "The completion manifest was written by a newer version"
     )
   }
+  throw completionError(
+    RESEARCH_COMPLETION_ERROR_CODES.INVALID_STATE,
+    "The completion manifest schema is unsupported"
+  )
+}
+
+function assertCompletionIdentity(manifest, attempt, dispatchId) {
   for (const [field, expected] of [
     ["runId", attempt.resultBinding.runId],
     ["dispatchId", dispatchId],
@@ -149,77 +147,93 @@ export function validateResearchCompletionManifest(
       )
     }
   }
+}
+
+function assertCompletionCollections(manifest, exported) {
   if (!Array.isArray(manifest.tasks) || !Array.isArray(exported.files)) {
     throw completionError(
       RESEARCH_COMPLETION_ERROR_CODES.INVALID_STATE,
       "The completion manifest requires tasks and staged files"
     )
   }
+}
 
-  const expectedTaskIds = Object.keys(attempt.leaseAttempts).sort()
-  const seen = new Set()
-  const tasks = []
-  for (const [index, task] of manifest.tasks.entries()) {
-    if (!isObject(task) || !isNonEmptyString(task.taskId)) {
-      throw completionError(
-        RESEARCH_COMPLETION_ERROR_CODES.INVALID_STATE,
-        `completion.tasks[${index}] is invalid`
-      )
-    }
-    if (seen.has(task.taskId)) {
-      throw completionError(
-        RESEARCH_COMPLETION_ERROR_CODES.INVALID_STATE,
-        `completion.tasks[${index}] repeats ${task.taskId}`
-      )
-    }
-    seen.add(task.taskId)
-    if (!expectedTaskIds.includes(task.taskId)) {
-      throw completionError(
-        RESEARCH_COMPLETION_ERROR_CODES.PARTIAL_GROUP,
-        `Completion task ${task.taskId} is not part of this dispatch`
-      )
-    }
-    if (!TASK_OUTCOMES.has(task.outcome)) {
-      throw completionError(
-        RESEARCH_COMPLETION_ERROR_CODES.INVALID_STATE,
-        `Completion task ${task.taskId} has an invalid outcome`
-      )
-    }
-    if (task.leaseAttempt !== attempt.leaseAttempts[task.taskId]) {
-      throw completionError(
-        RESEARCH_COMPLETION_ERROR_CODES.DIGEST_CONFLICT,
-        `Completion task ${task.taskId} does not match its lease attempt`
-      )
-    }
-    if (typeof task.evidenceSha256 !== "string" || !SHA256_PATTERN.test(task.evidenceSha256)) {
-      throw completionError(
-        RESEARCH_COMPLETION_ERROR_CODES.DIGEST_CONFLICT,
-        `Completion task ${task.taskId} has an invalid evidence hash`
-      )
-    }
-    if (
-      task.summary !== undefined &&
-      (typeof task.summary !== "string" || task.summary.length > MAX_TASK_SUMMARY_CHARS)
-    ) {
-      throw completionError(
-        RESEARCH_COMPLETION_ERROR_CODES.INVALID_STATE,
-        `Completion task ${task.taskId} has an invalid summary`
-      )
-    }
-    tasks.push({
-      taskId: task.taskId,
-      outcome: task.outcome,
-      summary:
-        task.summary ??
-        `${task.outcome === "completed" ? "Validated" : "No evidence for"} ${task.taskId}`,
-      leaseAttempt: task.leaseAttempt,
-      evidenceSha256: task.evidenceSha256,
-      evidencePath: safeEvidenceRelativePath(task.evidencePath),
-      usableFindings: Number.isInteger(task.usableFindings) ? task.usableFindings : 0,
-      sourceCount: Number.isInteger(task.sourceCount) ? task.sourceCount : 0,
-    })
+// Task evidence is normalized in declaration order; every rejection names the
+// exact array index so a caller can repair the deterministic export.
+function normalizeCompletionTask(task, index, { attempt, expectedTaskIds, seen }) {
+  assertCompletionTaskIdentity(task, index, expectedTaskIds, seen)
+  assertCompletionTaskEvidence(task, attempt)
+  return completionTaskView(task)
+}
+
+function assertCompletionTaskIdentity(task, index, expectedTaskIds, seen) {
+  if (!isObject(task) || !isNonEmptyString(task.taskId)) {
+    throw completionError(
+      RESEARCH_COMPLETION_ERROR_CODES.INVALID_STATE,
+      `completion.tasks[${index}] is invalid`
+    )
   }
-  tasks.sort((left, right) => left.taskId.localeCompare(right.taskId))
+  if (seen.has(task.taskId)) {
+    throw completionError(
+      RESEARCH_COMPLETION_ERROR_CODES.INVALID_STATE,
+      `completion.tasks[${index}] repeats ${task.taskId}`
+    )
+  }
+  seen.add(task.taskId)
+  if (!expectedTaskIds.includes(task.taskId)) {
+    throw completionError(
+      RESEARCH_COMPLETION_ERROR_CODES.PARTIAL_GROUP,
+      `Completion task ${task.taskId} is not part of this dispatch`
+    )
+  }
+}
+
+function assertCompletionTaskEvidence(task, attempt) {
+  if (!TASK_OUTCOMES.has(task.outcome)) {
+    throw completionError(
+      RESEARCH_COMPLETION_ERROR_CODES.INVALID_STATE,
+      `Completion task ${task.taskId} has an invalid outcome`
+    )
+  }
+  if (task.leaseAttempt !== attempt.leaseAttempts[task.taskId]) {
+    throw completionError(
+      RESEARCH_COMPLETION_ERROR_CODES.DIGEST_CONFLICT,
+      `Completion task ${task.taskId} does not match its lease attempt`
+    )
+  }
+  if (typeof task.evidenceSha256 !== "string" || !SHA256_PATTERN.test(task.evidenceSha256)) {
+    throw completionError(
+      RESEARCH_COMPLETION_ERROR_CODES.DIGEST_CONFLICT,
+      `Completion task ${task.taskId} has an invalid evidence hash`
+    )
+  }
+  if (
+    task.summary !== undefined &&
+    (typeof task.summary !== "string" || task.summary.length > MAX_TASK_SUMMARY_CHARS)
+  ) {
+    throw completionError(
+      RESEARCH_COMPLETION_ERROR_CODES.INVALID_STATE,
+      `Completion task ${task.taskId} has an invalid summary`
+    )
+  }
+}
+
+function completionTaskView(task) {
+  return {
+    taskId: task.taskId,
+    outcome: task.outcome,
+    summary:
+      task.summary ??
+      `${task.outcome === "completed" ? "Validated" : "No evidence for"} ${task.taskId}`,
+    leaseAttempt: task.leaseAttempt,
+    evidenceSha256: task.evidenceSha256,
+    evidencePath: safeEvidenceRelativePath(task.evidencePath),
+    usableFindings: Number.isInteger(task.usableFindings) ? task.usableFindings : 0,
+    sourceCount: Number.isInteger(task.sourceCount) ? task.sourceCount : 0,
+  }
+}
+
+function assertCompletionTaskCoverage(tasks, expectedTaskIds, seen) {
   if (
     tasks.length !== expectedTaskIds.length ||
     !expectedTaskIds.every((taskId) => seen.has(taskId))
@@ -229,7 +243,11 @@ export function validateResearchCompletionManifest(
       "A completion manifest must cover every task in the dispatch group exactly once"
     )
   }
+}
 
+// Staged evidence must stay inside the owner-reserved staging directory; the
+// resolved absolute path is what the secure reader later pins.
+function collectStagedCompletionFiles(exported, stagingDir) {
   const staged = new Map()
   for (const [index, file] of exported.files.entries()) {
     if (!isObject(file) || !isNonEmptyString(file.taskId)) {
@@ -255,12 +273,41 @@ export function validateResearchCompletionManifest(
     }
     staged.set(file.taskId, { relativePath, absolute, mediaType: file.mediaType })
   }
+  return staged
+}
+
+function assertStagedCompletionCoverage(staged, tasks, expectedTaskIds) {
   if (!expectedTaskIds.every((taskId) => staged.has(taskId)) || staged.size !== tasks.length) {
     throw completionError(
       RESEARCH_COMPLETION_ERROR_CODES.PARTIAL_GROUP,
       "Every completion task requires exactly one staged evidence file"
     )
   }
+}
+
+/**
+ * Validate an untrusted completion manifest against the trusted attempt and the
+ * exact bytes the engine staged. Any mismatch fails closed before a Board write.
+ */
+export function validateResearchCompletionManifest(
+  exported,
+  { attempt, dispatchId, stagingDir } = {}
+) {
+  const manifest = completionManifestOf(exported)
+  assertCompletionSchema(manifest)
+  assertCompletionIdentity(manifest, attempt, dispatchId)
+  assertCompletionCollections(manifest, exported)
+
+  const expectedTaskIds = Object.keys(attempt.leaseAttempts).sort()
+  const seen = new Set()
+  const tasks = manifest.tasks.map((task, index) =>
+    normalizeCompletionTask(task, index, { attempt, expectedTaskIds, seen })
+  )
+  tasks.sort((left, right) => left.taskId.localeCompare(right.taskId))
+  assertCompletionTaskCoverage(tasks, expectedTaskIds, seen)
+
+  const staged = collectStagedCompletionFiles(exported, stagingDir)
+  assertStagedCompletionCoverage(staged, tasks, expectedTaskIds)
   return { manifest, tasks, staged }
 }
 

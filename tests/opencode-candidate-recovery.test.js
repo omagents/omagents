@@ -1027,7 +1027,12 @@ test("ordered V2 routing keeps candidate early returns ahead of the legacy fallb
     return (
       candidate?.executionState === "failed" &&
       legacy?.executionState === "failed" &&
-      primaryFailures.length === 1
+      primaryFailures.length === 1 &&
+      // The candidate terminal is recorded as a semantic delivery event after the
+      // execution state settles; wait for that record before asserting on it.
+      deliveries(filePath, candidateParent).some(
+        (event) => event.kind === "terminal" && event.jobId === candidateJobId
+      )
     )
   }, "ordered candidate and legacy execution routing")
 
