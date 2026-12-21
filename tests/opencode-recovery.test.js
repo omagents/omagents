@@ -2687,19 +2687,24 @@ test("a replaced profile tenure fences OpenCode saves, presentation, and acknowl
       false,
       "a lost tenure cannot present a new Board"
     )
+    // The fenced save fails asynchronously after the tenure is replaced, so the
+    // diagnostic arrives shortly after the context call rather than during it.
+    const tenureLostCodes = new Set([
+      "ERR_OPENCODE_PROFILE_TENURE_LOST",
+      "ERR_JOB_BOARD_PERSIST",
+      "ERR_JOB_STORE_WRITE",
+    ])
+    await waitFor(
+      async () =>
+        (await statusV2(captured)).diagnostics.some((diagnostic) =>
+          tenureLostCodes.has(diagnostic.code)
+        ),
+      "tenure-loss diagnostic"
+    )
     let status = await statusV2(captured)
     const job = jobByHostId(status, child)
     assert.equal(job.executionState, "completed", "the in-memory Board keeps the observation")
     assert.equal(job.notificationState, "pending")
-    assert.ok(
-      status.diagnostics.some(
-        (diagnostic) =>
-          diagnostic.code === "ERR_OPENCODE_PROFILE_TENURE_LOST" ||
-          diagnostic.code === "ERR_JOB_BOARD_PERSIST" ||
-          diagnostic.code === "ERR_JOB_STORE_WRITE"
-      ),
-      "the fenced failure is visible as a bounded diagnostic"
-    )
     for (const diagnostic of status.diagnostics) {
       assert.equal(diagnostic.message.includes("replacement-owner-token"), false)
       assert.equal(JSON.stringify(diagnostic).includes(filePath), false)
