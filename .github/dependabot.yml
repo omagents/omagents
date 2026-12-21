@@ -8,6 +8,14 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # The 35 @deepseek-ai/* runtime and tooling packages pin each other to the
+    # exact same release, so bumping one alone installs a mixed rc.3/rc.4 tree
+    # that no longer matches the host's own plugins. Group them so an upgrade
+    # arrives as one aligned change that can run the full gate.
+    groups:
+      deepseek-ai-host:
+        patterns:
+          - "@deepseek-ai/*"
     # packages/dsh targets the DSH 0.3.0 host line, which requires React
     # 19; the pinned @deepseek-ai/* 0.3.0-rc.3 client-ui packages peer
     # React 19, so React major updates are no longer ignored.
