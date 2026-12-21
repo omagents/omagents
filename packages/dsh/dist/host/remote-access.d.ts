@@ -10,6 +10,9 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
             readonly jobId: string;
             readonly reason: string;
         };
+        "omagents/board-unavailable": {
+            readonly reason: string;
+        };
     }
 }
 /** Business authorization evaluated against the invocation-derived Service Context. */
@@ -22,4 +25,9 @@ export declare function authorizeRemoteScope(ctx: Context, scope: Readonly<JobSc
 export declare function scopeDenied(action: string, reason: "session-scope-unauthorized" | "job-unauthorized"): RemoteError<RemoteErrorCode>;
 export declare function jobNotFound(jobId: string): RemoteError<"omagents/job-not-found">;
 export declare function cancellationFailed(jobId: string, cause: unknown): RemoteError<"omagents/cancel-failed">;
+/**
+ * The shared Board is not reachable for this profile. Reads must never be
+ * answered with an empty list: "no jobs" and "no Board" are different facts.
+ */
+export declare function boardUnavailable(reason: string): RemoteError<"omagents/board-unavailable">;
 export declare function badJobRequest(path: string, message: string): RemoteError<"gateway/bad-request">;

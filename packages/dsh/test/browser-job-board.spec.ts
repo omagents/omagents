@@ -224,11 +224,25 @@ async function restartOmAgents(host) {
   return { ...host, runtime }
 }
 
+/**
+ * The Board mirror is replaced on every refresh and a restarted Host has a new
+ * runtime, so mutable job fields are always read from the current Board rather
+ * than from the record captured when the lane started.
+ */
+function liveJob(host, lane) {
+  return host.runtime.board.get(lane.job.id) ?? lane.job
+}
+
+const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "interrupted"])
+
 function owner(id = PARENT) {
   return { id, session: { id }, status: "idle", promptCalls: [] }
 }
 
-function startJob(host, { id, description, local = true, provider = "spawn", parent = PARENT }) {
+async function startJob(
+  host,
+  { id, description, local = true, provider = "spawn", parent = PARENT }
+) {
   const agent = owner(parent)
   const run = { runId: `run-${id}`, provider, parentSessionId: parent, id, local }
   host.ctx.emit(host.scopeTarget(host.ctx.subagents, agent), "subagent/start", run)
@@ -246,17 +260,29 @@ function startJob(host, { id, description, local = true, provider = "spawn", par
     value: { kind: "activation", subagentId: id },
     content: [{ type: "text", text: `started ${id}` }],
   })
-  const job = host.runtime.board.list().find((candidate) => candidate.hostTaskId === id)
-  assert.ok(job, `No Board job was correlated for ${id}`)
+  const job = await waitFor(
+    () => host.runtime.board.list().find((candidate) => candidate.hostTaskId === id) ?? null,
+    `Board job for ${id}`
+  )
   return { run, job, parent }
 }
 
-function endJob(host, lane, stopReason = "completed", text = `${lane.job.description} settled`) {
+async function endJob(
+  host,
+  lane,
+  stopReason = "completed",
+  text = `${lane.job.description} settled`
+) {
   host.ctx.emit(host.scopeTarget(host.ctx.subagents, owner(lane.parent)), "subagent/end", {
     ...lane.run,
     stopReason,
     lastAssistantMessage: [{ type: "text", text }],
   })
+  // The terminal write is an async service RPC; wait for the Board to record it.
+  await waitFor(
+    () => TERMINAL_JOB_STATES.has(liveJob(host, lane).executionState),
+    `${lane.job.description} terminal state`
+  )
   return lane.job
 }
 
@@ -345,29 +371,36 @@ async function persistActiveLane(host, summary, lane) {
   await data.close()
 }
 
-function resumeOriginalLane(host, summary, lane, skill) {
+async function resumeOriginalLane(host, summary, lane, skill) {
   const next = JSON.parse(runLoop(summary, skill, ["next", skill]))
   assert.equal(next.task_id, lane.job.hostTaskId, "recovery must resume the original queue task")
-  const before = host.runtime.board.list()
-  const current = host.runtime.board.get(lane.job.id)
-  assert.equal(current.executionState, "running", `${lane.job.description} must remain resumable`)
-  lane.job = current
-  host.ctx.emit(
-    host.scopeTarget(host.ctx.subagents, owner(lane.parent)),
-    "subagent/start",
-    lane.run
+  const before = host.runtime.board.list().length
+  // A host restart ends the host-spawned child, so the service records the
+  // interruption instead of pretending the job still runs. Recovery therefore
+  // requeues the original queue task and dispatches a fresh attempt, keeping the
+  // interrupted job as history rather than rewriting it.
+  await waitFor(
+    () => liveJob(host, lane).executionState === "interrupted",
+    `${lane.job.description} interruption`
   )
-  endJob(host, lane, "completed", `Recovered ${lane.job.description}`)
+  runLoop(summary, skill, ["fail", skill, next.task_id, "host restarted"])
+  const requeued = JSON.parse(runLoop(summary, skill, ["next", skill]))
+  assert.equal(requeued.task_id, next.task_id, "the failed attempt must requeue the same task")
+  const resumed = await startJob(host, {
+    id: `${lane.run.id}-resume`,
+    // A distinct description keeps the Web row unambiguous while the loop task
+    // identity stays the original queue task.
+    description: `${lane.job.description} (resumed)`,
+    parent: lane.parent,
+  })
+  await endJob(host, resumed, "completed", `Recovered ${lane.job.description}`)
   assert.equal(
     host.runtime.board.list().length,
-    before.length,
-    "recovery must not create a replacement job"
+    before + 1,
+    "recovery keeps the interrupted job and adds one fresh attempt"
   )
-  assert.equal(lane.job.id, current.id)
-  assert.equal(lane.job.hostTaskId, next.task_id)
-  assert.equal(lane.job.executionState, "completed")
-  runLoop(summary, skill, ["complete", skill, next.task_id, lane.job.resultSummary])
-  return lane
+  runLoop(summary, skill, ["complete", skill, next.task_id, liveJob(host, resumed).resultSummary])
+  return resumed
 }
 
 async function hostSnapshot(host, parent = PARENT) {
@@ -385,7 +418,7 @@ function assertHostAgreement(host, lane, state) {
     const { status, ps } = await hostSnapshot(host, lane.parent)
     const task = status.tasks.find((candidate) => candidate.id === lane.job.id)
     assert.equal(task?.executionState, state)
-    assert.equal(lane.job.executionState, state)
+    assert.equal(liveJob(host, lane).executionState, state)
     assert.match(ps.text, new RegExp(lane.job.alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
     return true
   }, `${lane.job.description} Host agreement (${state})`)
@@ -713,12 +746,15 @@ test(
       page.host = host
       scenarios.push("startup/sidebar/main-panel")
 
-      const completed = startJob(host, {
+      const completed = await startJob(host, {
         id: "browser-complete",
         description: "Browser completion lane",
       })
-      const local = startJob(host, { id: "browser-local", description: "Local cancellation lane" })
-      const secret = startJob(host, {
+      const local = await startJob(host, {
+        id: "browser-local",
+        description: "Local cancellation lane",
+      })
+      const secret = await startJob(host, {
         id: "browser-secret",
         description: "Other session secret lane",
         parent: OTHER_PARENT,
@@ -730,40 +766,46 @@ test(
       await assertWebAgreement(page, local, "Running")
       scenarios.push("multiple-subagents/parallel-status-ps-Web")
 
-      endJob(host, completed, "completed", "Browser completion injected exactly once")
+      await endJob(host, completed, "completed", "Browser completion injected exactly once")
       await assertHostAgreement(host, completed, "completed")
       await assertWebAgreement(page, completed, "Completed")
-      assert.equal(completed.job.notificationState, "injected")
-      assert.equal(completed.job.resultSummary, "Browser completion injected exactly once")
+      assert.equal(liveJob(host, completed).notificationState, "injected")
+      assert.equal(
+        liveJob(host, completed).resultSummary,
+        "Browser completion injected exactly once"
+      )
       const completedRevision = host.runtime.board.revision
-      endJob(host, completed, "completed", "Browser completion injected exactly once")
-      endJob(host, completed, "completed", "Browser completion injected exactly once")
+      await endJob(host, completed, "completed", "Browser completion injected exactly once")
+      await endJob(host, completed, "completed", "Browser completion injected exactly once")
       assert.equal(host.runtime.board.revision, completedRevision)
-      assert.equal(completed.job.notificationState, "injected")
+      await waitFor(
+        () => liveJob(host, completed).notificationState === "injected",
+        "completion injected acknowledgement"
+      )
       scenarios.push("completion-injected-once")
 
-      const descendant = startJob(host, {
+      const descendant = await startJob(host, {
         id: "browser-local-descendant",
         description: "Local descendant continuation lane",
         parent: "browser-local",
       })
       await cancelThroughWeb(page, host, local)
-      endJob(host, local, "aborted", "Local cancellation settled")
+      await endJob(host, local, "aborted", "Local cancellation settled")
       await assertHostAgreement(host, local, "cancelled")
       await assertWebAgreement(page, local, "Cancelled")
-      assert.equal(descendant.job.executionState, "running")
-      endJob(host, descendant, "completed", "Descendant completed independently")
+      assert.equal(liveJob(host, descendant).executionState, "running")
+      await endJob(host, descendant, "completed", "Descendant completed independently")
       await assertWebAgreement(page, descendant, "Completed")
       scenarios.push("local-cancellation/descendant-continues")
 
-      const external = startJob(host, {
+      const external = await startJob(host, {
         id: "browser-external",
         description: "External one-shot cancellation lane",
         provider: "external",
         local: false,
       })
       await cancelThroughWeb(page, host, external)
-      endJob(host, external, "aborted", "External one-shot cancellation settled")
+      await endJob(host, external, "aborted", "External one-shot cancellation settled")
       await assertHostAgreement(host, external, "cancelled")
       await assertWebAgreement(page, external, "Cancelled")
       scenarios.push("external-cancellation")
@@ -794,32 +836,32 @@ test(
       const researchQueueCreatedAt = readQueue(summary, researchSkill).created_at
       const hyperplanQueueCreatedAt = readQueue(summary, hyperplanSkill).created_at
 
-      const researchOne = startJob(host, {
+      const researchOne = await startJob(host, {
         id: "research-one",
         description: "deep-research evidence lane",
       })
-      const researchTwo = startJob(host, {
+      const researchTwo = await startJob(host, {
         id: "research-two",
         description: "deep-research gap-analysis lane",
       })
-      const criticOne = startJob(host, {
+      const criticOne = await startJob(host, {
         id: "critic-one",
         description: "hyperplan security critic",
       })
-      const criticTwo = startJob(host, {
+      const criticTwo = await startJob(host, {
         id: "critic-two",
         description: "hyperplan architecture critic",
       })
-      const criticThree = startJob(host, {
+      const criticThree = await startJob(host, {
         id: "critic-three",
         description: "hyperplan edge-case critic",
       })
       for (const lane of [researchOne, researchTwo, criticOne, criticTwo, criticThree]) {
         await assertWebAgreement(page, lane, "Running")
       }
-      endJob(host, researchOne, "completed", "Evidence validated")
-      endJob(host, criticOne, "completed", "Security critique complete")
-      endJob(host, criticTwo, "failed", "Architecture critique failed deterministically")
+      await endJob(host, researchOne, "completed", "Evidence validated")
+      await endJob(host, criticOne, "completed", "Security critique complete")
+      await endJob(host, criticTwo, "failed", "Architecture critique failed deterministically")
       runLoop(summary, researchSkill, [
         "complete",
         researchSkill,
@@ -894,11 +936,24 @@ test(
       const restored = host.runtime.board.get(completedId)
       assert.equal(restored.executionState, "completed")
       assert.equal(restored.notificationState, "injected")
-      assert.equal(host.runtime.board.get(researchTwo.job.id).executionState, "running")
-      assert.equal(host.runtime.board.get(criticThree.job.id).executionState, "running")
-      assert.equal(host.runtime.board.get(secret.job.id).executionState, "running")
-      const recoveredResearch = resumeOriginalLane(host, summary, researchTwo, researchSkill)
-      const recoveredHyperplan = resumeOriginalLane(host, summary, criticThree, hyperplanSkill)
+      // A host restart ends the host-spawned children; the tracker's native
+      // recovery closes their open turns as interrupted once reconciliation
+      // settles. Wait for that settled state instead of reading the transient
+      // pre-reconcile snapshot.
+      await waitFor(
+        () =>
+          host.runtime.board.get(researchTwo.job.id)?.executionState === "interrupted" &&
+          host.runtime.board.get(criticThree.job.id)?.executionState === "interrupted" &&
+          host.runtime.board.get(secret.job.id)?.executionState === "interrupted",
+        "host restart interruption"
+      )
+      const recoveredResearch = await resumeOriginalLane(host, summary, researchTwo, researchSkill)
+      const recoveredHyperplan = await resumeOriginalLane(
+        host,
+        summary,
+        criticThree,
+        hyperplanSkill
+      )
       await page.getByRole("button", { name: "OmAgents", exact: true }).click()
       await page.getByRole("heading", { name: "OmAgents Job Board", exact: true }).waitFor({
         state: "visible",
@@ -906,7 +961,7 @@ test(
       await page.getByRole("button", { name: "Reconnect", exact: true }).click()
       await assertWebAgreement(page, { job: restored, parent: PARENT }, "Completed")
       const restoredRevision = host.runtime.board.revision
-      endJob(
+      await endJob(
         host,
         { run: completed.run, job: restored, parent: PARENT },
         "completed",

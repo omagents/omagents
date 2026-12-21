@@ -16,6 +16,7 @@ import {
   DSH_STATE_PRESERVATION_NOTE,
   matchCommittedOutcomeIds,
 } from "./prompt.js"
+import { isAsyncBoardResult } from "./runtime.js"
 import type { DshJobBoard } from "./runtime.js"
 
 const CONTEXT_ASSEMBLY_ERROR = "ERR_DSH_CONTEXT_ASSEMBLY"
@@ -289,7 +290,20 @@ export function registerDshContext(
           if (!section) return
           try {
             const ids = matchCommittedOutcomeIds(board, session.id, section.text as string)
-            if (ids.length > 0) board.markInjected(ids)
+            if (ids.length === 0) {
+              clearCommitFailure()
+              return
+            }
+            // The shared Board answers over RPC; a service-backed mutation is
+            // asynchronous while an in-process Board is synchronous.
+            const marking = board.markInjected(ids)
+            if (isAsyncBoardResult(marking)) {
+              void Promise.resolve(marking).then(
+                () => clearCommitFailure(),
+                (error) => reportCommitFailure(error)
+              )
+              return
+            }
             clearCommitFailure()
           } catch (error) {
             reportCommitFailure(error)
@@ -307,7 +321,15 @@ export function registerDshContext(
       disposers.push(
         inner.on("agent/turn-stopping", ({ agent }) => {
           try {
-            board.acknowledgeInjected(agent.session.id)
+            const acknowledged = board.acknowledgeInjected(agent.session.id)
+            if (isAsyncBoardResult(acknowledged)) {
+              void Promise.resolve(acknowledged).catch((error) => {
+                report(
+                  "ERR_DSH_CONTEXT_ACKNOWLEDGEMENT",
+                  `Unable to acknowledge DSH parent outcomes: ${errorMessage(error)}`
+                )
+              })
+            }
           } catch (error) {
             report(
               "ERR_DSH_CONTEXT_ACKNOWLEDGEMENT",

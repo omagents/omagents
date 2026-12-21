@@ -1,5 +1,5 @@
 import type { Context } from "@deepseek-ai/cordis";
-import { createArtifactStore, resolveHostCapabilities } from "@omagents/core";
+import { resolveHostCapabilities } from "@omagents/core";
 import { type DshHealth, type HealthDiagnostic } from "./health.js";
 export interface DshJobLaunch {
     host: string;
@@ -52,8 +52,15 @@ export type DshRecoveryUpdate = {
 export interface DshJobBoard {
     readonly diagnostics: readonly HealthDiagnostic[];
     readonly revision: number;
-    readonly profileId?: string;
+    readonly profileId?: string | undefined;
     readonly mutationQueue?: unknown;
+    /**
+     * `false` means the shared Board Service is unavailable for this profile.
+     * Every read and mutation then fails closed instead of reporting an empty
+     * Board: there is no host-local in-memory Board behind an unavailable
+     * service.
+     */
+    readonly available?: boolean;
     now(): number;
     get(idOrAlias: string): DshJobRecord | undefined;
     list(options?: {
@@ -64,12 +71,12 @@ export interface DshJobBoard {
         revision: number;
         jobId?: string;
     }) => void): () => void;
-    registerLaunch(launch: DshJobLaunch): DshJobRecord;
-    bindHostTask?(binding: DshHostTaskBinding): DshJobRecord;
-    requestCancellation(idOrAlias: string): DshJobRecord | undefined;
-    markTerminal(idOrAlias: string, update: DshTerminalUpdate): DshJobRecord | undefined;
-    markInjected(ids: readonly string[]): void;
-    acknowledgeInjected(parentSessionId: string): void;
+    registerLaunch(launch: DshJobLaunch): DshBoardResult<DshJobRecord>;
+    bindHostTask?(binding: DshHostTaskBinding): DshBoardResult<DshJobRecord>;
+    requestCancellation(idOrAlias: string): DshBoardResult<DshJobRecord | undefined>;
+    markTerminal(idOrAlias: string, update: DshTerminalUpdate): DshBoardResult<DshJobRecord | undefined>;
+    markInjected(ids: readonly string[]): DshBoardResult<void>;
+    acknowledgeInjected(parentSessionId: string): DshBoardResult<void>;
     recordResult?(idOrAlias: string, result: unknown, options: {
         writer: unknown;
     }): Promise<DshJobRecord | undefined>;
@@ -83,16 +90,43 @@ export interface DshJobBoard {
     flush(): Promise<void>;
     close(): Promise<void>;
 }
-export type DshBoardCustody = "durable" | "inline" | "unsupported";
+/**
+ * A Board produced by the shared service answers over RPC, so its mutations are
+ * asynchronous, while an in-process Core Board answers synchronously. Adapters
+ * accept both instead of guessing from the host.
+ */
+export type DshBoardResult<T> = T | PromiseLike<T>;
+/** True when a Board mutation answered asynchronously and must be awaited. */
+export declare function isAsyncBoardResult<T>(value: DshBoardResult<T>): value is PromiseLike<T>;
+export type DshBoardCustody = "durable" | "unavailable" | "unsupported";
+export interface DshBoardServiceClient {
+    readonly durable: boolean;
+    readonly diagnostics: readonly HealthDiagnostic[];
+    readonly servicePid?: number;
+    readonly recovery?: {
+        requiresReconciliation?: boolean;
+    } | undefined;
+    dispose(): Promise<void>;
+}
 export interface DshRuntime {
     board: DshJobBoard;
     health: DshHealth;
     profileId: string;
     durable: boolean;
-    /** `unsupported` means a newer Core owns the file: reporting only, never writes. */
+    /**
+     * `durable` is the service-backed Board; `unavailable` means the service could
+     * not start or own the profile, so Board and Remote operations fail closed;
+     * `unsupported` means a newer Core owns the file and it is never written.
+     */
     boardCustody: DshBoardCustody;
     capabilities: ReturnType<typeof resolveHostCapabilities>;
-    artifacts?: ReturnType<typeof createArtifactStore>;
+    artifacts?: {
+        readArtifact: (input: Record<string, unknown>, invocation: unknown) => Promise<unknown>;
+        close?: () => Promise<void>;
+        [field: string]: unknown;
+    };
+    /** Live service connection, exposed for host diagnostics and tests. */
+    client?: DshBoardServiceClient;
     dispose(): Promise<void>;
 }
 /**
@@ -100,9 +134,10 @@ export interface DshRuntime {
  *
  * Registered as a monotonic `ctx.tools.guard()`: a guard has no allow result, so
  * no `tools/pre-execute` listener — whatever its order — can turn the refusal
- * back into permission. While custody is unsupported (a newer Core owns the
- * file), any call that would start a native child is denied before dispatch, so
- * the file is never used to admit, record, or replay a launch.
+ * back into permission. While custody is not durable (a newer Core owns the
+ * file, or the Board Service cannot serve this profile), any call that would
+ * start a native child is denied before dispatch, so a launch is never admitted
+ * without a durable Board behind it.
  */
 export declare function registerDshAdmissionGuard(ctx: Context, runtime: DshRuntime): () => void;
 export declare function createDshRuntime(ctx: Context): Promise<DshRuntime>;
