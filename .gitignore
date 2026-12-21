@@ -5,6 +5,7 @@ __pycache__/
 *.pyc
 *.tgz
 .omagents/
+.worktrees/
 .env
 
 
