@@ -60,6 +60,7 @@ const EXPECTED_CATALOG_IDS = [
 const EFFECTIVE_DESCRIPTION_TRIGGER = /^Use (?:when|for|only when)\b|\bTrigger\b/
 const EFFECTIVE_DESCRIPTION_MAX_UTF16_UNITS = 320
 const FIXED_NOT_FOR_REFERENCES = {
+  "superpowers:brainstorming": ["writing-plans"],
   "superpowers:systematic-debugging": ["diagnosing-superpowers"],
   "superpowers:diagnosing-superpowers": ["systematic-debugging"],
   "superpowers:writing-plans": ["brainstorming", "executing-plans", "subagent-driven-development"],
@@ -74,6 +75,7 @@ const FIXED_NOT_FOR_REFERENCES = {
   "omagents:remove-deadcode": ["refactor", "remove-ai-slops", "tech-debt-audit"],
   "omagents:remove-ai-slops": ["remove-deadcode", "refactor", "tech-debt-audit"],
   "omagents:markitdown-converter": ["officecli", "agents-python-tools"],
+  "omagents:officecli": ["markitdown-converter"],
   "omagents:agents-python-tools": ["officecli"],
   "omagents:pre-publish-review": ["verification-before-completion"],
 }
@@ -90,12 +92,14 @@ function effectiveDescriptionProblems(description) {
   return problems
 }
 
+const ALLOWED_SKILL_DOCUMENT_NAMES = new Set([
+  "SKILL.md",
+  ...SKILL_HOSTS.map((host) => `SKILL.${host}.md`),
+])
+
 function localeSkillDocumentSuffix(fileName) {
-  const match = /^SKILL\.([A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*)\.md$/.exec(fileName)
-  if (!match || SKILL_HOSTS.includes(match[1])) return undefined
-  const localeTag = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i
-  const languageName = /^(?:english|chinese|japanese|korean|turkish)$/i
-  return localeTag.test(match[1]) || languageName.test(match[1]) ? match[1] : undefined
+  if (ALLOWED_SKILL_DOCUMENT_NAMES.has(fileName)) return undefined
+  return /^SKILL\.(.+)\.md$/.exec(fileName)?.[1]
 }
 
 function collectSkillDocumentNames(directory, names = []) {
@@ -731,6 +735,15 @@ test("all 31 effective descriptions satisfy the lint on every host", () => {
 test("fixed Not for relationships survive effective discovery on every host", () => {
   for (const host of SKILL_HOSTS) {
     const definitions = listSkillDefinitions({ host })
+    const declaredIdentities = definitions
+      .filter((definition) => definition.description.includes("Not for "))
+      .map((definition) => `${definition.source}:${definition.id}`)
+      .sort()
+    assert.deepEqual(
+      Object.keys(FIXED_NOT_FOR_REFERENCES).sort(),
+      declaredIdentities,
+      `${host} fixed Not for map must cover every declared relationship`
+    )
     for (const [identity, references] of Object.entries(FIXED_NOT_FOR_REFERENCES)) {
       const [source, id] = identity.split(":")
       const definition = definitions.find((entry) => entry.source === source && entry.id === id)
@@ -789,6 +802,9 @@ test("Core and upstream skill resources contain no locale-suffixed documents or 
     "SKILL.pt-BR.md",
     "SKILL.english.md",
     "SKILL.chinese.md",
+    "SKILL.spanish.md",
+    "SKILL.german.md",
+    "SKILL.arbitrary.md",
   ]) {
     assert.ok(localeSkillDocumentSuffix(fileName), `${fileName} must be rejected`)
   }
