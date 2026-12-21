@@ -46,7 +46,7 @@
   },
   "devDependencies": {
     "ajv": "^8.20.0",
-    "playwright": "^1.66.0",
+    "playwright": "^1.66.1",
     "prettier": "^3.10.3",
     "typescript-language-server": "6.1.0",
     "typescript-v6": "npm:typescript@6.0.3",
