@@ -36,7 +36,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 npx @omagents/omagents-pi
 ```
 
-Restart the host after installation. `@omagents/core` is installed automatically as a dependency; **do not install it separately as a plugin**. The current release candidate aligns all five packages at **0.25.0**.
+Restart the host after installation. `@omagents/core` is installed automatically as a dependency; **do not install it separately as a plugin**. The current release candidate aligns all five packages at **0.25.1**.
 
 Python 3.11+ must be available on PATH for Python-backed skills. DSH requires Node.js `^24.22.3 || >=26.13.1` and DSH `>=0.3.0-rc.4 <0.3.1-0`. Pi requires Pi `>=1.10.0 <2`. The per-profile Board Service runs on the host's Node.js/Bun runtime; a packaged Bun host such as Pi uses its embedded Bun (`BUN_BE_BUN=1`), so the shared Board needs no separate Node.js or Bun installation.
 
