@@ -391,7 +391,7 @@ test("lifecycle evidence is the resolved host capability, fail closed", () => {
 
 test("skill and MCP evidence is versioned, bounded, and secret free", () => {
   const manifest = fingerprintRequestManifest({
-    skills: { version: "0.24.0", count: 31 },
+    skills: { version: "0.25.0", count: 31 },
     mcp: {
       servers: ["websearch", "agentmemory", "websearch"],
       headers: { Authorization: "Bearer sk-live-secret" },
@@ -401,7 +401,7 @@ test("skill and MCP evidence is versioned, bounded, and secret free", () => {
     apiKey: "sk-live-secret",
   })
 
-  assert.deepEqual(manifest.parts.skills, { version: "0.24.0", count: 31 })
+  assert.deepEqual(manifest.parts.skills, { version: "0.25.0", count: 31 })
   assert.deepEqual(manifest.parts.mcp, { servers: ["agentmemory", "websearch"] })
   assert.ok(!JSON.stringify(manifest).includes("sk-live-secret"))
   assert.ok(!JSON.stringify(manifest).includes("example.invalid"))
