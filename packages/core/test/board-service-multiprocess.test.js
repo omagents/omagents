@@ -122,8 +122,8 @@ test(
     // Both processes are durable clients of the same service generation. This is
     // the defect the Board Service exists to remove: the second host must never
     // degrade to an in-memory Board.
-    assert.equal(alphaReady.durable, true, alpha.stderr)
-    assert.equal(betaReady.durable, true, beta.stderr)
+    assert.equal(alphaReady.durable, true, JSON.stringify(alphaReady))
+    assert.equal(betaReady.durable, true, JSON.stringify(betaReady))
     assert.equal(alphaReady.persistence, "durable")
     assert.equal(betaReady.persistence, "durable")
     assert.equal(typeof alphaReady.serviceId, "string")

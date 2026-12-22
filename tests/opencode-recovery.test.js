@@ -4,6 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { importModule } from "./import-module.js"
+import { removeTempProfile } from "./remove-temp-profile.js"
 
 const ROOT = path.resolve(import.meta.dirname, "..")
 const PARALLEL_PATH = path.join(ROOT, "packages", "opencode", "src", "parallel.js")
@@ -22,12 +23,12 @@ function useTemporaryStorage(t) {
   const previousShell = process.env.SHELL
   process.env.XDG_DATA_HOME = directory
   process.env.SHELL = "omagents-test-shell"
-  t.after(() => {
+  t.after(async () => {
     if (previousDataHome === undefined) delete process.env.XDG_DATA_HOME
     else process.env.XDG_DATA_HOME = previousDataHome
     if (previousShell === undefined) delete process.env.SHELL
     else process.env.SHELL = previousShell
-    fs.rmSync(directory, { recursive: true, force: true })
+    await removeTempProfile(directory)
   })
   return path.join(directory, "opencode", "storage", "omagents", "job-board.json")
 }

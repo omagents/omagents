@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
+import { removeTempProfile } from "./remove-temp-profile.js"
 
 const ROOT = path.resolve(import.meta.dirname, "..")
 
@@ -22,13 +23,20 @@ test("V1 system prompt replaces every Superpowers docs root with docs", () => {
       await plugin.dispose?.();
       console.log(JSON.stringify(output.system));
     } finally {
-      fs.rmSync(storage, { recursive: true, force: true });
+      try {
+        const { stopBoardService } = await import("@omagents/core");
+        await stopBoardService({ profileRoot: storage });
+      } catch {}
+      try {
+        fs.rmSync(storage, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+      } catch {}
     }
   `
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
     cwd: ROOT,
     env: { ...process.env, SHELL: "omagents-test-shell" },
     encoding: "utf8",
+    timeout: 60_000,
   })
   assert.equal(result.status, 0, result.stderr)
   const lines = result.stdout.trim().split("\n")

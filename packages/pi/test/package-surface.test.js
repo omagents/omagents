@@ -37,7 +37,7 @@ test("Pi package declares one extension, installer, doctor, and an exact Core de
   assert.equal(pkg.peerDependencies.typebox, "*")
   assert.equal(pkg.engines.pi, ">=1.10.0 <2")
   assert.deepEqual(pkg.files, ["bin/", "src/", "README.md"])
-  assert.equal(pkg.scripts.test, "node --test test/*.test.js")
+  assert.equal(pkg.scripts.test, "node ../../scripts/run-tests-per-file.js test/*.test.js")
 })
 
 test("the published package never ships tests or generated caches", () => {

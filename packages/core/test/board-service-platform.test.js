@@ -4,11 +4,13 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 
+import { cleanupBoardServiceResidue } from "../src/board-service/files.js"
 import {
   acquireBoardServiceKernelLock,
   boardServiceKernelLockMechanism,
   BOARD_SERVICE_KERNEL_LOCK_MECHANISMS,
 } from "../src/board-service/kernel-lock.js"
+import { resolveBoardServicePaths } from "../src/board-service/paths.js"
 
 function makeLockPath(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-kernel-lock-"))
@@ -75,7 +77,9 @@ test("contention is classified from SQLITE_BUSY only, and other failures propaga
     Database: contended.Database,
   })
   assert.equal(loser.owned, false)
-  assert.equal(loser.mechanism, "fcntl")
+  // The fixture simulates a Linux host, so the assertion follows that input,
+  // not the platform running the test.
+  assert.equal(loser.mechanism, boardServiceKernelLockMechanism("linux"))
 
   const broken = Object.assign(new Error("disk I/O error"), { errcode: 10 })
   const failing = fakeDatabase({ beginError: broken })
@@ -113,7 +117,7 @@ test("a real lock file is held exclusively and released on demand", async (t) =>
   const lockPath = makeLockPath(t)
   const first = await acquireBoardServiceKernelLock({ lockPath })
   assert.equal(first.owned, true)
-  assert.equal(first.mechanism, "fcntl")
+  assert.equal(first.mechanism, boardServiceKernelLockMechanism(process.platform))
 
   const second = await acquireBoardServiceKernelLock({ lockPath })
   assert.equal(second.owned, false, "a live kernel lock must not be re-acquired")
@@ -122,4 +126,24 @@ test("a real lock file is held exclusively and released on demand", async (t) =>
   const third = await acquireBoardServiceKernelLock({ lockPath })
   assert.equal(third.owned, true, "releasing the kernel lock allows the next owner")
   await third.release()
+})
+
+test("residue cleanup never unlinks the lock journal or its WAL siblings", async () => {
+  const paths = resolveBoardServicePaths("/tmp/omagents-residue-probe")
+  const calls = []
+  const spy = {
+    mkdir: async () => {},
+    rm: async (target) => {
+      calls.push(target)
+    },
+    readdir: async () => [],
+  }
+  await cleanupBoardServiceResidue(paths, { fsImpl: spy })
+  // The caller owns the EXCLUSIVE transaction, so SQLite holds the journal
+  // open. Windows refuses the unlink (EBUSY) and on POSIX it detaches the inode
+  // so a later starter can lock a second, distinct file.
+  for (const target of calls) {
+    assert.doesNotMatch(target, /-journal$|-wal$|-shm$/, target)
+  }
+  assert.ok(calls.includes(paths.endpointPath))
 })

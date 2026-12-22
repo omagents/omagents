@@ -144,15 +144,15 @@ fails to load. Remove the plugin entry from `opencode.json` and restart to unins
 
 ## Troubleshooting
 
-| Symptom | Checks and action |
-| :--- | :--- |
-| Plugin does not load | Confirm the entry exists in the resolved `opencode.json` (`opencode plugin check`), and restart OpenCode. In the OmAgents source checkout the project-local plugin wins over an installed copy by design; only one copy activates. |
-| `/ps` reports "No background tasks" | Ask for the Board in the current session, or call `parallel_status`. `/ps` is scoped to the current session's retained records. |
-| A job stays `running` after restart | Reconciliation reads authoritative execution state; a job with no provable outcome remains active rather than claiming success. Inspect `parallel_status` details. |
-| Cancellation stays `cancelling` | Wait for host settlement. Local descendants continue unless cancelled separately. |
-| Wrong websearch tool is chosen | Keep the installer's `"websearch": false` default, or set it yourself, and restart. `--keep-websearch` intentionally keeps OpenCode's built-in tool. |
-| Installation or MCP diagnostics are needed | Run `omagents-doctor` (add `--json` for structured health output). The standalone doctor/health CLI is read-only and offline by default; no model-invocable diagnostic skill is required. |
-| Python-backed skill cannot run | Verify Python 3.11+ on PATH and follow the `agents-python-tools` skill. Only `jinja2` is automatic; optional tools are installed on demand. |
+| Symptom                                    | Checks and action                                                                                                                                                                                                                  |
+| :----------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plugin does not load                       | Confirm the entry exists in the resolved `opencode.json` (`opencode plugin check`), and restart OpenCode. In the OmAgents source checkout the project-local plugin wins over an installed copy by design; only one copy activates. |
+| `/ps` reports "No background tasks"        | Ask for the Board in the current session, or call `parallel_status`. `/ps` is scoped to the current session's retained records.                                                                                                    |
+| A job stays `running` after restart        | Reconciliation reads authoritative execution state; a job with no provable outcome remains active rather than claiming success. Inspect `parallel_status` details.                                                                 |
+| Cancellation stays `cancelling`            | Wait for host settlement. Local descendants continue unless cancelled separately.                                                                                                                                                  |
+| Wrong websearch tool is chosen             | Keep the installer's `"websearch": false` default, or set it yourself, and restart. `--keep-websearch` intentionally keeps OpenCode's built-in tool.                                                                               |
+| Installation or MCP diagnostics are needed | Run `omagents-doctor` (add `--json` for structured health output). The standalone doctor/health CLI is read-only and offline by default; no model-invocable diagnostic skill is required.                                          |
+| Python-backed skill cannot run             | Verify Python 3.11+ on PATH and follow the `agents-python-tools` skill. Only `jinja2` is automatic; optional tools are installed on demand.                                                                                        |
 
 ## Development and Verification
 
@@ -170,7 +170,7 @@ Verification history: the released 0.21.3 candidate passed local **Linux x64** f
 pack, packed-install, and browser gates, and the tag-triggered publish workflow reruns the complete
 release gate including browser verification with the default pinned **`chromium_headless_shell-1259`**
 on Ubuntu. The current Unreleased integrated delivery also passed every local gate on **Linux x64
-with Node v24.22.3 and the pinned `chromium_headless_shell-1259`**, including the real browser/Web UI
+with Node v24.22.3 and the pinned `chromium_headless_shell-1260`**, including the real browser/Web UI
 composition (`1 test / 1 pass / 0 fail`, all Host capability health records `ready`). Earlier blocked
 attempts on Node v24.14.0/Chromium 1255 are historical only; this result does not claim macOS or
 Windows browser verification.

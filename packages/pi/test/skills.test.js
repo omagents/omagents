@@ -9,6 +9,7 @@ import { runDoctor } from "@omagents/core/hooks/doctor.js"
 
 import { createPiDoctorAdapter } from "../bin/doctor.js"
 import { discoverPiSkillNames, materializePiSkills, piSkillDirectory } from "../src/skills.js"
+import { removePiTempProfile } from "./remove-temp-profile.js"
 
 const ROOT = path.resolve(import.meta.dirname, "..", "..", "..")
 const BRAINSTORMING_DESCRIPTION =
@@ -16,7 +17,7 @@ const BRAINSTORMING_DESCRIPTION =
 
 function makeConfigDir(t) {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-skills-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(configDir))
   return configDir
 }
 
@@ -283,7 +284,7 @@ test("materialized files are owner-only on POSIX", (t) => {
 
 test("discovers user and trusted-project skills that outrank the materialized catalog", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-discover-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(root))
   const home = path.join(root, "home")
   const configDir = path.join(root, "agent")
   const repo = path.join(root, "repo")

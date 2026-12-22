@@ -10,7 +10,11 @@ import { createInvocationContext } from "../authorization.js"
 import { inspectJobSnapshotVersion } from "../storage/json-job-store.js"
 import { UnsupportedJobSnapshotVersionError } from "../storage/schema.js"
 import { readJsonFile } from "./files.js"
-import { BOARD_SERVICE_PROTOCOL, resolveBoardServicePaths } from "./paths.js"
+import {
+  BOARD_SERVICE_LOOPBACK,
+  BOARD_SERVICE_PROTOCOL,
+  resolveBoardServicePaths,
+} from "./paths.js"
 import { createBoardServicePeer } from "./protocol.js"
 
 const serviceEntry = fileURLToPath(new URL("./process.js", import.meta.url))
@@ -22,6 +26,7 @@ const UNAVAILABLE_CODES = new Set([
   "EPIPE",
   "ETIMEDOUT",
   "ERR_BOARD_SERVICE_CLOSED",
+  "ERR_BOARD_SERVICE_TIMEOUT",
   "ERR_BOARD_SERVICE_UNAVAILABLE",
 ])
 
@@ -37,6 +42,47 @@ const START_BACKOFF_MS = Object.freeze([5, 10, 20, 40, 80, 120])
 // the kernel lock and be about to publish its endpoint. Exit evidence becomes
 // fatal only once the deadline expires with no service reachable.
 const START_SETTLE_MS = 250
+
+/**
+ * A failed service candidate is the only evidence of *why* a start failed, and
+ * `stdio: "ignore"` threw that evidence away. The candidate writes its bounded
+ * stderr into the profile's private service directory instead, and a start
+ * failure quotes the tail so the degraded diagnostic is diagnosable.
+ */
+const SERVICE_LOG_MAX_BYTES = 8192
+
+function serviceLogPath(paths) {
+  return path.join(paths.directory, "service.log")
+}
+
+function serviceLogTail(text, profileRoot, maxBytes = SERVICE_LOG_MAX_BYTES) {
+  const normalized = String(text ?? "")
+    .split(profileRoot)
+    .join("<profile>")
+    .trim()
+  if (normalized.length === 0) return ""
+  return Buffer.byteLength(normalized) > maxBytes
+    ? Buffer.from(normalized).subarray(-maxBytes).toString("utf8")
+    : normalized
+}
+
+async function readServiceLog(paths, profileRoot) {
+  try {
+    return serviceLogTail(await fs.readFile(serviceLogPath(paths), "utf8"), profileRoot)
+  } catch {
+    return ""
+  }
+}
+
+/** Test seam: the bounded, path-redacted log tail without file access. */
+export function boardServiceServiceLogTailForTest(text, profileRoot) {
+  return serviceLogTail(text, profileRoot)
+}
+
+async function serviceFailureDetail(paths, profileRoot) {
+  const tail = await readServiceLog(paths, profileRoot)
+  return tail.length === 0 ? "" : `\n${tail}`
+}
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -65,7 +111,10 @@ async function readEndpoint(paths) {
   const valid =
     endpoint?.protocol === BOARD_SERVICE_PROTOCOL &&
     endpoint?.profileId === paths.profileId &&
-    endpoint?.socketPath === paths.socketPath &&
+    endpoint?.host === BOARD_SERVICE_LOOPBACK &&
+    Number.isInteger(endpoint?.port) &&
+    endpoint.port > 0 &&
+    endpoint.port <= 65535 &&
     typeof endpoint?.serviceId === "string" &&
     Number.isInteger(endpoint?.pid) &&
     endpoint.pid > 0 &&
@@ -74,7 +123,7 @@ async function readEndpoint(paths) {
 }
 
 async function openPeer(endpoint, { onRequest, onNotification, onClose } = {}) {
-  const socket = net.createConnection(endpoint.socketPath)
+  const socket = net.createConnection({ host: endpoint.host, port: endpoint.port })
   let peer
   const connected = new Promise((resolve, reject) => {
     socket.once("connect", resolve)
@@ -106,7 +155,13 @@ async function request(endpoint, method, params, timeoutMs, { allowUnavailable =
   }
 }
 
-/** Connect first. Missing, stale, and refused endpoints are not liveness. */
+/**
+ * Connect first. Missing, stale, and refused endpoints are not liveness, and
+ * neither is a slow status reply: during a cold-start storm the first frames
+ * can take longer than one probe budget, and the caller's own bounded loop
+ * decides when waiting has gone on too long. That keeps a transient timeout a
+ * retry rather than a fatal start failure.
+ */
 export async function connectBoardService({ profileRoot, timeoutMs = 500 } = {}) {
   const paths = resolveBoardServicePaths(profileRoot)
   const endpoint = await readEndpoint(paths)
@@ -166,13 +221,25 @@ async function ensureFresh({
   let spawnFailure
   let candidateExit
   let child
+  let serviceLog
+  try {
+    await fs.mkdir(paths.directory, { recursive: true, mode: 0o700 })
+    serviceLog = await fs.open(serviceLogPath(paths), "a")
+  } catch (error) {
+    throw startFailure(
+      "ERR_BOARD_SERVICE_SPAWN_FAILED",
+      `Board Service log could not be opened: ${error?.message ?? String(error)}`,
+      { profileRoot: paths.profileRoot },
+      error
+    )
+  }
   try {
     child = spawnImpl(
       execPath,
       [serviceEntry, "--profile-root", paths.profileRoot, "--start-request-id", startRequestId],
       {
         detached: true,
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", serviceLog.fd],
         windowsHide: true,
         shell: false,
         env: childEnvironment,
@@ -186,6 +253,7 @@ async function ensureFresh({
       error
     )
   }
+  await serviceLog.close().catch(() => {})
   child.once?.("error", (error) => {
     spawnFailure = error
   })
@@ -231,7 +299,7 @@ async function ensureFresh({
       if (candidateExit.code !== 0) {
         throw startFailure(
           "ERR_BOARD_SERVICE_START_FAILED",
-          `Board Service candidate exited with code ${candidateExit.code}`,
+          `Board Service candidate exited with code ${candidateExit.code}${await serviceFailureDetail(paths, paths.profileRoot)}`,
           { profileRoot: paths.profileRoot, exitCode: candidateExit.code }
         )
       }
@@ -257,11 +325,16 @@ async function ensureFresh({
       reused: lastChance.startRequestId !== startRequestId,
     }
   }
-  throw startFailure("ERR_BOARD_SERVICE_START_TIMEOUT", "Board Service startup timed out", {
-    profileRoot: paths.profileRoot,
-    elapsedMs: Date.now() - startedAt,
-    candidateExited: candidateExit !== undefined,
-  })
+  const timeoutDetail = await serviceFailureDetail(paths, paths.profileRoot)
+  throw startFailure(
+    "ERR_BOARD_SERVICE_START_TIMEOUT",
+    `Board Service startup timed out${timeoutDetail}`,
+    {
+      profileRoot: paths.profileRoot,
+      elapsedMs: Date.now() - startedAt,
+      candidateExited: candidateExit !== undefined,
+    }
+  )
 }
 
 /**

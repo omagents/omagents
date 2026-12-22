@@ -42,11 +42,11 @@ export async function writeJsonFileAtomic(filePath, value) {
   }
 }
 
-async function removeTemporaryResidue(directory, targetPath) {
+async function removeTemporaryResidue(directory, targetPath, fsImpl = fs) {
   const prefix = `${path.basename(targetPath)}.`
   let entries
   try {
-    entries = await fs.readdir(directory)
+    entries = await fsImpl.readdir(directory)
   } catch (error) {
     if (error?.code === "ENOENT") return
     throw error
@@ -54,25 +54,26 @@ async function removeTemporaryResidue(directory, targetPath) {
   await Promise.all(
     entries
       .filter((entry) => entry.startsWith(prefix) && entry.endsWith(".tmp"))
-      .map((entry) => fs.rm(path.join(directory, entry), { force: true }))
+      .map((entry) => fsImpl.rm(path.join(directory, entry), { force: true }))
   )
 }
 
 /** Called only after the kernel lock is owned by this service process. */
-export async function cleanupBoardServiceResidue(paths, { platform = process.platform } = {}) {
-  await fs.mkdir(paths.directory, { recursive: true, mode: 0o700 })
-  await fs.rm(paths.endpointPath, { force: true })
-  if (platform !== "win32") await fs.rm(paths.socketPath, { force: true })
+export async function cleanupBoardServiceResidue(paths, { fsImpl = fs } = {}) {
+  await fsImpl.mkdir(paths.directory, { recursive: true, mode: 0o700 })
+  await fsImpl.rm(paths.endpointPath, { force: true })
 
   await Promise.all([
-    removeTemporaryResidue(paths.directory, paths.endpointPath),
-    removeTemporaryResidue(paths.directory, paths.lifecyclePath),
-    // Rollback-mode locking does not use WAL. These can only be crash residue
-    // once this process owns the exclusive transaction.
-    fs.rm(`${paths.lockPath}-journal`, { force: true }),
-    fs.rm(`${paths.lockPath}-wal`, { force: true }),
-    fs.rm(`${paths.lockPath}-shm`, { force: true }),
+    removeTemporaryResidue(paths.directory, paths.endpointPath, fsImpl),
+    removeTemporaryResidue(paths.directory, paths.lifecyclePath, fsImpl),
   ])
+
+  // Never unlink `service.lock-journal` (or its WAL siblings) here. The caller
+  // owns the EXCLUSIVE transaction, which means SQLite has the journal open:
+  // Windows refuses the unlink with EBUSY, and on POSIX the unlink detaches the
+  // inode from the path so a later starter opens a fresh file and can lock a
+  // second, distinct inode. Journal recovery is SQLite's job on the next open,
+  // and the acquisition PRAGMA already refuses a non-rollback journal mode.
 
   // Never unlink service.lock itself: another starter could open a new inode
   // and lock that instead, producing two owners. Its existence is deliberately

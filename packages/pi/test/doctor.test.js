@@ -7,6 +7,7 @@ import { test } from "node:test"
 
 import { runDoctor, runDoctorCli } from "@omagents/core/hooks/doctor.js"
 import { createPiDoctorAdapter } from "../bin/doctor.js"
+import { removePiTempProfile } from "./remove-temp-profile.js"
 
 const cliPath = path.resolve(import.meta.dirname, "../bin/doctor.js")
 
@@ -50,7 +51,7 @@ function writeDoctorSkill(root, directory, frontmatter) {
 
 test("Pi doctor reads registration and versioned skill cache without starting Pi", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(configDir))
   fs.writeFileSync(
     path.join(configDir, "settings.json"),
     JSON.stringify({ extensions: ["npm:@omagents/omagents-pi@1.0.0"] })
@@ -85,7 +86,7 @@ test("Pi doctor reads registration and versioned skill cache without starting Pi
 
 test("Pi doctor CLI rejects installer-only and unknown arguments", (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-cli-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(configDir))
   const result = spawnSync(process.execPath, [cliPath, "--install"], {
     cwd: configDir,
     env: { ...process.env, PI_CODING_AGENT_DIR: configDir },
@@ -106,7 +107,7 @@ test("Pi registration reads packages and rejects package-name and source lookali
     [{ packages: ["git:https://example.test/@omagents/omagents-pi"] }, "fail"],
   ]) {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-registration-"))
-    t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+    t.after(() => removePiTempProfile(configDir))
     fs.writeFileSync(path.join(configDir, "settings.json"), JSON.stringify(settings))
     const report = await runDoctor(
       createPiDoctorAdapter({
@@ -245,7 +246,7 @@ test("Pi doctor warns with sanitized shadow sources and preserves the installed-
 
 test("Pi installed skills include higher-priority user overrides and record their IDs", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-user-skills-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(configDir))
   fs.writeFileSync(
     path.join(configDir, "settings.json"),
     JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
@@ -278,7 +279,7 @@ test("Pi installed skills include higher-priority user overrides and record thei
 
 test("Pi trusted-project overrides count as installed and unknown trust is not_checked", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-project-skills-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(configDir))
   fs.writeFileSync(
     path.join(configDir, "settings.json"),
     JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
@@ -359,7 +360,7 @@ test("Pi doctor excludes untrusted project roots and invalid skill definitions",
 
 test("Pi MCP evidence applies global user configuration over resolved registrations", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-effective-mcp-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(configDir))
   fs.writeFileSync(
     path.join(configDir, "settings.json"),
     JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
@@ -409,7 +410,7 @@ test("Pi malformed enabled values and unsupported route types fail before probin
     { type: "websocket", url: "https://example.test/mcp" },
   ]) {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-strict-catalog-"))
-    t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+    t.after(() => removePiTempProfile(configDir))
     const server = localServerFixture(configDir)
     const routed =
       typeof definition.command === "string"
@@ -444,7 +445,7 @@ test("Pi malformed enabled values and unsupported route types fail before probin
 
 test("Pi disabled local stdio overrides never create a fixture process or method log", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-disabled-stdio-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(configDir))
   const server = localServerFixture(configDir)
   fs.writeFileSync(
     path.join(configDir, "settings.json"),
@@ -495,7 +496,7 @@ test("Pi enabled-only args-only and env-only project overrides preserve local ro
     ],
   ]) {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-local-overrides-"))
-    t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+    t.after(() => removePiTempProfile(configDir))
     const project = path.join(configDir, "project")
     fs.mkdirSync(path.join(project, ".pi"), { recursive: true })
     fs.writeFileSync(
@@ -535,7 +536,7 @@ test("Pi enabled-only args-only and env-only project overrides preserve local ro
 
 test("Pi end-to-end reports redact custom CLI and quoted diagnostic secrets", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-redaction-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(configDir))
   const secrets = ["pi-inline-secret", "pi-separated-secret", "pi-diagnostic-secret"]
   fs.writeFileSync(
     path.join(configDir, "settings.json"),
@@ -578,7 +579,7 @@ test("Pi end-to-end reports redact custom CLI and quoted diagnostic secrets", as
 for (const injected of [false, true]) {
   test(`Pi inactive registration withholds ${injected ? "injected" : "resolved"} MCP health and deep launches`, async (t) => {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-inactive-mcp-"))
-    t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+    t.after(() => removePiTempProfile(configDir))
     const server = localServerFixture(configDir)
     const settingsPath = path.join(configDir, "settings.json")
     fs.writeFileSync(settingsPath, JSON.stringify({ packages: [] }))
@@ -647,7 +648,7 @@ for (const injected of [false, true]) {
 
 test("Pi doctor preserves the host's canonical degraded evidence", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-runtime-health-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(configDir))
   fs.writeFileSync(
     path.join(configDir, "settings.json"),
     JSON.stringify({ packages: ["npm:@omagents/omagents-pi@1.0.0"] })
@@ -694,7 +695,7 @@ test("Pi doctor preserves the host's canonical degraded evidence", async (t) => 
 
 test("Pi inactive injected empty MCP configuration remains informational", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-inactive-empty-mcp-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(configDir))
   fs.writeFileSync(path.join(configDir, "settings.json"), JSON.stringify({ packages: [] }))
   let deepCalls = 0
   const report = await runDoctor(
@@ -749,7 +750,7 @@ for (const [label, packageEntry] of [
 ]) {
   test(`Pi ${label} does not count as active package registration`, async (t) => {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-filtered-package-"))
-    t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+    t.after(() => removePiTempProfile(configDir))
     const server = localServerFixture(configDir)
     fs.writeFileSync(
       path.join(configDir, "settings.json"),

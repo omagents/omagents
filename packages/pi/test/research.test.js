@@ -9,6 +9,7 @@ import * as core from "@omagents/core"
 
 import { createPiBoard } from "../src/board.js"
 import { createPiResearch } from "../src/research.js"
+import { removePiTempProfile } from "./remove-temp-profile.js"
 
 const PARENT = "parent-research"
 const PINNED_READS = core.supportsPinnedResearchReads?.() !== false
@@ -193,7 +194,7 @@ pinnedTest(
   async (t) => {
     const configDir = makeConfigDir(t)
     const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-")))
-    t.after(() => fs.rmSync(project, { recursive: true, force: true }))
+    t.after(() => removePiTempProfile(project))
     const runner = createFakeRunner()
     const piBoard = await createPiBoard({ core, configDir, runner })
     const engine = fakeResearchEngine()
@@ -307,7 +308,7 @@ pinnedTest(
 pinnedTest("Pi rejects a default or project-root research workspace", async (t) => {
   const configDir = makeConfigDir(t)
   const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-")))
-  t.after(() => fs.rmSync(project, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(project))
   const piBoard = await createPiBoard({ core, configDir, runner: createFakeRunner() })
   const research = createPiResearch({
     core,
@@ -348,7 +349,7 @@ pinnedTest("a real Python run reconciles a Pi terminal failure into generation 2
   )
   const configDir = makeConfigDir(t)
   const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-")))
-  t.after(() => fs.rmSync(project, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(project))
   const runner = createFakeRunner()
   const piBoard = await createPiBoard({ core, configDir, runner })
   const engine = core.createPythonResearchEngine({

@@ -230,6 +230,7 @@ test("release integrity has behavioral fault-injection evidence and passes its f
   const result = spawnSync(process.execPath, ["--test", "tests/release-workflow.test.js"], {
     cwd: ROOT,
     encoding: "utf8",
+    timeout: 120_000,
     env: { ...process.env, OMAGENTS_GOVERNANCE_NESTED: "1" },
   })
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)

@@ -17,6 +17,26 @@ service refuses instead of pretending to be safe.
 `packages/core/src/board-service/kernel-lock.js` is the authoritative table;
 `boardServiceKernelLockMechanism()` is the only place a platform is mapped.
 
+## Transport
+
+The service listens on **loopback TCP only** (`127.0.0.1`) and publishes the
+kernel-assigned port, service id, pid, and a 32-byte token in the profile's
+`omagents/board-service/endpoint.json` (directory mode `0700`, file mode
+`0600`, atomic replace). There is no Unix socket path and no Windows named pipe:
+both behaved differently across hosts (path length, pipe-handle lifetime), while
+a loopback listener has identical semantics on Linux, macOS, and Windows. Port
+`0` also means two profiles cannot collide and a stale endpoint cannot hold a
+live port.
+
+A loopback listener is reachable by every local process regardless of the
+endpoint directory mode, so the service checks the peer address before reading
+any frame (`isBoardServiceLoopbackAddress`, accepting only `127.0.0.1`, `::1`,
+and `::ffff:127.0.0.1`) and every request still carries the profile id and
+token. The kernel lock, not the endpoint, remains the single-owner authority.
+The trade-off is that an environment whose policy blocks loopback listeners
+(for example a locked-down Windows firewall profile) cannot use the service and
+degrades through the documented unavailable path instead of writing locally.
+
 ## Why a lock file is not a lock
 
 The lock anchor file (`service.lock`) is deliberately **never unlinked while

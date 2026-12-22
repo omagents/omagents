@@ -603,7 +603,11 @@ await entry.fiber.await()
 const runtime = entry.fiber.ctx.omagents ?? root.get("omagents")
 assert.ok(runtime)
 assert.equal(runtime.health.host.status, "ready")
-assert.equal(runtime.health.persistence.status, "ready")
+assert.equal(
+  runtime.health.persistence.status,
+  "ready",
+  JSON.stringify(runtime.health.persistence)
+)
 await new Promise((resolve) => setImmediate(resolve))
 assert.deepEqual(skillProviders.map((provider) => provider.name).sort(), ["omagents", "superpowers"])
 const listedSkills = []

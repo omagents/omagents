@@ -189,6 +189,7 @@ export const EVIDENCE_FINGERPRINT_ENTRIES = Object.freeze([
   "scripts/release-lease.js",
   "scripts/release-utils.js",
   "scripts/reproducible-dist.js",
+  "scripts/run-tests-per-file.js",
   "scripts/set-release-version.js",
   "scripts/test-browser.js",
   "scripts/test-packed-installs.js",

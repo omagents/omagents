@@ -4,6 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
+import { removeTempProfile } from "./remove-temp-profile.js"
 
 const ROOT = path.resolve(import.meta.dirname, "..")
 const RUNNER = path.join(ROOT, "evals", "lifecycle", "runner.js")
@@ -16,7 +17,10 @@ async function lifecycle() {
 
 function makeOutput(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-lifecycle-eval-"))
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  // A sample leaves the Board Service it started behind, and that service owns
+  // files inside this directory: Windows refuses to delete them (EPERM) and
+  // macOS can report ENOTEMPTY. Stop the services first, then remove.
+  t.after(() => removeTempProfile(directory))
   return directory
 }
 
