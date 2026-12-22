@@ -394,7 +394,7 @@ export const SURFACE_BASELINE = {
         },
         files: ["README.md", "bin/", "src/"],
         dependencies: {
-          "@omagents/core": "0.24.0",
+          "@omagents/core": "0.25.0",
         },
         peerDependencies: {},
       },
@@ -413,7 +413,7 @@ export const SURFACE_BASELINE = {
         },
         files: ["README.md", "bin/", "src/"],
         dependencies: {
-          "@omagents/core": "0.24.0",
+          "@omagents/core": "0.25.0",
         },
         peerDependencies: {},
       },
@@ -510,7 +510,7 @@ export const SURFACE_BASELINE = {
           "@deepseek-ai/dsh-subagent": "0.3.0-rc.4",
           "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
           "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.4",
-          "@omagents/core": "0.24.0",
+          "@omagents/core": "0.25.0",
           zod: "4.6.6",
         },
         peerDependencies: {},
@@ -530,7 +530,7 @@ export const SURFACE_BASELINE = {
         },
         files: ["README.md", "bin/", "src/"],
         dependencies: {
-          "@omagents/core": "0.24.0",
+          "@omagents/core": "0.25.0",
         },
         peerDependencies: {
           "@earendil-works/pi-coding-agent": "*",
@@ -875,7 +875,7 @@ export const SUPPLY_CHAIN_BASELINE = {
       evidence: "npm audit --omit=dev --json on 2026-12-21; direct locked package state only",
     },
     "@omagents/core": {
-      version: "0.24.0",
+      version: "0.25.0",
       advisoryState: "internal",
       advisories: [],
       evidence: "workspace source and release fingerprints; not an external advisory claim",
