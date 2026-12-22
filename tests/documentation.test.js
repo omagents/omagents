@@ -81,7 +81,7 @@ test("every README language has exactly the approved host installation surface",
     assert.doesNotMatch(text, /npx\s+@omagents\/omagents\s+codex\b/, file)
     assert.doesNotMatch(text, /npx\s+@omagents\/omagents\s+opencode\b/, file)
     assert.ok(text.includes("@omagents/core"), `${file} must identify the shared Core package`)
-    assert.ok(text.includes("0.24.0"), `${file} must identify the aligned release candidate`)
+    assert.ok(text.includes("0.25.0"), `${file} must identify the aligned release candidate`)
   }
 })
 
@@ -1054,11 +1054,11 @@ test("public-rollout guard rejects spaced Durable V2 claims only in candidate sc
 test("release guidance keeps five versions aligned and publishes Core before sequential hosts", () => {
   assert.deepEqual(
     PACKAGE_MANIFESTS.map((file) => readJson(file).version),
-    ["0.24.0", "0.24.0", "0.24.0", "0.24.0", "0.24.0"]
+    ["0.25.0", "0.25.0", "0.25.0", "0.25.0", "0.25.0"]
   )
   for (const file of HOST_MANIFESTS) {
     const pkg = readJson(file)
-    assert.equal(pkg.dependencies["@omagents/core"], "0.24.0", file)
+    assert.equal(pkg.dependencies["@omagents/core"], "0.25.0", file)
     for (const otherHost of PACKAGE_NAMES.slice(1)) {
       assert.equal(
         pkg.dependencies[otherHost],
