@@ -83,6 +83,7 @@ Unknown project trust remains `not_checked`; untrusted roots and invalid definit
   read-only in `recovery_required` until an operator confirms a quiescent maintenance
   window with every writer stopped and explicitly clears the tenure. Deleting only
   `job-board.lock` never restores durability.
+- The Board Service child runs under a resolved JavaScript runtime: packaged Pi uses its embedded Bun through `BUN_BE_BUN=1`, so the Board needs no separate Node.js or Bun installation; `OMAGENTS_NODE`, a current node/bun executable, or `node`/`bun` on `PATH` are fallbacks, and a missing runtime maps to `ERR_PI_BOARD_UNWRITABLE`.
 - Restart reconciliation marks unfinished jobs `interrupted` with a `HOST_RESTARTED`
   diagnostic, and only the lock owner performs it.
 - Pi has no acknowledgement boundary. New outcomes become `injected` only; the adapter

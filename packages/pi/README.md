@@ -209,7 +209,9 @@ startup reconciliation never auto-wake. Wake acceptance is not acknowledgement.
   second Pi started while the first is still flushing or shutting down becomes the durable owner
   instead of degrading. When the service cannot start or own the profile, Pi keeps only an
   instance-local, non-durable Board and reports it through the footer chip and `/ps` instead of
-  printing at startup.
+  printing at startup. The service child uses Pi's embedded Bun (`BUN_BE_BUN=1`) when Pi is
+  packaged, so the Board needs no separate Node.js or Bun installation; `OMAGENTS_NODE`, a current
+  node/bun executable, and `node`/`bun` on `PATH` are fallbacks.
 - A parent restart reconciles unfinished jobs to `interrupted`; OmAgents never
   reattaches to an old process or infers success.
 - Terminal outcomes are injected once and marked `injected`. Pi has no

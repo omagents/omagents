@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { spawn } from "node:child_process"
+import { existsSync as defaultExists } from "node:fs"
 import fs from "node:fs/promises"
 import net from "node:net"
 import path from "node:path"
@@ -19,6 +20,48 @@ import { createBoardServicePeer } from "./protocol.js"
 
 const serviceEntry = fileURLToPath(new URL("./process.js", import.meta.url))
 const pendingStarts = new Map()
+const JS_RUNTIME_BASENAMES = /^(node|nodejs|bun)(\.exe)?$/i
+
+/**
+ * The Board Service is a JavaScript entry, not a host application. A packaged
+ * Bun host such as Pi reports its own executable in `process.execPath`, so
+ * spawning that path turns the service arguments into host CLI arguments and
+ * the service never starts (the host logs "Unknown options"). Resolve an actual
+ * JavaScript runtime: an explicit `OMAGENTS_NODE` override, a current
+ * node/bun executable, the embedded Bun runtime of a compiled Bun application
+ * (`BUN_BE_BUN=1` makes that executable behave as the Bun CLI), or node/bun on
+ * PATH. Returning the runtime's extra environment keeps the caller's
+ * restricted-environment contract explicit.
+ */
+export function resolveBoardServiceRuntime({
+  env = process.env,
+  execPath = process.execPath,
+  platform = process.platform,
+  exists = defaultExists,
+  versions = process.versions,
+} = {}) {
+  const override = env.OMAGENTS_NODE
+  if (typeof override === "string" && override.trim() && exists(override)) {
+    return { command: path.resolve(override), env: {} }
+  }
+  if (exists(execPath) && JS_RUNTIME_BASENAMES.test(path.basename(execPath))) {
+    return { command: execPath, env: {} }
+  }
+  if (versions?.bun && exists(execPath)) {
+    return { command: execPath, env: { BUN_BE_BUN: "1" } }
+  }
+  const separator = platform === "win32" ? ";" : path.delimiter
+  const names = platform === "win32" ? ["node.exe", "bun.exe"] : ["node", "bun"]
+  const searchPath = env.PATH ?? env.Path ?? ""
+  for (const dir of String(searchPath).split(separator)) {
+    if (!dir) continue
+    for (const name of names) {
+      const candidate = path.join(dir, name)
+      if (exists(candidate)) return { command: candidate, env: {} }
+    }
+  }
+  return undefined
+}
 const UNAVAILABLE_CODES = new Set([
   "ENOENT",
   "ECONNREFUSED",
@@ -201,7 +244,7 @@ async function ensureFresh({
   profileRoot,
   timeoutMs,
   spawnImpl,
-  execPath,
+  runtime,
   env,
   backoffMs = START_BACKOFF_MS,
 }) {
@@ -209,13 +252,18 @@ async function ensureFresh({
   const startRequestId = randomUUID()
   // The service is a trusted OmAgents child, so it receives the explicit
   // operator/runtime controls the service runtime documents. Every other
-  // inherited variable stays stripped by the allowlist.
+  // inherited variable stays stripped by the allowlist; `BUN_BE_BUN` is set
+  // only when the resolver selected the host's embedded Bun runtime.
+  const baseEnv = Object.fromEntries(
+    Object.entries(env).filter(([name]) => name.toUpperCase() !== "BUN_BE_BUN")
+  )
   const childEnvironment = buildRestrictedEnv({
-    base: env,
+    base: { ...baseEnv, ...runtime.env },
     allow: [
       "OMAGENTS_PROFILE_MAINTENANCE_WINDOW",
       "OMAGENTS_BOARD_SERVICE_IDLE_MS",
       "OMAGENTS_SERVICE_PYTHON",
+      "BUN_BE_BUN",
     ],
   }).env
   let spawnFailure
@@ -235,7 +283,7 @@ async function ensureFresh({
   }
   try {
     child = spawnImpl(
-      execPath,
+      runtime.command,
       [serviceEntry, "--profile-root", paths.profileRoot, "--start-request-id", startRequestId],
       {
         detached: true,
@@ -246,6 +294,7 @@ async function ensureFresh({
       }
     )
   } catch (error) {
+    await serviceLog.close().catch(() => {})
     throw startFailure(
       "ERR_BOARD_SERVICE_SPAWN_FAILED",
       `Board Service candidate could not start: ${error?.message ?? String(error)}`,
@@ -350,6 +399,9 @@ export function ensureBoardService({
   spawnImpl = spawn,
   execPath = process.execPath,
   env = process.env,
+  platform = process.platform,
+  exists = defaultExists,
+  versions = process.versions,
   backoffMs = START_BACKOFF_MS,
 } = {}) {
   const paths = resolveBoardServicePaths(profileRoot)
@@ -360,11 +412,19 @@ export function ensureBoardService({
     try {
       const connected = await connectBoardService({ profileRoot: paths.profileRoot })
       if (connected) return { ...connected, started: false, reused: true }
+      const runtime = resolveBoardServiceRuntime({ env, execPath, platform, exists, versions })
+      if (!runtime) {
+        throw startFailure(
+          "ERR_BOARD_SERVICE_RUNTIME_UNAVAILABLE",
+          "No JavaScript runtime is available to start the Board Service; use a Node.js or Bun host runtime or set OMAGENTS_NODE",
+          { profileRoot: paths.profileRoot }
+        )
+      }
       return await ensureFresh({
         profileRoot: paths.profileRoot,
         timeoutMs,
         spawnImpl,
-        execPath,
+        runtime,
         env,
         backoffMs,
       })

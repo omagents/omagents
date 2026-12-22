@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **The Board Service no longer fails to start on a packaged Pi:** `createBoardServiceClient()` spawned the service entry with `process.execPath`, which on a compiled Bun host such as Pi is the Pi executable itself, so Pi rejected `--profile-root`/`--start-request-id` and every Pi session fell back to an in-memory Board. `resolveBoardServiceRuntime()` now selects `OMAGENTS_NODE`, a current `node`/`bun` executable, the host's embedded Bun via `BUN_BE_BUN=1` (no separate Node.js or Bun installation needed on packaged Pi), or `node`/`bun` on `PATH`; a missing runtime is the typed `ERR_BOARD_SERVICE_RUNTIME_UNAVAILABLE` failure instead of a decoy spawn. `BUN_BE_BUN` is injected only through the restricted-environment allowlist for that child.
+
 ## [0.25.0] - 2026-12-22
 
 ### Changed

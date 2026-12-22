@@ -19,6 +19,7 @@ import {
   isBoardServiceLoopbackAddress,
   pendingBoardServiceStarts,
   resolveBoardServicePaths,
+  resolveBoardServiceRuntime,
   stopBoardService,
 } from "../src/board-service/index.js"
 
@@ -291,6 +292,142 @@ test("a start failure is bounded and reports a typed code", { timeout: 20000 }, 
   assert.equal(recovered.started, true)
   assert.equal(recovered.board, "durable")
 })
+
+test("Board Service runtime resolution prefers embedded Bun and falls back without external software", () => {
+  const separator = process.platform === "win32" ? ";" : ":"
+  const piBinary = path.join("/usr/lib/pi-coding-agent", "pi")
+  const nodeBinary = path.join("/usr/bin", process.platform === "win32" ? "node.exe" : "node")
+  const bunBinary = path.join("/opt/bun/bin", process.platform === "win32" ? "bun.exe" : "bun")
+  const customNode = path.join("/custom", "node")
+
+  // A packaged Bun host embeds its runtime; the embedded runtime wins over any
+  // external Node installation, so the service needs no separate install.
+  assert.deepEqual(
+    resolveBoardServiceRuntime({
+      execPath: piBinary,
+      platform: "linux",
+      env: { PATH: "/usr/bin", OMAGENTS_NODE: customNode },
+      versions: { bun: "1.4.4" },
+      exists: (candidate) => [piBinary, nodeBinary, customNode].includes(candidate),
+    }),
+    { command: customNode, env: {} }
+  )
+  assert.deepEqual(
+    resolveBoardServiceRuntime({
+      execPath: piBinary,
+      platform: process.platform,
+      env: { PATH: "/usr/bin" },
+      versions: { bun: "1.4.4" },
+      exists: (candidate) => [piBinary, nodeBinary].includes(candidate),
+    }),
+    { command: piBinary, env: { BUN_BE_BUN: "1" } }
+  )
+
+  // A current node/bun executable runs the service entry directly.
+  assert.deepEqual(
+    resolveBoardServiceRuntime({
+      execPath: nodeBinary,
+      platform: process.platform,
+      env: { PATH: "" },
+      versions: {},
+      exists: (candidate) => candidate === nodeBinary,
+    }),
+    { command: nodeBinary, env: {} }
+  )
+  assert.deepEqual(
+    resolveBoardServiceRuntime({
+      execPath: bunBinary,
+      platform: process.platform,
+      env: { PATH: "" },
+      versions: { bun: "1.4.4" },
+      exists: (candidate) => candidate === bunBinary,
+    }),
+    { command: bunBinary, env: {} }
+  )
+
+  // PATH fallback accepts either Node or Bun.
+  assert.deepEqual(
+    resolveBoardServiceRuntime({
+      execPath: "/usr/lib/host/launcher",
+      platform: process.platform,
+      env: {
+        PATH: ["/missing", path.dirname(nodeBinary), path.dirname(bunBinary)].join(separator),
+      },
+      versions: {},
+      exists: (candidate) => [nodeBinary, bunBinary].includes(candidate),
+    }),
+    { command: nodeBinary, env: {} }
+  )
+  assert.deepEqual(
+    resolveBoardServiceRuntime({
+      execPath: "/usr/lib/host/launcher",
+      platform: process.platform,
+      env: { PATH: [path.dirname(bunBinary), path.dirname(nodeBinary)].join(separator) },
+      versions: {},
+      exists: (candidate) => candidate === bunBinary,
+    }),
+    { command: bunBinary, env: {} }
+  )
+  assert.equal(
+    resolveBoardServiceRuntime({
+      execPath: "/usr/lib/host/launcher",
+      platform: process.platform,
+      env: { PATH: "" },
+      versions: {},
+      exists: () => false,
+    }),
+    undefined
+  )
+})
+
+test(
+  "a host without any JavaScript runtime fails the start with a typed code",
+  { timeout: 20000 },
+  async (t) => {
+    const profile = makeProfile(t)
+    await assert.rejects(
+      ensureBoardService({
+        profileRoot: profile.profileRoot,
+        execPath: "/usr/lib/host/launcher",
+        env: { PATH: "" },
+        versions: {},
+        exists: () => false,
+        spawnImpl: () => {
+          throw new Error("must not spawn")
+        },
+      }),
+      (error) => error.code === "ERR_BOARD_SERVICE_RUNTIME_UNAVAILABLE"
+    )
+    assert.equal(pendingBoardServiceStarts(), 0)
+  }
+)
+
+test(
+  "the embedded Bun runtime is passed to the service child through BUN_BE_BUN",
+  { timeout: 20000 },
+  async (t) => {
+    const profile = makeProfile(t)
+    const piBinary = path.join("/usr/lib/pi-coding-agent", "pi")
+    let captured
+    await assert.rejects(
+      ensureBoardService({
+        profileRoot: profile.profileRoot,
+        execPath: piBinary,
+        env: { PATH: "", BUN_BE_BUN: "0" },
+        versions: { bun: "1.4.4" },
+        exists: (candidate) => candidate === piBinary,
+        spawnImpl: (command, args, options) => {
+          captured = { command, args, env: options.env }
+          throw new Error("stop after capture")
+        },
+      }),
+      (error) => error.code === "ERR_BOARD_SERVICE_SPAWN_FAILED"
+    )
+    assert.equal(captured.command, piBinary)
+    assert.equal(captured.env.BUN_BE_BUN, "1")
+    assert.deepEqual(captured.args.slice(1, 3), ["--profile-root", profile.profileRoot])
+  }
+)
 
 test("the service is an ordinary user child without a system service manager", async () => {
   const sourceFiles = fs.readdirSync(serviceSourceDirectory).filter((name) => name.endsWith(".js"))

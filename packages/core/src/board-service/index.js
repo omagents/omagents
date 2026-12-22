@@ -5,6 +5,7 @@ export {
   createBoardServiceClient,
   ensureBoardService,
   pendingBoardServiceStarts,
+  resolveBoardServiceRuntime,
   stopBoardService,
 } from "./client.js"
 export { acquireBoardServiceKernelLock } from "./kernel-lock.js"
