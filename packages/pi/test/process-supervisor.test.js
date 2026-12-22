@@ -7,6 +7,8 @@ import { PassThrough } from "node:stream"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 
+import { removePiTempProfile } from "./remove-temp-profile.js"
+
 import {
   createGroupTerminator,
   createProcessSupervisor,
@@ -597,7 +599,7 @@ test("a lost parent IPC makes the live leader kill its own group", async (t) => 
     return
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-supervisor-"))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(dir))
   const pidFile = path.join(dir, "child.pid")
 
   const supervisor = createProcessSupervisor({

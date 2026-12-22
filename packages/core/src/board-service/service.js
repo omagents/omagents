@@ -6,8 +6,10 @@ import net from "node:net"
 import { cleanupBoardServiceResidue, readJsonFile, writeJsonFileAtomic } from "./files.js"
 import { acquireBoardServiceKernelLock } from "./kernel-lock.js"
 import {
+  BOARD_SERVICE_LOOPBACK,
   BOARD_SERVICE_PROTOCOL,
   BOARD_SERVICE_SCHEMA_VERSION,
+  isBoardServiceLoopbackAddress,
   resolveBoardServicePaths,
 } from "./paths.js"
 import { createBoardServicePeer } from "./protocol.js"
@@ -24,7 +26,7 @@ export async function runBoardService({
   startRequestId = "",
   platform = process.platform,
 } = {}) {
-  const paths = resolveBoardServicePaths(profileRoot, { platform })
+  const paths = resolveBoardServicePaths(profileRoot)
   const lock = await acquireBoardServiceKernelLock({ lockPath: paths.lockPath, platform })
   if (!lock.owned) return { status: "not_owner" }
 
@@ -54,7 +56,7 @@ export async function runBoardService({
 
   let server
   try {
-    await cleanupBoardServiceResidue(paths, { platform })
+    await cleanupBoardServiceResidue(paths)
     runtime = await createBoardServiceRuntime({ profileRoot: paths.profileRoot, recovery })
     if (!runtime.board) status.mutationAdmission = "recovery_required"
     status.board = runtime.board ? "durable" : "unavailable"
@@ -77,6 +79,13 @@ export async function runBoardService({
     const connections = new Set()
     let requestShutdown = () => {}
     server = net.createServer((socket) => {
+      // The endpoint is published in a 0700 directory, but a listener on
+      // loopback is reachable by every local process regardless of that mode.
+      // Reject anything that is not a loopback peer before reading a frame.
+      if (!isBoardServiceLoopbackAddress(socket.remoteAddress)) {
+        socket.destroy()
+        return
+      }
       const writers = new Map()
       let subscribed = false
       const peer = createBoardServicePeer(socket, {
@@ -162,7 +171,6 @@ export async function runBoardService({
             failure ??= error
           }
           await fs.rm(paths.endpointPath, { force: true }).catch(() => {})
-          if (platform !== "win32") await fs.rm(paths.socketPath, { force: true }).catch(() => {})
           try {
             await lock.release()
           } catch (error) {
@@ -182,16 +190,23 @@ export async function runBoardService({
     await new Promise((resolve, reject) => {
       const onError = (error) => reject(error)
       server.once("error", onError)
-      server.listen(paths.socketPath, () => {
+      // Port 0 lets the kernel pick a free loopback port, so two profiles never
+      // collide and a stale endpoint cannot steal a live port.
+      server.listen(0, BOARD_SERVICE_LOOPBACK, () => {
         server.off("error", onError)
         resolve()
       })
     })
-    if (platform !== "win32") await fs.chmod(paths.socketPath, 0o600)
+    const address = server.address()
+    const port = typeof address === "object" && address !== null ? address.port : 0
+    if (!Number.isInteger(port) || port <= 0) {
+      throw new Error("The Board Service did not obtain a loopback port")
+    }
 
     await writeJsonFileAtomic(paths.endpointPath, {
       ...status,
-      socketPath: paths.socketPath,
+      host: BOARD_SERVICE_LOOPBACK,
+      port,
       token,
     })
 
@@ -227,7 +242,6 @@ export async function runBoardService({
     // on the next attempt. No Board effect is reclassified or retried here.
     await runtime?.close().catch(() => {})
     await fs.rm(paths.endpointPath, { force: true }).catch(() => {})
-    if (platform !== "win32") await fs.rm(paths.socketPath, { force: true }).catch(() => {})
     await lock.release().catch(() => {})
     throw error
   }

@@ -14,6 +14,7 @@ import {
 } from "@omagents/core"
 import { createDurableV2Controller } from "../packages/opencode/src/durable-v2/controller.js"
 import { hashRequestMessage } from "../packages/opencode/src/durable-v2/request-proof.js"
+import { removeTempProfile } from "./remove-temp-profile.js"
 
 let freshModuleId = 0
 function importFreshModule(filePath) {
@@ -75,7 +76,7 @@ function makeFakeV2Context(t, options = {}) {
   const storageDirectory =
     options.storageDirectory ?? fs.mkdtempSync(path.join(os.tmpdir(), "omagents-v2-test-"))
   if (!options.storageDirectory) {
-    t.after(() => fs.rmSync(storageDirectory, { recursive: true, force: true }))
+    t.after(() => removeTempProfile(storageDirectory))
   }
   const captured = {
     skills: [],
@@ -839,7 +840,7 @@ test("V2 guided bootstrap stays out of child sessions on every request shape", a
 /** Copy OpenCode and Core into separate fake installed workspace packages. */
 function makeInstalledCopy(t, { includeSuperpowers = true } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-installed-"))
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  t.after(() => removeTempProfile(tmp))
   const nodeModules = path.join(tmp, "node_modules")
   const pkgDir = path.join(nodeModules, "@omagents", "omagents")
   const moduleDir = path.join(pkgDir, "src")
@@ -886,7 +887,7 @@ function makeInstalledCopy(t, { includeSuperpowers = true } = {}) {
 /** Create a fake OmAgents source checkout (package.json + project plugins). */
 function makeSourceRepo(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-srcrepo-"))
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+  t.after(() => removeTempProfile(tmp))
   fs.mkdirSync(path.join(tmp, ".opencode", "plugins"), { recursive: true })
   fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ name: "@omagents/omagents" }))
   fs.writeFileSync(path.join(tmp, ".opencode", "plugins", "index.js"), "// local checkout\n")
@@ -924,7 +925,7 @@ test("installed package also yields from a subdirectory of the source repo (V2)"
 test("installed package runs normally in any other project (V2)", async (t) => {
   const entry = makeInstalledCopy(t)
   const other = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-other-"))
-  t.after(() => fs.rmSync(other, { recursive: true, force: true }))
+  t.after(() => removeTempProfile(other))
   const mod = await importModule(entry)
   const { ctx, captured } = makeFakeV2Context(t)
   ctx.location = { directory: other, project: { directory: other } }
@@ -939,7 +940,7 @@ test("installed package runs normally in any other project (V2)", async (t) => {
 test("installed OpenCode loads its own skills and warns cleanly without Superpowers", async (t) => {
   const entry = makeInstalledCopy(t, { includeSuperpowers: false })
   const other = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-no-superpowers-"))
-  t.after(() => fs.rmSync(other, { recursive: true, force: true }))
+  t.after(() => removeTempProfile(other))
   const previousDebug = process.env.OMAGENTS_DEBUG
   const previousWarn = console.warn
   const warnings = []
@@ -1073,7 +1074,7 @@ async function makeCandidateHookComposition(t) {
   t.after(async () => {
     await controller.dispose()
     await board.close().catch(() => {})
-    fs.rmSync(directory, { recursive: true, force: true })
+    await removeTempProfile(directory)
   })
 
   await controller.activate(parentSessionId)
@@ -1580,7 +1581,7 @@ test("V2 skill and MCP evidence counts only what the host exposed", async (t) =>
 
 test("V2 restart and real catalog registration preserve request identity", async (t) => {
   const storageDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-v2-restart-"))
-  t.after(() => fs.rmSync(storageDirectory, { recursive: true, force: true }))
+  t.after(() => removeTempProfile(storageDirectory))
   const location = path.resolve("/tmp/omagents-v2-restart-work")
   const history = () => [
     { role: "user", content: [{ type: "text", text: "original request" }] },

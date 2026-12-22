@@ -38,6 +38,6 @@
     "@omagents/core": "0.24.0"
   },
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node ../../scripts/run-tests-per-file.js test/*.test.js"
   }
 }

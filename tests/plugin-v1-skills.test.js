@@ -14,6 +14,7 @@ import {
   SKILL_ROUTING_POLICY,
 } from "@omagents/core"
 import { importModule } from "./import-module.js"
+import { removeTempProfile } from "./remove-temp-profile.js"
 
 const ROOT = path.resolve(import.meta.dirname, "..")
 const PLUGIN_ENTRY = path.join(ROOT, "packages", "opencode", "src", "index.js")
@@ -75,7 +76,7 @@ const OMAGENTS_SKILLS = new Set([
 
 function makeStorage(t) {
   const storage = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-v1-skills-"))
-  t.after(() => fs.rmSync(storage, { recursive: true, force: true }))
+  t.after(() => removeTempProfile(storage))
   return storage
 }
 

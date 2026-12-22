@@ -18,6 +18,7 @@ import {
   resolveTaskTimeout,
 } from "../src/runner.js"
 import { createFakeSupervisor } from "./fixtures/fake-supervisor.js"
+import { removePiTempProfile } from "./remove-temp-profile.js"
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/fake-pi-child.mjs", import.meta.url))
 const ROOT = path.resolve(import.meta.dirname, "..", "..", "..")
@@ -817,7 +818,7 @@ test("a finalize rejection followed by a new-writer retry reuses the same determ
 
 test("artifact identity is deterministic per job attempt and kind across reservations", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-artifacts-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(root))
   const ownership = {
     status: "owned",
     admissionOpen: true,
@@ -906,7 +907,7 @@ test("buildChildArgs passes JSON mode, model, thinking, and the prompt last", ()
 
 test("an explicit-provider research prompt reaches the Pi runner byte-for-byte", (t) => {
   const project = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-research-runner-"))
-  t.after(() => fs.rmSync(project, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(project))
   const workspace = path.join(project, "topic")
   const python =
     process.env.OMAGENTS_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3")

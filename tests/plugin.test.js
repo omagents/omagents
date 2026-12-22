@@ -5,7 +5,8 @@ import os from "os"
 import path from "path"
 import { SKILL_ROUTING_POLICY } from "@omagents/core"
 import { importModule } from "./import-module.js"
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
+import { removeTempProfile } from "./remove-temp-profile.js"
 
 const ROOT = path.resolve(import.meta.dirname, "..")
 const SKILLS_DIR = path.join(ROOT, "packages", "core", "skills")
@@ -56,7 +57,7 @@ test("index.js exports dual V1/V2 entry point", async () => {
 
 test("V1 materializes native skills and injects one compact guided bootstrap", async (t) => {
   const storage = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-v1-routing-"))
-  t.after(() => fs.rmSync(storage, { recursive: true, force: true }))
+  t.after(() => removeTempProfile(storage))
   const mod = await importModule(path.join(PLUGINS_DIR, "index.js"))
   const plugin = await mod.default.server({
     omagents: {
@@ -208,7 +209,9 @@ test("index.js leaves conditional github/grep_app fallback logic to Core", () =>
   )
 })
 
-function getRegisteredMcps(env, configuredMcps = {}) {
+const probeChildren = []
+
+async function getRegisteredMcps(env, configuredMcps = {}) {
   const script = `
     import fs from "node:fs";
     import os from "node:os";
@@ -223,7 +226,18 @@ function getRegisteredMcps(env, configuredMcps = {}) {
     await p.config(config);
     await p.dispose?.();
     console.log(JSON.stringify(config.mcp));
-    fs.rmSync(storage, { recursive: true, force: true });
+    // Windows refuses to delete a profile a live Board Service still owns, so
+    // stop that service before the removal and retry while it exits.
+    try {
+      const { stopBoardService } = await import("@omagents/core");
+      await stopBoardService({ profileRoot: storage });
+    } catch {}
+    try {
+      fs.rmSync(storage, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    } catch {}
+    // The probe is done once it has printed. A lingering host handle must not
+    // keep this child alive: the parent waits for its exit.
+    process.exit(0);
   `
   const childEnv = {
     ...process.env,
@@ -237,51 +251,78 @@ function getRegisteredMcps(env, configuredMcps = {}) {
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) delete childEnv[key]
   }
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+  // An asynchronous spawn with an explicit bound is the only form a runner
+  // timeout can interrupt. The child may leave a detached Board Service holding
+  // its stdout pipe, so this waits for `exit`, never for pipe EOF.
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
     cwd: ROOT,
     env: childEnv,
+    windowsHide: true,
   })
-  if (result.status !== 0) {
-    throw new Error(result.stderr.toString() || "Child process failed")
+  probeChildren.push(child)
+  let stdout = ""
+  let stderr = ""
+  child.stdout.setEncoding("utf8")
+  child.stderr.setEncoding("utf8")
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk
+  })
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk
+  })
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    child.kill("SIGKILL")
+  }, 60_000)
+  const code = await new Promise((resolve, reject) => {
+    child.once("error", reject)
+    child.once("exit", (exitCode) => resolve(exitCode))
+  }).finally(() => clearTimeout(timer))
+  if (timedOut) {
+    throw new Error(
+      `Child process did not complete within 60s\nstdout: ${stdout.slice(-500)}\nstderr: ${stderr.slice(-500)}`
+    )
   }
-  const lines = result.stdout.toString().trim().split("\n")
+  if (code !== 0) throw new Error(stderr || "Child process failed")
+  const lines = stdout.trim().split("\n")
   const jsonLine = lines[lines.length - 1]
   return JSON.parse(jsonLine)
 }
 
-test("without GITHUB_TOKEN, plugin registers grep_app fallback (not github)", () => {
-  const mcps = getRegisteredMcps({ GITHUB_TOKEN: "" })
+test("without GITHUB_TOKEN, plugin registers grep_app fallback (not github)", async () => {
+  const mcps = await getRegisteredMcps({ GITHUB_TOKEN: "" })
   assert.ok(mcps.grep_app, "grep_app should be registered when GITHUB_TOKEN is absent")
   assert.ok(!mcps.github, "github should not be registered when GITHUB_TOKEN is absent")
 })
 
-test("with GITHUB_TOKEN, plugin registers github (not grep_app)", () => {
-  const mcps = getRegisteredMcps({ GITHUB_TOKEN: "example-fake-token-for-test" })
+test("with GITHUB_TOKEN, plugin registers github (not grep_app)", async () => {
+  const mcps = await getRegisteredMcps({ GITHUB_TOKEN: "example-fake-token-for-test" })
   assert.ok(mcps.github, "github should be registered when GITHUB_TOKEN is present")
   assert.ok(!mcps.grep_app, "grep_app should not be registered when GITHUB_TOKEN is present")
 })
 
-test("context7 always registers as local @upstash/context7-mcp", () => {
-  const mcps = getRegisteredMcps({})
+test("context7 always registers as local @upstash/context7-mcp", async () => {
+  const mcps = await getRegisteredMcps({})
   assert.strictEqual(mcps.context7.type, "local", "context7 should be local")
   assert.deepStrictEqual(mcps.context7.command, ["npx", "-y", "@upstash/context7-mcp@4.9.15"])
 })
 
-test("CONTEXT7_API_KEY is passed through to the local context7 MCP", () => {
-  const mcps = getRegisteredMcps({ CONTEXT7_API_KEY: "example-fake-context7-key-for-test" })
+test("CONTEXT7_API_KEY is passed through to the local context7 MCP", async () => {
+  const mcps = await getRegisteredMcps({ CONTEXT7_API_KEY: "example-fake-context7-key-for-test" })
   assert.strictEqual(
     mcps.context7.environment.CONTEXT7_API_KEY,
     "example-fake-context7-key-for-test"
   )
 })
 
-test("context7 registers without environment when CONTEXT7_API_KEY is unset", () => {
-  const mcps = getRegisteredMcps({ CONTEXT7_API_KEY: "" })
+test("context7 registers without environment when CONTEXT7_API_KEY is unset", async () => {
+  const mcps = await getRegisteredMcps({ CONTEXT7_API_KEY: "" })
   assert.strictEqual(mcps.context7.environment, undefined)
 })
 
-test("explicit Exa with EXA_API_KEY stays remote and uses x-api-key authentication", () => {
-  const mcps = getRegisteredMcps({
+test("explicit Exa with EXA_API_KEY stays remote and uses x-api-key authentication", async () => {
+  const mcps = await getRegisteredMcps({
     OMAGENTS_SEARCH_PROVIDER: "exa",
     EXA_API_KEY: "example-fake-exa-key-for-test",
   })
@@ -293,21 +334,21 @@ test("explicit Exa with EXA_API_KEY stays remote and uses x-api-key authenticati
   assert.strictEqual(mcps.websearch.environment, undefined)
 })
 
-test("explicit Exa without EXA_API_KEY uses the anonymous remote exa endpoint", () => {
-  const mcps = getRegisteredMcps({ OMAGENTS_SEARCH_PROVIDER: "exa", EXA_API_KEY: "" })
+test("explicit Exa without EXA_API_KEY uses the anonymous remote exa endpoint", async () => {
+  const mcps = await getRegisteredMcps({ OMAGENTS_SEARCH_PROVIDER: "exa", EXA_API_KEY: "" })
   assert.strictEqual(mcps.websearch.type, "remote", "websearch should stay remote without a key")
   assert.strictEqual(mcps.websearch.url, "https://mcp.exa.ai/mcp")
   assert.strictEqual(mcps.websearch.headers, undefined)
   assert.strictEqual(mcps.websearch.environment, undefined)
 })
 
-test("default, empty, and auto provider selection register local websearch", () => {
+test("default, empty, and auto provider selection register local websearch", async () => {
   for (const [selection, provider] of [
     ["default", undefined],
     ["empty", ""],
     ["auto", "auto"],
   ]) {
-    const mcps = getRegisteredMcps({
+    const mcps = await getRegisteredMcps({
       OMAGENTS_SEARCH_PROVIDER: provider,
       EXA_API_KEY: "",
       KEENABLE_API_KEY: "",
@@ -324,8 +365,8 @@ test("default, empty, and auto provider selection register local websearch", () 
   }
 })
 
-test("auto websearch passes optional search credentials to the local proxy", () => {
-  const mcps = getRegisteredMcps({
+test("auto websearch passes optional search credentials to the local proxy", async () => {
+  const mcps = await getRegisteredMcps({
     OMAGENTS_SEARCH_PROVIDER: "auto",
     EXA_API_KEY: "example-auto-exa-key",
     KEENABLE_API_KEY: "example-auto-keenable-key",
@@ -343,18 +384,18 @@ test("auto websearch passes optional search credentials to the local proxy", () 
   })
 })
 
-test("OpenCode V1 does not override a user-configured websearch", () => {
+test("OpenCode V1 does not override a user-configured websearch", async () => {
   const custom = {
     type: "remote",
     url: "https://example.com/custom-websearch",
     oauth: false,
   }
-  const mcps = getRegisteredMcps({ OMAGENTS_SEARCH_PROVIDER: "auto" }, { websearch: custom })
+  const mcps = await getRegisteredMcps({ OMAGENTS_SEARCH_PROVIDER: "auto" }, { websearch: custom })
   assert.deepStrictEqual(mcps.websearch, custom)
 })
 
-test("Keenable provider registers the keyless endpoint without Exa", () => {
-  const mcps = getRegisteredMcps({
+test("Keenable provider registers the keyless endpoint without Exa", async () => {
+  const mcps = await getRegisteredMcps({
     OMAGENTS_SEARCH_PROVIDER: "keenable",
     EXA_API_KEY: "example-unused-exa-key",
     KEENABLE_API_KEY: "",
@@ -368,8 +409,8 @@ test("Keenable provider registers the keyless endpoint without Exa", () => {
   assert.strictEqual(mcps.websearch, undefined)
 })
 
-test("You.com provider registers the keyed direct endpoint without the proxy", () => {
-  const mcps = getRegisteredMcps({
+test("You.com provider registers the keyed direct endpoint without the proxy", async () => {
+  const mcps = await getRegisteredMcps({
     OMAGENTS_SEARCH_PROVIDER: "youcom",
     EXA_API_KEY: "example-unused-exa-key",
     KEENABLE_API_KEY: "example-unused-keenable-key",
@@ -386,8 +427,8 @@ test("You.com provider registers the keyed direct endpoint without the proxy", (
   assert.strictEqual(mcps.keenable, undefined)
 })
 
-test("You.com provider registers the keyless direct endpoint without authentication", () => {
-  const mcps = getRegisteredMcps({
+test("You.com provider registers the keyless direct endpoint without authentication", async () => {
+  const mcps = await getRegisteredMcps({
     OMAGENTS_SEARCH_PROVIDER: "youcom",
     YDC_API_KEY: "",
   })
@@ -401,13 +442,13 @@ test("You.com provider registers the keyless direct endpoint without authenticat
   assert.strictEqual(mcps.keenable, undefined)
 })
 
-test("OpenCode V1 does not override a user-configured youdotcom", () => {
+test("OpenCode V1 does not override a user-configured youdotcom", async () => {
   const custom = {
     type: "remote",
     url: "https://example.com/custom-youcom",
     oauth: false,
   }
-  const mcps = getRegisteredMcps(
+  const mcps = await getRegisteredMcps(
     { OMAGENTS_SEARCH_PROVIDER: "youcom", YDC_API_KEY: "example-unused-youcom-key" },
     { youdotcom: custom }
   )

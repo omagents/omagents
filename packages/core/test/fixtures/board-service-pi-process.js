@@ -57,6 +57,11 @@ send({
   phase: "ready",
   pid: process.pid,
   durable: board.durable,
+  // A degraded Board carries the service failure (including the candidate's
+  // captured stderr tail), which is the only evidence on a platform whose
+  // service cannot start.
+  reason: board.lockError?.message ?? null,
+  reasonCode: board.lockError?.code ?? null,
   persistence: board.persistence,
   serviceId: board.client?.serviceId ?? null,
   jobId: launched.job?.id ?? null,

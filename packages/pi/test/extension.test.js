@@ -10,6 +10,7 @@ import * as core from "@omagents/core"
 
 import { buildPiContract, CONTRACT_MARKER } from "../src/contract.js"
 import extension from "../src/extension.js"
+import { removePiTempProfile } from "./remove-temp-profile.js"
 
 function createFakePi() {
   const handlers = new Map()
@@ -105,7 +106,7 @@ function setupExtension(t, overrides = {}) {
   const instance = startExtensionInstance(t, overrides)
   t.after(async () => {
     await instance.shutdown()
-    fs.rmSync(instance.options.configDir, { recursive: true, force: true })
+    removePiTempProfile(instance.options.configDir)
   })
   return { pi: instance.pi, options: instance.options }
 }
@@ -240,7 +241,7 @@ test("co-installed upstream and OmAgents contracts compose safely in either orde
   assert.ok(superpowersDir, "the pinned upstream extension must be available")
   const upstreamPath = path.join(superpowersDir, ".pi", "extensions", "superpowers.ts")
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-upstream-"))
-  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(fixture))
   const fixtureExtension = path.join(fixture, ".pi", "extensions", "superpowers.ts")
   fs.mkdirSync(path.dirname(fixtureExtension), { recursive: true })
   fs.copyFileSync(upstreamPath, fixtureExtension)
@@ -321,7 +322,7 @@ test("an invalid search provider degrades MCP only, never the session", async (t
 
 test("the lsp tool follows the session's real trust and workspace context", async (t) => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-lsp-workspace-"))
-  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(workspace))
   // Verified TypeScript 7.1.x layout: host-owned detection, no command
   // allowlist and no project configuration file needed.
   fs.mkdirSync(path.join(workspace, "node_modules", "typescript", "bin"), { recursive: true })
@@ -810,7 +811,7 @@ test("an isolated board stays silent and explains itself on demand", async (t) =
 
 test("an unusable config directory stays silent and reports on demand", async (t) => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-extension-"))
-  t.after(() => fs.rmSync(parent, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(parent))
   const configDir = path.join(parent, "not-a-directory")
   fs.writeFileSync(configDir, "blocked")
 
@@ -889,7 +890,7 @@ test("Core stays the only rendering source; the extension imports no Pi packages
 
 test("resources_discover skips a skill already provided by a user-level Pi skill", async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-home-"))
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(home))
   const skillDir = path.join(home, ".agents", "skills", "officecli")
   fs.mkdirSync(skillDir, { recursive: true })
   fs.writeFileSync(
@@ -916,7 +917,7 @@ test("resources_discover skips a skill already provided by a user-level Pi skill
 
 test("resources_discover respects project skills only in a trusted project", async (t) => {
   const project = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-"))
-  t.after(() => fs.rmSync(project, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(project))
   fs.mkdirSync(path.join(project, ".git"), { recursive: true })
   const skillDir = path.join(project, ".pi", "skills", "refactor")
   fs.mkdirSync(skillDir, { recursive: true })
@@ -1078,7 +1079,7 @@ test("context emits versioned request-manifest evidence at the request tail", as
 
 test("a real extension restart preserves request identity and catalog evidence", async (t) => {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-restart-"))
-  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(configDir))
   const env = { PATH: process.env.PATH, OMAGENTS_SEARCH_PROVIDER: "auto" }
   const runner = () =>
     Object.assign(createFakeRunner(), {

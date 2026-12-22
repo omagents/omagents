@@ -11,20 +11,23 @@ function canonicalProfileRoot(profileRoot) {
   return path.resolve(profileRoot)
 }
 
-function posixSocketPath(profileId, uid) {
-  // A fixed short base is independent of each client's TMPDIR and stays below
-  // both Linux and macOS Unix-socket path limits.
-  return path.join("/tmp", `oma-${uid}-${profileId.slice(0, 24)}.sock`)
+/**
+ * The service listens on loopback TCP only. A loopback listener behaves the
+ * same on Linux, macOS, and Windows, so there is no platform branch for a Unix
+ * socket path or a Windows named pipe, and no path-length or pipe-handle
+ * difference between hosts. The kernel lock, not the endpoint, decides which
+ * process owns the profile.
+ */
+export const BOARD_SERVICE_LOOPBACK = "127.0.0.1"
+
+/** Only a loopback peer may talk to the service, whatever the Host header says. */
+export function isBoardServiceLoopbackAddress(address) {
+  const value = String(address ?? "")
+  return value === "127.0.0.1" || value === "::1" || value === "::ffff:127.0.0.1"
 }
 
 /** Resolve all deterministic resources for exactly one canonical profile. */
-export function resolveBoardServicePaths(
-  profileRoot,
-  {
-    platform = process.platform,
-    uid = typeof process.getuid === "function" ? process.getuid() : "user",
-  } = {}
-) {
+export function resolveBoardServicePaths(profileRoot) {
   const root = canonicalProfileRoot(profileRoot)
   const profileId = createHash("sha256").update(root).digest("hex")
   const directory = path.join(root, "omagents", "board-service")
@@ -36,9 +39,5 @@ export function resolveBoardServicePaths(
     lockPath,
     endpointPath: path.join(directory, "endpoint.json"),
     lifecyclePath: path.join(directory, "lifecycle.json"),
-    socketPath:
-      platform === "win32"
-        ? `\\\\.\\pipe\\omagents-board-service-${profileId.slice(0, 32)}`
-        : posixSocketPath(profileId, uid),
   })
 }

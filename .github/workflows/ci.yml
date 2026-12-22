@@ -22,6 +22,7 @@ jobs:
           - os: windows-latest
             python_bin: .omagents/ci-venv/Scripts/python.exe
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -85,7 +86,19 @@ jobs:
       - name: Run unit and workspace tests
         env:
           OMAGENTS_TEST_PYTHON: ${{ github.workspace }}/${{ matrix.python_bin }}
-        run: npm test
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_OS -eq "Windows") {
+            # Windows keeps the test child process alive while its stdout/stderr
+            # pipes stay open, so write the report to a file and read it back
+            # instead of leaving those handles inherited by the runner step.
+            cmd /c "npm test > unit-tests.log 2>&1"
+            $exit = $LASTEXITCODE
+            Get-Content unit-tests.log
+            if ($exit -ne 0) { exit $exit }
+          } else {
+            npm test
+          }
 
       - name: Run offline lifecycle evaluation
         run: npm run test:eval
@@ -118,6 +131,7 @@ jobs:
             playwright-deps: "0"
             python_bin: .omagents/ci-venv/Scripts/python.exe
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

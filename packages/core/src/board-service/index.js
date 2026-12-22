@@ -1,4 +1,5 @@
 export {
+  boardServiceServiceLogTailForTest,
   callBoardService,
   connectBoardService,
   createBoardServiceClient,
@@ -8,8 +9,10 @@ export {
 } from "./client.js"
 export { acquireBoardServiceKernelLock } from "./kernel-lock.js"
 export {
+  BOARD_SERVICE_LOOPBACK,
   BOARD_SERVICE_PROTOCOL,
   BOARD_SERVICE_SCHEMA_VERSION,
+  isBoardServiceLoopbackAddress,
   resolveBoardServicePaths,
 } from "./paths.js"
 export { classifyBoardServiceRecovery } from "./recovery.js"

@@ -41,6 +41,7 @@ test("the OpenCode adapter loads without installed dependencies", () => {
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
       cwd: tmp,
       encoding: "utf8",
+      timeout: 60_000,
     })
     assert.equal(result.status, 0, result.stderr || result.stdout)
     assert.ok(result.stdout.includes("OK"), result.stderr || result.stdout)

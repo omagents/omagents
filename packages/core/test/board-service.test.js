@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import fs from "node:fs"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
@@ -8,10 +9,14 @@ import { fileURLToPath } from "node:url"
 
 import {
   acquireBoardServiceKernelLock,
+  BOARD_SERVICE_LOOPBACK,
+  boardServiceServiceLogTailForTest,
+  callBoardService,
   BOARD_SERVICE_PROTOCOL,
   classifyBoardServiceRecovery,
   connectBoardService,
   ensureBoardService,
+  isBoardServiceLoopbackAddress,
   pendingBoardServiceStarts,
   resolveBoardServicePaths,
   stopBoardService,
@@ -74,6 +79,9 @@ async function ensureInChild(profileRoot) {
   const child = spawn(process.execPath, [fixturePath, profileRoot], {
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
+    // Sixteen simultaneous cold starts are slow on shared runners; the bound
+    // stays finite but does not mistake a loaded host for a dead service.
+    env: { ...process.env, OMAGENTS_TEST_BOARD_SERVICE_TIMEOUT_MS: "30000" },
   })
   let stdout = ""
   let stderr = ""
@@ -128,9 +136,6 @@ test(
     assert.equal(process.kill(first.pid, "SIGKILL"), true)
     await waitFor(() => !processAlive(first.pid), "killed service exit")
 
-    if (process.platform !== "win32") {
-      assert.equal(fs.existsSync(paths.socketPath), true, "a crashed socket leaves residue")
-    }
     assert.equal(fs.existsSync(paths.endpointPath), true, "a crashed endpoint leaves residue")
     assert.equal(fs.existsSync(paths.lockPath), true, "lockfile existence is not liveness")
     const staleTemporary = `${paths.endpointPath}.stale.tmp`
@@ -333,7 +338,7 @@ test("crash recovery never fabricates settlement or reopens mutation admission",
 
 test(
   "a larger concurrent start storm still yields exactly one winning service",
-  { timeout: 40000 },
+  { timeout: 90000 },
   async (t) => {
     const profile = makeProfile(t)
     const results = await Promise.all(
@@ -370,3 +375,99 @@ test(
     assert.equal(second.started, true)
   }
 )
+
+test("a failed candidate's stderr is quoted in the typed start failure", async (t) => {
+  const profileRoot = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-service-log-"))
+  t.after(() => fs.rmSync(profileRoot, { recursive: true, force: true }))
+  // The candidate is a real child process writing to the inherited descriptor.
+  // It stands in for the real service entry, which only prints its own startup
+  // error on a platform-specific failure we cannot provoke on every host.
+  // The candidate prints its own profile path, so the redaction is exercised.
+  const spawnImpl = (command, args, options) =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        "process.stderr.write(`service exploded: probe ${process.argv[1]}\\n`);process.exit(1)",
+        profileRoot,
+      ],
+      options
+    )
+  await assert.rejects(
+    ensureBoardService({ profileRoot, spawnImpl, timeoutMs: 5000, backoffMs: [5, 10] }),
+    (error) => {
+      assert.equal(error.code, "ERR_BOARD_SERVICE_START_FAILED")
+      assert.match(error.message, /service exploded: probe/)
+      // The diagnostic must not disclose the profile path.
+      assert.equal(error.message.includes(profileRoot), false)
+      assert.equal(error.message.includes("<profile>"), true)
+      return true
+    }
+  )
+  const log = fs.readFileSync(
+    path.join(profileRoot, "omagents", "board-service", "service.log"),
+    "utf8"
+  )
+  assert.match(log, /service exploded: probe/)
+})
+
+test("the service log tail is bounded and redacted", () => {
+  const paths = resolveBoardServicePaths("/tmp/omagents-log-tail-probe")
+  const huge = `${"x".repeat(20000)} ${paths.profileRoot}`
+  const tail = boardServiceServiceLogTailForTest(huge, paths.profileRoot)
+  assert.ok(Buffer.byteLength(tail) <= 8192)
+  assert.equal(tail.includes(paths.profileRoot), false)
+  assert.equal(tail.endsWith("<profile>"), true)
+})
+
+test("the service publishes a loopback endpoint and rejects a non-loopback peer", async (t) => {
+  const profile = makeProfile(t)
+  const service = profile.track(await ensureBoardService({ profileRoot: profile.profileRoot }))
+  const paths = resolveBoardServicePaths(profile.profileRoot)
+  const endpoint = JSON.parse(fs.readFileSync(paths.endpointPath, "utf8"))
+  // A port, not a filesystem path: the transport is identical on every host.
+  assert.equal("socketPath" in paths, false)
+  assert.equal(endpoint.host, BOARD_SERVICE_LOOPBACK)
+  assert.ok(Number.isInteger(endpoint.port) && endpoint.port > 0)
+  assert.equal(service.pid, endpoint.pid)
+})
+
+test("only a loopback peer address may reach the service", () => {
+  for (const address of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {
+    assert.equal(isBoardServiceLoopbackAddress(address), true, address)
+  }
+  for (const address of ["10.0.0.5", "192.168.1.2", "::ffff:10.0.0.5", "", undefined]) {
+    assert.equal(isBoardServiceLoopbackAddress(address), false, String(address))
+  }
+})
+
+test("a stalled status probe is a retryable unavailable result, not a failed start", async (t) => {
+  const profile = makeProfile(t)
+  const paths = resolveBoardServicePaths(profile.profileRoot)
+  fs.mkdirSync(paths.directory, { recursive: true })
+  // A loopback listener that accepts and never answers stands in for a service
+  // whose first reply is slower than one probe budget.
+  const stalled = net.createServer(() => {})
+  await new Promise((resolve) => stalled.listen(0, BOARD_SERVICE_LOOPBACK, resolve))
+  t.after(() => stalled.close())
+  const { port } = stalled.address()
+  fs.writeFileSync(
+    paths.endpointPath,
+    JSON.stringify({
+      protocol: BOARD_SERVICE_PROTOCOL,
+      profileId: paths.profileId,
+      host: BOARD_SERVICE_LOOPBACK,
+      port,
+      serviceId: "stalled-service",
+      pid: process.pid,
+      token: "a".repeat(64),
+    })
+  )
+  // The probe resolves to "not ready" instead of throwing a fatal timeout.
+  assert.equal(await connectBoardService({ profileRoot: profile.profileRoot, timeoutMs: 50 }), null)
+  // A real call still reports the timeout to its caller.
+  await assert.rejects(
+    callBoardService({ profileRoot: profile.profileRoot, method: "status", timeoutMs: 50 }),
+    (error) => error.code === "ERR_BOARD_SERVICE_TIMEOUT"
+  )
+})

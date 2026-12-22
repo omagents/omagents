@@ -18,6 +18,7 @@ import { setupParallelV2 } from "../packages/opencode/src/parallel.js"
 import { createCheckpointAdapter } from "../packages/opencode/src/durable-v2/checkpoint-adapter.js"
 import { createDurableV2Controller } from "../packages/opencode/src/durable-v2/controller.js"
 import { hashRequestMessage } from "../packages/opencode/src/durable-v2/request-proof.js"
+import { removeTempProfile } from "./remove-temp-profile.js"
 
 const REQUEST_HASH_ALGORITHM = "opencode-request-message-sha256-v1"
 const SENTINEL = "SENTINEL: omagents-job-board-v1"
@@ -39,7 +40,7 @@ function temporaryStore(t) {
   t.after(async () => {
     const state = testStates.get(t)
     for (const cleanup of state.cleanups.reverse()) await cleanup?.()
-    fs.rmSync(directory, { recursive: true, force: true })
+    await removeTempProfile(directory)
   })
   const boardPath = path.join(directory, "omagents", "job-board.json")
   fs.mkdirSync(path.dirname(boardPath), { recursive: true })
@@ -452,7 +453,7 @@ test("an unavailable Board Service rejects candidate activation with the durable
   const filePath = temporaryStore(t)
   // A directory where the snapshot belongs makes the service unavailable; the
   // adapter must fail closed instead of exposing an in-memory legacy Board.
-  fs.rmSync(path.dirname(filePath), { recursive: true, force: true })
+  await removeTempProfile(path.dirname(filePath))
   fs.mkdirSync(filePath, { recursive: true })
   const fake = makeCandidateHost()
   const current = await startRuntime(t, filePath, { candidateHost: fake.host })

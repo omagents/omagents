@@ -27,7 +27,7 @@ test("OpenCode package declares plugin, installer, doctor, and an exact Core dep
   }
   assert.equal(pkg.dependencies["@omagents/core"], pkg.version)
   assert.deepEqual(pkg.files, ["bin/", "src/", "README.md"])
-  assert.equal(pkg.scripts.test, "node --test test/*.test.js")
+  assert.equal(pkg.scripts.test, "node ../../scripts/run-tests-per-file.js test/*.test.js")
 })
 
 test("the published package never ships tests or the package guide", () => {

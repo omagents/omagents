@@ -18,7 +18,7 @@
     "superpowers"
   ],
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node ../../scripts/run-tests-per-file.js test/*.test.js",
     "prepack": "node scripts/pack-superpowers.js",
     "postpack": "node scripts/pack-superpowers.js --cleanup"
   }
