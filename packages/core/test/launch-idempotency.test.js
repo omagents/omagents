@@ -2686,6 +2686,64 @@ test("Pi disposal survives a synchronous native cancel throw and settles unknown
   assert.equal(attempts, 1)
 })
 
+test("Pi disposal keeps unknown handoff proof when a bounded handoff write times out", async (t) => {
+  const configDir = makeConfigDir(t)
+  let attempts = 0
+  const runner = {
+    started: [],
+    cancels: [],
+    start(options) {
+      this.started.push(options)
+      return {
+        cancellationSupported: true,
+        cancel() {
+          attempts += 1
+          throw new Error("synchronous disposal cancel failure")
+        },
+      }
+    },
+  }
+  const piBoard = await createPiBoard({
+    core,
+    configDir,
+    runner,
+    idGenerator: randomUUID,
+    disposalHandoffTimeoutMs: 50,
+  })
+  t.after(async () => {
+    try {
+      await piBoard.dispose()
+    } catch {
+      // Disposal is the assertion under test.
+    }
+  })
+
+  const launched = await piBoard.launchKeyed({
+    parentSessionId: "parent-1",
+    description: "slow handoff write",
+    prompt: "bounded handoff write times out after a sync cancel throw",
+    launchKey: "slow-handoff:1",
+  })
+  // Simulate the CI timing window: the Board handoff write takes longer than
+  // the bounded disposal handoff timeout, so the observed mirror still shows
+  // the original "sent" state when the second loop runs.
+  const originalMarkHandoff = piBoard.board.markLaunchHandoff.bind(piBoard.board)
+  piBoard.board.markLaunchHandoff = async (input) => {
+    if (input.state === "unknown") {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
+    return originalMarkHandoff(input)
+  }
+
+  await piBoard.dispose()
+  const settled = piBoard.board.get(launched.job.id)
+  assert.equal(settled.executionState, "interrupted")
+  assert.equal(settled.error.code, "LAUNCH_DISPOSAL_UNKNOWN")
+  assert.notEqual(settled.error.code, "LAUNCH_DISPOSED")
+  assert.equal(attempts, 1)
+  piBoard.board.markLaunchHandoff = originalMarkHandoff
+})
+
 test("Pi repeated cancellation preserves sent handoff and never re-signals", async (t) => {
   const configDir = makeConfigDir(t)
   const runner = createRecordingRunner()

@@ -247,3 +247,66 @@ test("a Board mutation acknowledgement is already durable on disk", async (t) =>
   )
   assert.deepEqual(new Set(stored.jobs.map((job) => job.id)), new Set([first.id, second.id]))
 })
+
+test("a mutation's mirror refresh never joins a pre-mutation in-flight snapshot", async (t) => {
+  const profileRoot = makeProfile(t)
+  const client = await createBoardServiceClient({ profileRoot, host: "pi" })
+  t.after(async () => {
+    await client.dispose()
+    await stopBoardService({ profileRoot }).catch(() => {})
+  })
+
+  const job = await client.board.registerLaunch({
+    host: "pi",
+    hostTaskId: "refresh-race-1",
+    parentSessionId: "refresh-race-parent",
+    agent: "pi",
+    description: "refresh race job",
+  })
+
+  let releaseStale
+  const staleGate = new Promise((resolve) => {
+    releaseStale = resolve
+  })
+  let resolveStaleCaptured
+  const staleCaptured = new Promise((resolve) => {
+    resolveStaleCaptured = resolve
+  })
+  let resolveMarkDone
+  const markDone = new Promise((resolve) => {
+    resolveMarkDone = resolve
+  })
+  let snapshotRequests = 0
+  const originalRequest = client.request
+  client.request = async (method, params, options) => {
+    if (method === "board.snapshot" && snapshotRequests++ === 0) {
+      // Capture a snapshot that still shows the job running, then hold it in
+      // flight while the mutation commits and refreshes.
+      const stale = await originalRequest(method, params, options)
+      resolveStaleCaptured()
+      await staleGate
+      return stale
+    }
+    const result = await originalRequest(method, params, options)
+    if (method === "board.markTerminal") resolveMarkDone()
+    return result
+  }
+
+  const staleRefresh = client.board.refresh()
+  await staleCaptured
+  const mutation = client.board.markTerminal(job.id, {
+    state: "failed",
+    error: { message: "refresh race failure" },
+  })
+  await markDone
+  releaseStale()
+  await staleRefresh
+  const settled = await mutation
+  assert.equal(settled.executionState, "failed")
+  assert.equal(
+    client.board.get(job.id).executionState,
+    "failed",
+    "the mirror must reflect the mutation, not the pre-mutation in-flight snapshot"
+  )
+  client.request = originalRequest
+})

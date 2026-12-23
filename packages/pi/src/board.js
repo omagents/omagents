@@ -1086,6 +1086,12 @@ export async function createPiBoard({
     disposed ??= (async () => {
       closed = true
       const settlements = []
+      // Delivery proof from this disposal's native interrupt attempt. A bounded
+      // handoff write can time out before the durable/mirrored handoff state
+      // reflects the failed interrupt; without this local evidence the second
+      // loop would still read the earlier "sent" state and fabricate a proven
+      // delivery (`LAUNCH_DISPOSED`) for a cancel that threw or timed out.
+      const handoffDelivered = new Map()
       for (const job of board.list()) {
         if (job.executionState !== "running" && job.executionState !== "cancelling") continue
         if (!ownedJob(job)) continue
@@ -1110,6 +1116,7 @@ export async function createPiBoard({
             const cancelled = await boundedHandoff(() => handle.cancel?.())
             const delivered = !cancelled.timedOut && cancelled.value?.status === "accepted"
             if (keyed) {
+              handoffDelivered.set(job.id, delivered)
               try {
                 await boundedHandoff(
                   board.markLaunchHandoff({
@@ -1149,7 +1156,11 @@ export async function createPiBoard({
         if (!ownedJob(job)) continue
         let deliveryProven = true
         if (job.launch?.launchKey !== undefined) {
-          deliveryProven = job.launch.handoff?.state === "sent"
+          const disposalDelivery = handoffDelivered.get(job.id)
+          deliveryProven =
+            disposalDelivery === undefined
+              ? job.launch.handoff?.state === "sent"
+              : disposalDelivery === true
           if (!deliveryProven) {
             const gate = board.getLaunchGate?.(job.id)
             if (gate) {

@@ -1392,6 +1392,7 @@ test("CI repeats concurrency-sensitive Board tests in a dedicated Ubuntu stress 
     "packages/core/test/board-service.test.js",
     "packages/core/test/board-service-multiprocess.test.js",
     "packages/core/test/profile-ownership.test.js",
+    "packages/core/test/launch-idempotency.test.js",
   ]) {
     assert.ok(stressJob.includes(file), `${file} must run in the stress job`)
   }

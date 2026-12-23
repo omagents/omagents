@@ -198,5 +198,6 @@ jobs:
             node --test packages/core/test/board-service.test.js
             node --test packages/core/test/board-service-multiprocess.test.js
             node --test packages/core/test/profile-ownership.test.js
+            node --test packages/core/test/launch-idempotency.test.js
             echo "::endgroup::"
           done

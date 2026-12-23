@@ -519,24 +519,35 @@ function createRemoteBoard(client, management) {
   // service owns revision monotonicity, and the mirror only moves forward.
   let inflightRefresh
   let notificationJobId
-  const refresh = () => {
-    if (inflightRefresh) return inflightRefresh
-    const pending = (async () => {
-      const next = await rawCall("board.snapshot")
-      if (next.revision < snapshot.revision) return snapshot
-      snapshot = next
-      if (Array.isArray(snapshot.diagnostics)) client.diagnostics = snapshot.diagnostics
-      const jobId = notificationJobId
-      notificationJobId = undefined
-      for (const listener of [...listeners]) {
-        listener({ revision: snapshot.revision, ...(jobId === undefined ? {} : { jobId }) })
-      }
-      return snapshot
-    })()
+  const applySnapshot = (next) => {
+    if (next.revision < snapshot.revision) return snapshot
+    snapshot = next
+    if (Array.isArray(snapshot.diagnostics)) client.diagnostics = snapshot.diagnostics
+    const jobId = notificationJobId
+    notificationJobId = undefined
+    for (const listener of [...listeners]) {
+      listener({ revision: snapshot.revision, ...(jobId === undefined ? {} : { jobId }) })
+    }
+    return snapshot
+  }
+  const startRefresh = () => {
+    const pending = (async () => applySnapshot(await rawCall("board.snapshot")))()
     inflightRefresh = pending
     return pending.finally(() => {
       if (inflightRefresh === pending) inflightRefresh = undefined
     })
+  }
+  const refresh = () => {
+    if (inflightRefresh) return inflightRefresh
+    return startRefresh()
+  }
+  // A mutation's own snapshot request must start after the mutation resolved.
+  // Joining a refresh that was already in flight can return a snapshot taken
+  // before the mutation committed (the mirror would then disagree with the
+  // RPC result until a later notification refreshes it).
+  const refreshAfterMutation = async () => {
+    if (inflightRefresh) await inflightRefresh.catch(() => {})
+    return inflightRefresh ?? startRefresh()
   }
   // A rejected mutation may still have durably recorded a persistence failure
   // or partial state on the service (for example a fenced store refusal). Pull
@@ -546,7 +557,7 @@ function createRemoteBoard(client, management) {
     try {
       return await rawCall(method, params)
     } catch (error) {
-      await refresh().catch(() => {})
+      await refreshAfterMutation().catch(() => {})
       throw error
     }
   }
@@ -644,7 +655,7 @@ function createRemoteBoard(client, management) {
       const job = await call("board.registerLaunch", {
         launch: { ...launch, host: client.host, profileId: client.profileId },
       })
-      await refresh()
+      await refreshAfterMutation()
       return board.get(job.id) ?? job
     },
     bindHostTask: async (launch) => {
@@ -656,7 +667,7 @@ function createRemoteBoard(client, management) {
       const job = await call("board.bindHostTask", {
         launch: { ...launch, host: client.host, profileId: client.profileId },
       })
-      await refresh()
+      await refreshAfterMutation()
       return board.get(job.id) ?? job
     },
     prepareLaunch: async (launch) => {
@@ -668,34 +679,34 @@ function createRemoteBoard(client, management) {
       const prepared = await call("board.prepareLaunch", {
         launch: { ...launch, host: client.host, profileId: client.profileId },
       })
-      await refresh()
+      await refreshAfterMutation()
       if (prepared.job) prepared.job = board.get(prepared.job.id) ?? prepared.job
       return prepared
     },
     requestCancellation: async (idOrAlias) => {
       recordIntent(board.get(idOrAlias)?.id ?? idOrAlias, "cancel")
       const job = await call("board.requestCancellation", { idOrAlias })
-      await refresh()
+      await refreshAfterMutation()
       return board.get(job.id) ?? job
     },
     markTerminal: async (idOrAlias, update) => {
       const job = await call("board.markTerminal", { idOrAlias, update })
-      await refresh()
+      await refreshAfterMutation()
       return board.get(job.id) ?? job
     },
     markInjected: async (ids) => {
       const result = await call("board.markInjected", { ids })
-      await refresh()
+      await refreshAfterMutation()
       return result
     },
     acknowledgeInjected: async (parentSessionId) => {
       const result = await call("board.acknowledgeInjected", { args: [parentSessionId] })
-      await refresh()
+      await refreshAfterMutation()
       return result
     },
     recordResult: async (idOrAlias, result, { writer, attemptId } = {}) => {
       const job = await call("board.recordResult", { idOrAlias, result, writer, attemptId })
-      await refresh()
+      await refreshAfterMutation()
       return board.get(job.id) ?? job
     },
     reconcileLaunchHandoffs: () => call("board.reconcileLaunchHandoffs"),
@@ -706,7 +717,7 @@ function createRemoteBoard(client, management) {
         return await call("board.reconcile")
       } finally {
         client.reconcileQuery = previous
-        await refresh()
+        await refreshAfterMutation()
       }
     },
     captureCurrentDelivery: (parentSessionId) =>
@@ -715,7 +726,7 @@ function createRemoteBoard(client, management) {
       call("board.readbackLaunch", { jobId: input.jobId, args: [input] }),
     updateReaping: async (jobId, reaping) => {
       const result = await call("board.updateReaping", { jobId, args: [jobId, reaping] })
-      await refresh()
+      await refreshAfterMutation()
       return result
     },
     recordLaunchAdmission: async (input) => {
@@ -723,12 +734,12 @@ function createRemoteBoard(client, management) {
         jobId: input.jobId,
         args: [input],
       })
-      await refresh()
+      await refreshAfterMutation()
       return result
     },
     markLaunchHandoff: async (input) => {
       const result = await call("board.markLaunchHandoff", { jobId: input.jobId, args: [input] })
-      await refresh()
+      await refreshAfterMutation()
       return result
     },
     requestLaunchCancellation: async (jobId, attemptId, options = {}) => {
@@ -737,23 +748,23 @@ function createRemoteBoard(client, management) {
         jobId,
         args: [jobId, attemptId, options],
       })
-      await refresh()
+      await refreshAfterMutation()
       return result
     },
     disposeLaunch: async (jobId, attemptId, options = {}) => {
       recordIntent(jobId, "dispose")
       const result = await call("board.disposeLaunch", { jobId, args: [jobId, attemptId, options] })
-      await refresh()
+      await refreshAfterMutation()
       return result
     },
     enterLaunchGate: async (jobId, attemptId, options = {}) => {
       const gate = await call("board.enterLaunchGate", { jobId, args: [jobId, attemptId, options] })
-      await refresh()
+      await refreshAfterMutation()
       return gate
     },
     reconcileHostRestart: async (host, error) => {
       const result = await call("board.reconcileHostRestart", { host, error })
-      await refresh()
+      await refreshAfterMutation()
       return result
     },
   }
@@ -776,7 +787,7 @@ function createRemoteBoard(client, management) {
   ]) {
     board[name] = async (...args) => {
       const result = await call(`board.${name}`, { args })
-      await refresh()
+      await refreshAfterMutation()
       return result
     }
   }
