@@ -10,7 +10,7 @@ import { runNpm } from "../../../tests/npm-launcher.js"
 
 const ROOT = path.resolve(import.meta.dirname, "..", "..", "..")
 const PACKAGE_NAME = "@omagents/omagents-codex"
-const VERSION = "0.25.3"
+const VERSION = "0.25.4"
 const OLD_CODEX_COMMAND = "npx @omagents/omagents" + " codex"
 const BRAINSTORMING_DESCRIPTION =
   "Use when requirements are ambiguous or a new feature or design needs exploration before implementation. Not for clear, bounded edits, turning an approved design into an implementation plan (writing-plans), or executing an existing plan."

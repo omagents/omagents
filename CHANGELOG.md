@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.4] - 2026-12-23
+
+### Fixed
+
+- **Concurrent Board Service cold starts can no longer both lose the profile lock.** `acquireBoardServiceKernelLock()` treated any `SQLITE_BUSY` as proof that another live service owned the profile, but two processes opening a fresh lock database at the same instant can both observe transient lock-upgrade contention, both return `not_owner`, and both exit cleanly — leaving clients waiting for a winner that does not exist until the 15-second startup timeout degrades the Board to in-memory. The kernel-lock candidate now retries contention with jittered backoff over a bounded budget (`BOARD_SERVICE_KERNEL_LOCK_RETRY_BUDGET_MS`, 250 ms) and only reports `not_owner` after persistent contention; the client also spawns a bounded replacement candidate when a cleanly exited candidate leaves no endpoint after the settle window. A real two-process race test over fresh profiles pins exactly one owner per round, and transient contention/retry-budget behavior is unit-tested.
+- **The offline cache seal no longer goes stale on release version alignment.** Its lock fingerprint now covers the dependency-relevant lockfile only (root/workspace versions and internal `@omagents/*` pins excluded), so a version bump no longer forces a network `cache:seed`; evidence fingerprints still refresh offline through `npm run cache:seal:offline`, and stale-seal errors name the right command.
+- **The cache-probe host tie is hermetic.** The `verifyAiRuntime` host/`opencode` tie test in `tests/cache-probe-replay.test.js` is now opt-in through `OMAGENTS_CACHE_PROBE_VERIFY_RUNTIME=1`, so default `npm test` no longer fails on a developer machine whose installed `opencode` is newer than the pinned `@opencode/ai@2.4.5` adapter, and CI no longer passes only because a repo-local directory happens to be absent.
+
 ## [0.25.3] - 2026-12-23
 
 ### Fixed
