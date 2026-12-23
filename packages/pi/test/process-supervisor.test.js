@@ -362,6 +362,7 @@ test("the parent client retransmits the same commandId after an ack is lost", as
   const child = createFakeIpcChild()
   const supervisor = createProcessSupervisor({
     spawn: () => child,
+    execPath: process.execPath,
     platform: "linux",
     ipcDeadlineMs: 20,
     ipcMaxAttempts: 3,
@@ -397,6 +398,7 @@ test("the parent client fails closed when a command is never acknowledged", asyn
   const child = createFakeIpcChild()
   const supervisor = createProcessSupervisor({
     spawn: () => child,
+    execPath: process.execPath,
     platform: "linux",
     ipcDeadlineMs: 10,
     ipcMaxAttempts: 2,
@@ -423,6 +425,7 @@ test("an asynchronous send failure settles the command failed instead of crashin
   const child = createFakeIpcChild()
   const supervisor = createProcessSupervisor({
     spawn: () => child,
+    execPath: process.execPath,
     platform: "linux",
     ipcDeadlineMs: 50,
     timers: globalThis,
@@ -453,6 +456,7 @@ test("an initial start send failure uses the supervisor-error path exactly once"
   const errors = []
   const supervisor = createProcessSupervisor({
     spawn: () => child,
+    execPath: process.execPath,
     platform: "linux",
     ipcDeadlineMs: 20,
     ipcMaxAttempts: 2,
@@ -486,6 +490,7 @@ test("a deadman message reaches the runner callback with its real reason", async
   const reasons = []
   const supervisor = createProcessSupervisor({
     spawn: () => child,
+    execPath: process.execPath,
     platform: "linux",
     ipcDeadlineMs: 20,
     timers: globalThis,
@@ -540,6 +545,7 @@ test("unsupported cancellation never sends IPC and settle never claims clean", a
   const child = createFakeIpcChild()
   const supervisor = createProcessSupervisor({
     spawn: () => child,
+    execPath: process.execPath,
     platform: "win32",
     timers: globalThis,
   })
@@ -574,6 +580,7 @@ test("the real supervisor settles an ENOENT pre-spawn as not created", async (t)
     return
   }
   const supervisor = createProcessSupervisor({
+    execPath: process.execPath,
     platform: process.platform,
     timers: globalThis,
     ipcDeadlineMs: 200,
@@ -605,6 +612,7 @@ test("a lost parent IPC makes the live leader kill its own group", async (t) => 
   const pidFile = path.join(dir, "child.pid")
 
   const supervisor = createProcessSupervisor({
+    execPath: process.execPath,
     platform: process.platform,
     timers: globalThis,
     killTimeoutMs: 150,
