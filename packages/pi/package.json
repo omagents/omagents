@@ -1,6 +1,6 @@
 {
   "name": "@omagents/omagents-pi",
-  "version": "0.25.2",
+  "version": "0.25.3",
   "description": "Background Pi subagents with a durable Job Board — plus 31 skills, MCP servers, and Python tooling.",
   "type": "module",
   "main": "src/extension.js",
@@ -44,7 +44,7 @@
     "pi": ">=1.10.0 <2"
   },
   "dependencies": {
-    "@omagents/core": "0.25.2"
+    "@omagents/core": "0.25.3"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

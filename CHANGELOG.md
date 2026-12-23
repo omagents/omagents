@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.3] - 2026-12-23
+
+### Fixed
+
+- **The profile tenure records the real host name, not the `HOSTNAME` environment value.** `acquireProfileOwnership()` defaulted its owner record's hostname to `process.env.HOSTNAME ?? "localhost"`. Pi and other packaged Bun hosts often run with `HOSTNAME` unset (and interactive shells export their own value), so a tenure written from such a process could name `localhost` or an unrelated host — inconsistent with the recovery claim and writer marker paths in the same module and misleading to any liveness check that compares host names. The default is now `os.hostname()`, pinned by a regression test covering both a set and an unset `HOSTNAME`.
+
 ## [0.25.2] - 2026-12-23
 
 ### Fixed
