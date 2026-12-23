@@ -170,3 +170,33 @@ jobs:
         env:
           OMAGENTS_TEST_PYTHON: ${{ github.workspace }}/${{ matrix.python_bin }}
         run: npm run test:browser
+
+  stress:
+    name: Concurrency stress (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.22.3"
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Cold-start lock races and process supervision are timing-sensitive; one
+      # green run is not evidence they are deterministic. Repeat the small set
+      # that exercises real processes and kernel locks so a flake fails here
+      # before it reaches a release tag.
+      - name: Repeat concurrency-sensitive Board and ownership tests
+        run: |
+          for round in 1 2 3 4 5; do
+            echo "::group::concurrency stress round ${round}"
+            node --test packages/core/test/board-service-lock-race.test.js
+            node --test packages/core/test/board-service.test.js
+            node --test packages/core/test/board-service-multiprocess.test.js
+            node --test packages/core/test/profile-ownership.test.js
+            echo "::endgroup::"
+          done

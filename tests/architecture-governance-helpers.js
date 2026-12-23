@@ -322,6 +322,13 @@ export function collectSurfaceInventory(root = ROOT) {
     const manifest = JSON.parse(
       fs.readFileSync(path.join(root, "packages", id, "package.json"), "utf8")
     )
+    // Internal workspace pins are aligned by the release version setter and
+    // asserted by documentation.test.js; the surface budget tracks dependency
+    // names, not the release number that changes on every version bump.
+    const dependencies = sortedObject(manifest.dependencies)
+    for (const name of Object.keys(dependencies)) {
+      if (name.startsWith("@omagents/")) dependencies[name] = "workspace"
+    }
     packages[id] = {
       exports: Object.fromEntries(
         Object.entries(SURFACE_ENTRYPOINTS[id]).map(([subpath, entrypoint]) => [
@@ -335,7 +342,7 @@ export function collectSurfaceInventory(root = ROOT) {
         exports: manifest.exports ?? null,
         bin: sortedObject(manifest.bin),
         files: manifest.files === undefined ? null : [...manifest.files].sort(),
-        dependencies: sortedObject(manifest.dependencies),
+        dependencies,
         peerDependencies: sortedObject(manifest.peerDependencies),
       },
     }
@@ -606,12 +613,13 @@ export function collectSupplyChainInventory(root = ROOT) {
     ]) {
       for (const name of Object.keys(manifest[field] ?? {}).sort()) {
         const locked = lockedDirectDependency(root, id, name)
+        const internal = name.startsWith("@omagents/")
         const current = dependencies.get(name) ?? {
           name,
-          version: locked.version ?? null,
+          version: internal ? "workspace" : (locked.version ?? null),
           sources: [],
         }
-        if (current.version !== (locked.version ?? null)) current.version = null
+        if (!internal && current.version !== (locked.version ?? null)) current.version = null
         current.sources.push(`packages/${id}/package.json${suffix}`)
         dependencies.set(name, current)
       }

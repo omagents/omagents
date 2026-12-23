@@ -441,7 +441,7 @@ Hosts evolve faster than any model's memory. Audit against reality, in this orde
 
 ## CI/CD
 
-- **CI** (`ci.yml`): a networked preparation phase explicitly runs `npm run cache:seed` and `npm run browser:install`; every verification job then runs offline. Node 24.22.3 unit/package checks run on Linux, macOS, and Windows, including real offline tarball installs. A second three-OS job runs the packed DSH Web composition with the pre-provisioned Playwright browser, deterministic native events, and local MCP fixtures only. Both jobs create an isolated `.omagents/ci-venv` containing only Jinja2 and pass its absolute interpreter (`bin/python` on Unix, `Scripts/python.exe` on Windows); the browser helper falls back to `python3` on Unix and `python` on Windows when no override is set.
+- **CI** (`ci.yml`): a networked preparation phase explicitly runs `npm run cache:seed` and `npm run browser:install`; every verification job then runs offline. Node 24.22.3 unit/package checks run on Linux, macOS, and Windows, including real offline tarball installs. A second three-OS job runs the packed DSH Web composition with the pre-provisioned Playwright browser, deterministic native events, and local MCP fixtures only. Both jobs create an isolated `.omagents/ci-venv` containing only Jinja2 and pass its absolute interpreter (`bin/python` on Unix, `Scripts/python.exe` on Windows); the browser helper falls back to `python3` on Unix and `python` on Windows when no override is set. A dedicated Ubuntu concurrency stress job repeats the real-process Board Service cold-start race, start storm, multiprocess, and profile-ownership tests five times so timing flakes fail before a release tag.
 - **Publish** (`publish.yml`): OIDC trusted publishing on `v*` tag push, followed by idempotent GitHub Release creation with GitHub-generated notes. No npm token needed.
 
 ## Publishing
@@ -450,7 +450,7 @@ All five package manifests and every host's exact `@omagents/core` dependency mu
 
 Release automation:
 
-- `node scripts/set-release-version.js <exact-version>` aligns the private root, all five packages, every host's exact Core dependency, and the workspace lockfile; it requires a clean working tree.
+- `node scripts/set-release-version.js <exact-version>` aligns the private root, all five packages, every host's exact Core dependency, the workspace lockfile, and the release-candidate version marker in every root README; it requires a clean working tree. Version assertions in tests derive the expected value from the root `package.json` (internal `@omagents/*` pins are normalized to `workspace` in architecture-governance baselines), so a release bump only rewrites manifests, the lockfile, and README markers.
 - `npm run release:check` runs the complete gate on a clean checkout. Local development may use `npm run release:check -- --allow-dirty`; the publish workflow never uses that override.
 - `node scripts/publish-all.js` prints a side-effect-free plan. `node scripts/publish-all.js --execute` reruns the clean full gate, rechecks the inspected artifacts, verifies registry state, and performs the release; never use `--execute` without explicit user authorization.
 

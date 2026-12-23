@@ -722,9 +722,12 @@ test("Core package has the aligned version and no host runtime dependencies", as
   const packageJson = JSON.parse(
     await readFile(new URL("../package.json", import.meta.url), "utf8")
   )
+  const rootPackageJson = JSON.parse(
+    await readFile(new URL("../../../package.json", import.meta.url), "utf8")
+  )
 
   assert.equal(packageJson.name, "@omagents/core")
-  assert.equal(packageJson.version, "0.25.4")
+  assert.equal(packageJson.version, rootPackageJson.version)
   assert.equal(packageJson.type, "module")
   assert.equal(packageJson.main, "src/index.js")
   for (const dependency of Object.keys(packageJson.dependencies || {})) {

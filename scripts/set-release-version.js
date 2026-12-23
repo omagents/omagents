@@ -36,7 +36,7 @@ function writeVersionUpdates(current, updates, lease, replaceFile) {
   const rollbackDirectory = path.join(stagingDirectory, "rollback")
   const pending = updates.map((update) => ({
     ...update,
-    bytes: Buffer.from(serialized(update.value), "utf8"),
+    bytes: Buffer.from(update.contents ?? serialized(update.value), "utf8"),
   }))
   const entries = []
   const touched = new Set()
@@ -47,8 +47,8 @@ function writeVersionUpdates(current, updates, lease, replaceFile) {
     for (const [index, update] of pending.entries()) {
       const original = fs.readFileSync(update.filePath)
       const mode = fs.statSync(update.filePath).mode & 0o777
-      const stagedPath = path.join(newDirectory, `${index}.json`)
-      const originalPath = path.join(originalDirectory, `${index}.json`)
+      const stagedPath = path.join(newDirectory, `${index}.staged`)
+      const originalPath = path.join(originalDirectory, `${index}.staged`)
       writeStagedFile(stagedPath, update.bytes, mode)
       writeStagedFile(originalPath, original, mode)
       entries.push({ ...update, original, mode, stagedPath, originalPath })
@@ -85,7 +85,7 @@ function writeVersionUpdates(current, updates, lease, replaceFile) {
       for (const index of [...touched].reverse()) {
         const entry = entries[index]
         try {
-          const rollbackPath = path.join(rollbackDirectory, `${index}.json`)
+          const rollbackPath = path.join(rollbackDirectory, `${index}.staged`)
           fs.copyFileSync(entry.originalPath, rollbackPath)
           fs.chmodSync(rollbackPath, entry.mode)
           fs.renameSync(rollbackPath, entry.filePath)
@@ -105,6 +105,36 @@ function writeVersionUpdates(current, updates, lease, replaceFile) {
   }
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+/**
+ * Rewrite the release-candidate version marker in every root README so a
+ * version bump does not leave the five-language docs stale. Only an existing
+ * README that already names the previous version is staged; fixtures without
+ * README files keep their previous behavior. The documentation test still pins
+ * that every README names the aligned version.
+ */
+function readmeVersionUpdates(root, previousVersion, nextVersion) {
+  const pattern = new RegExp(
+    `(?<![0-9A-Za-z.+-])${escapeRegExp(previousVersion)}(?![0-9A-Za-z.+-])`,
+    "g"
+  )
+  return fs
+    .readdirSync(root)
+    .filter((file) => /^README(?:\..+)?\.md$/.test(file))
+    .sort()
+    .flatMap((file) => {
+      const filePath = path.join(root, file)
+      if (!fs.statSync(filePath).isFile()) return []
+      const text = fs.readFileSync(filePath, "utf8")
+      if (!text.includes(previousVersion)) return []
+      const next = text.replace(pattern, nextVersion)
+      return next === text ? [] : [{ filePath, contents: next }]
+    })
+}
+
 export function setReleaseVersion(
   version,
   { root = ROOT, gitStatus = readGitStatus, replaceFile = fs.renameSync } = {}
@@ -114,6 +144,7 @@ export function setReleaseVersion(
   try {
     assertCleanWorkingTree(root, gitStatus)
     const current = readReleasePlan(root)
+    const previousVersion = current.version
 
     const rootManifestPath = path.join(current.root, "package.json")
     const rootManifest = JSON.parse(fs.readFileSync(rootManifestPath, "utf8"))
@@ -143,6 +174,7 @@ export function setReleaseVersion(
         { filePath: rootManifestPath, value: rootManifest },
         ...manifests.map(({ pkg, value }) => ({ filePath: pkg.manifestPath, value })),
         { filePath: lockfilePath, value: lockfile },
+        ...readmeVersionUpdates(current.root, previousVersion, version),
       ],
       lease,
       replaceFile

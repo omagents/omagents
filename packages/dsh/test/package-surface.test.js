@@ -11,20 +11,26 @@ import { runNpm } from "./npm-launcher.js"
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const packageJsonPath = resolve(packageDir, "package.json")
+const rootPackageJsonPath = resolve(packageDir, "..", "..", "package.json")
 
 async function readManifest() {
   return JSON.parse(await readFile(packageJsonPath, "utf8"))
 }
 
+async function readRootManifest() {
+  return JSON.parse(await readFile(rootPackageJsonPath, "utf8"))
+}
+
 test("package identity, built ESM entry, and exact Core dependency are aligned", async () => {
   const manifest = await readManifest()
+  const rootVersion = (await readRootManifest()).version
   assert.equal(manifest.name, "@omagents/omagents-dsh")
-  assert.equal(manifest.version, "0.25.4")
+  assert.equal(manifest.version, rootVersion)
   assert.equal(manifest.type, "module")
   assert.equal(manifest.main, "./dist/host/index.js")
   assert.equal(manifest.exports["."].default, "./dist/host/index.js")
   assert.equal(manifest.exports["."].types, "./dist/host/index.d.ts")
-  assert.equal(manifest.dependencies["@omagents/core"], "0.25.4")
+  assert.equal(manifest.dependencies["@omagents/core"], rootVersion)
   assert.equal(manifest.dependencies["@omagents/omagents"], undefined)
   assert.equal(manifest.dependencies["@omagents/omagents-codex"], undefined)
   assert.equal(manifest.exports["./client"].default, "./dist/client.js")

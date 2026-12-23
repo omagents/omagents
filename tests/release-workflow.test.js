@@ -170,6 +170,29 @@ test("version setter updates five manifests, the private root, exact Core ranges
   }
 })
 
+test("version setter updates the release-candidate marker in root READMEs", async (t) => {
+  const root = makeWorkspace(t, "0.14.1")
+  fs.writeFileSync(
+    path.join(root, "README.md"),
+    "The current release candidate aligns all five packages at **0.14.1**.\n"
+  )
+  fs.writeFileSync(
+    path.join(root, "README.zh-cn.md"),
+    "当前发布候选版本将五个软件包统一为 **0.14.1**。\n"
+  )
+  fs.writeFileSync(path.join(root, "README.notes.md"), "unrelated 10.14.10 and 0.14.10 token\n")
+  const { setReleaseVersion } = await versionSetter()
+  const plan = setReleaseVersion("0.15.0", { root, gitStatus: () => "" })
+  assert.equal(plan.version, "0.15.0")
+  assert.match(fs.readFileSync(path.join(root, "README.md"), "utf8"), /\*\*0\.15\.0\*\*/)
+  assert.match(fs.readFileSync(path.join(root, "README.zh-cn.md"), "utf8"), /\*\*0\.15\.0\*\*/)
+  assert.equal(
+    fs.readFileSync(path.join(root, "README.notes.md"), "utf8"),
+    "unrelated 10.14.10 and 0.14.10 token\n",
+    "digits embedded in another version are never rewritten"
+  )
+})
+
 test("version setter rejects invalid exact SemVer without touching fixture files", async (t) => {
   const root = makeWorkspace(t)
   const { setReleaseVersion } = await versionSetter()
@@ -1356,4 +1379,20 @@ test("branch pushes run the unit/packed matrix with a single Ubuntu browser lane
     ci.includes('["ubuntu-latest","macos-latest","windows-latest"]'),
     "pull requests and main keep the three-OS browser composition"
   )
+})
+
+test("CI repeats concurrency-sensitive Board tests in a dedicated Ubuntu stress job", () => {
+  const ci = fs.readFileSync(path.join(ROOT, ".github", "workflows", "ci.yml"), "utf8")
+  const stressJob = ci.split("  stress:")[1]
+  assert.ok(stressJob, "the stress job must exist")
+  assert.match(stressJob, /runs-on: ubuntu-latest/)
+  assert.match(stressJob, /for round in 1 2 3 4 5/, "the stress job must repeat, not run once")
+  for (const file of [
+    "packages/core/test/board-service-lock-race.test.js",
+    "packages/core/test/board-service.test.js",
+    "packages/core/test/board-service-multiprocess.test.js",
+    "packages/core/test/profile-ownership.test.js",
+  ]) {
+    assert.ok(stressJob.includes(file), `${file} must run in the stress job`)
+  }
 })

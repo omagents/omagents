@@ -7,6 +7,7 @@ import path from "node:path"
 
 const ROOT = path.resolve(import.meta.dirname, "..")
 const CLI = path.join(ROOT, "packages", "opencode", "bin", "install.js")
+const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version
 
 function makeTempDir(t, prefix) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
@@ -144,7 +145,7 @@ test("OpenCode CLI prints its package version without installing", (t) => {
 
   const result = runCli(["--version"], { cwd: tempProject, home: tempHome })
   assertSuccess(result)
-  assert.equal(result.stdout.trim(), "0.25.4")
+  assert.equal(result.stdout.trim(), VERSION)
   assert.equal(fs.existsSync(path.join(tempProject, "opencode.json")), false)
 })
 
