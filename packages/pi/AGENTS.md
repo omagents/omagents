@@ -7,6 +7,7 @@ and `packages/core/AGENTS.md` first.
 ## Boundaries
 
 - Plain ESM JavaScript. No build step and no TypeScript.
+- Path handling follows the root rule: obtain the path API from Core's `platformPath(platform)` instead of importing `node:path`, and use `fileURLToPath`/`pathToFileURL` for file URLs.
 - Host-provided packages (`@earendil-works/pi-coding-agent`, `pi-ai`, `pi-agent-core`,
   `pi-tui`, `typebox`) belong in `peerDependencies` with `*`, never in `dependencies`.
   Do not import them: the extension receives the Pi API object as its argument.

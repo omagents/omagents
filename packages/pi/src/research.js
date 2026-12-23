@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto"
-import path from "node:path"
+import { fileURLToPath } from "node:url"
 
+import { platformPath } from "@omagents/core"
 import { Type } from "typebox"
+
+const path = platformPath(process.platform)
 
 /**
  * Trusted Deep Research runtime for Pi.
@@ -88,7 +91,7 @@ export function createPiResearch({
       path.join(
         typeof core.getCorePaths === "function"
           ? core.getCorePaths().skillsDir
-          : path.dirname(new URL(import.meta.url).pathname),
+          : path.dirname(fileURLToPath(import.meta.url)),
         "deep-research",
         "scripts"
       )
@@ -116,7 +119,7 @@ export function createPiResearch({
       path.join(
         typeof core.getCorePaths === "function"
           ? core.getCorePaths().skillsDir
-          : path.dirname(new URL(import.meta.url).pathname),
+          : path.dirname(fileURLToPath(import.meta.url)),
         "deep-research",
         "scripts"
       )

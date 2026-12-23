@@ -7,6 +7,8 @@ import { PassThrough } from "node:stream"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 
+import { platformPath } from "@omagents/core"
+
 import { removePiTempProfile } from "./remove-temp-profile.js"
 
 import {
@@ -644,56 +646,68 @@ test("a lost parent IPC makes the live leader kill its own group", async (t) => 
   assert.ok(spawned.pid > 0)
 })
 
-test("the supervisor runtime is Node, never the packaged Pi executable", () => {
-  // The resolver joins with the running platform's `path` and splits PATH with
-  // the platform separator, so the fixtures are built the same way instead of
-  // assuming POSIX paths.
-  const isWindows = process.platform === "win32"
-  const separator = isWindows ? ";" : ":"
-  const nodeName = isWindows ? "node.exe" : "node"
-  const pathDirectory = path.join("/opt/node/bin")
-  const nodeCandidate = path.join(pathDirectory, nodeName)
-  const piBinary = path.join("/usr/lib/pi-coding-agent", "pi")
-  const nodeBinary = path.join("/usr/bin", nodeName)
-  const customNode = path.join("/custom", nodeName)
-  const existing = new Set([piBinary, nodeCandidate])
-  const exists = (candidate) => existing.has(candidate)
+test("the supervisor runtime follows win32 and POSIX path semantics on every host", () => {
+  const win32 = platformPath("win32")
+  const posix = platformPath("linux")
+  const windowsPi = "C:\\Program Files\\Pi\\pi.exe"
+  const windowsNode = "C:\\Program Files\\Node\\node.exe"
+  const posixPi = "/usr/lib/pi-coding-agent/pi"
+  const posixNode = "/usr/bin/node"
 
   // A packaged Pi reports its own binary as execPath; that binary would treat the
-  // supervisor script as a prompt, so resolution must fall through to PATH.
+  // supervisor script as a prompt, so resolution must fall through to PATH using
+  // the requested platform's delimiter and executable names.
   assert.equal(
     resolveSupervisorRuntime({
-      execPath: piBinary,
-      platform: process.platform,
-      env: { PATH: [path.join("/usr/bin"), pathDirectory].join(separator) },
-      exists,
+      execPath: windowsPi,
+      platform: "win32",
+      env: { PATH: ["D:\\missing", win32.dirname(windowsNode)].join(win32.delimiter) },
+      exists: (candidate) => candidate === windowsNode,
     }),
-    nodeCandidate
+    windowsNode
   )
   assert.equal(
     resolveSupervisorRuntime({
-      execPath: nodeBinary,
-      platform: process.platform,
-      env: { PATH: path.join("/usr/bin") },
+      execPath: posixPi,
+      platform: "linux",
+      env: { PATH: [posix.dirname(posixNode)].join(posix.delimiter) },
+      exists: (candidate) => candidate === posixNode,
+    }),
+    posixNode
+  )
+  assert.equal(
+    resolveSupervisorRuntime({
+      execPath: posixNode,
+      platform: "linux",
+      env: { PATH: "" },
       exists: () => true,
     }),
     // A Node execPath is returned as-is; only the override is resolved.
-    nodeBinary
+    posixNode
   )
   assert.equal(
     resolveSupervisorRuntime({
-      execPath: piBinary,
-      platform: process.platform,
-      env: { PATH: path.join("/nonexistent"), OMAGENTS_NODE: customNode },
-      exists: (candidate) => candidate === customNode,
+      execPath: windowsPi,
+      platform: "win32",
+      env: { PATH: "", OMAGENTS_NODE: "C:\\custom\\node.exe" },
+      exists: (candidate) => candidate === "C:\\custom\\node.exe",
     }),
-    path.resolve(customNode)
+    "C:\\custom\\node.exe"
   )
   assert.equal(
     resolveSupervisorRuntime({
-      execPath: piBinary,
-      platform: process.platform,
-      env: { PATH: path.join("/usr/bin") },
+      execPath: posixPi,
+      platform: "linux",
+      env: { PATH: "", OMAGENTS_NODE: "/custom/node" },
+      exists: (candidate) => candidate === "/custom/node",
+    }),
+    "/custom/node"
+  )
+  assert.equal(
+    resolveSupervisorRuntime({
+      execPath: windowsPi,
+      platform: "win32",
+      env: { PATH: "C:\\nonexistent" },
       exists: () => false,
     }),
     undefined

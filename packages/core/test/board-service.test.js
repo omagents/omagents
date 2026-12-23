@@ -22,6 +22,7 @@ import {
   resolveBoardServiceRuntime,
   stopBoardService,
 } from "../src/board-service/index.js"
+import { platformPath } from "../src/platform-path.js"
 
 const fixturePath = fileURLToPath(new URL("./fixtures/board-service-ensure.js", import.meta.url))
 const delayedFixturePath = fileURLToPath(
@@ -293,85 +294,132 @@ test("a start failure is bounded and reports a typed code", { timeout: 20000 }, 
   assert.equal(recovered.board, "durable")
 })
 
-test("Board Service runtime resolution prefers embedded Bun and falls back without external software", () => {
-  const separator = process.platform === "win32" ? ";" : ":"
-  const piBinary = path.join("/usr/lib/pi-coding-agent", "pi")
-  const nodeBinary = path.join("/usr/bin", process.platform === "win32" ? "node.exe" : "node")
-  const bunBinary = path.join("/opt/bun/bin", process.platform === "win32" ? "bun.exe" : "bun")
-  const customNode = path.join("/custom", "node")
+test("Board Service runtime resolution follows win32 and POSIX path semantics on every host", () => {
+  const win32 = platformPath("win32")
+  const posix = platformPath("linux")
+  const windowsPi = "C:\\Program Files\\Pi\\pi.exe"
+  const windowsNode = "C:\\Program Files\\Node\\node.exe"
+  const windowsBun = "C:\\Tools\\bun\\bun.exe"
+  const posixPi = "/usr/lib/pi-coding-agent/pi"
+  const posixNode = "/usr/bin/node"
+  const posixBun = "/opt/bun/bin/bun"
 
-  // A packaged Bun host embeds its runtime; the embedded runtime wins over any
-  // external Node installation, so the service needs no separate install.
+  // Windows: a packaged Bun host uses its embedded runtime before any external
+  // PATH Node installation and receives the explicit BUN_BE_BUN marker.
   assert.deepEqual(
     resolveBoardServiceRuntime({
-      execPath: piBinary,
+      execPath: windowsPi,
+      platform: "win32",
+      env: { PATH: [win32.dirname(windowsNode), win32.dirname(windowsPi)].join(win32.delimiter) },
+      versions: { bun: "1.4.4" },
+      exists: (candidate) => [windowsPi, windowsNode].includes(candidate),
+    }),
+    { command: windowsPi, env: { BUN_BE_BUN: "1" } }
+  )
+
+  // Windows: PATH fallback splits with `;`, looks for `.exe` names, and joins
+  // with the Windows separator. This passed on Linux even when the resolver
+  // still used the host path module, which is how the regression reached CI.
+  assert.deepEqual(
+    resolveBoardServiceRuntime({
+      execPath: "C:\\host\\launcher.exe",
+      platform: "win32",
+      env: { PATH: ["D:\\missing", win32.dirname(windowsNode)].join(win32.delimiter) },
+      versions: {},
+      exists: (candidate) => candidate === windowsNode,
+    }),
+    { command: windowsNode, env: {} }
+  )
+  assert.deepEqual(
+    resolveBoardServiceRuntime({
+      execPath: windowsPi,
+      platform: "win32",
+      env: { PATH: "", OMAGENTS_NODE: "C:\\custom\\node.exe" },
+      versions: {},
+      exists: (candidate) => candidate === "C:\\custom\\node.exe",
+    }),
+    { command: "C:\\custom\\node.exe", env: {} }
+  )
+  assert.deepEqual(
+    resolveBoardServiceRuntime({
+      execPath: windowsBun,
+      platform: "win32",
+      env: { PATH: "" },
+      versions: { bun: "1.4.4" },
+      exists: (candidate) => candidate === windowsBun,
+    }),
+    { command: windowsBun, env: {} }
+  )
+
+  // POSIX: override resolution, embedded Bun precedence, direct executables,
+  // PATH fallback, and the missing-runtime failure all behave the same on a
+  // Windows host because the resolver asks for POSIX path semantics.
+  assert.deepEqual(
+    resolveBoardServiceRuntime({
+      execPath: posixPi,
       platform: "linux",
-      env: { PATH: "/usr/bin", OMAGENTS_NODE: customNode },
+      env: { PATH: posix.dirname(posixNode), OMAGENTS_NODE: "/custom/node" },
       versions: { bun: "1.4.4" },
-      exists: (candidate) => [piBinary, nodeBinary, customNode].includes(candidate),
+      exists: (candidate) => [posixPi, posixNode, "/custom/node"].includes(candidate),
     }),
-    { command: path.resolve(customNode), env: {} }
+    { command: "/custom/node", env: {} }
   )
   assert.deepEqual(
     resolveBoardServiceRuntime({
-      execPath: piBinary,
-      platform: process.platform,
-      env: { PATH: "/usr/bin" },
+      execPath: posixPi,
+      platform: "linux",
+      env: { PATH: posix.dirname(posixNode) },
       versions: { bun: "1.4.4" },
-      exists: (candidate) => [piBinary, nodeBinary].includes(candidate),
+      exists: (candidate) => [posixPi, posixNode].includes(candidate),
     }),
-    { command: piBinary, env: { BUN_BE_BUN: "1" } }
+    { command: posixPi, env: { BUN_BE_BUN: "1" } }
   )
-
-  // A current node/bun executable runs the service entry directly.
   assert.deepEqual(
     resolveBoardServiceRuntime({
-      execPath: nodeBinary,
-      platform: process.platform,
+      execPath: posixNode,
+      platform: "linux",
       env: { PATH: "" },
       versions: {},
-      exists: (candidate) => candidate === nodeBinary,
+      exists: (candidate) => candidate === posixNode,
     }),
-    { command: nodeBinary, env: {} }
+    { command: posixNode, env: {} }
   )
   assert.deepEqual(
     resolveBoardServiceRuntime({
-      execPath: bunBinary,
-      platform: process.platform,
+      execPath: posixBun,
+      platform: "linux",
       env: { PATH: "" },
       versions: { bun: "1.4.4" },
-      exists: (candidate) => candidate === bunBinary,
+      exists: (candidate) => candidate === posixBun,
     }),
-    { command: bunBinary, env: {} }
+    { command: posixBun, env: {} }
   )
-
-  // PATH fallback accepts either Node or Bun.
   assert.deepEqual(
     resolveBoardServiceRuntime({
       execPath: "/usr/lib/host/launcher",
-      platform: process.platform,
+      platform: "linux",
       env: {
-        PATH: ["/missing", path.dirname(nodeBinary), path.dirname(bunBinary)].join(separator),
+        PATH: ["/missing", posix.dirname(posixNode), posix.dirname(posixBun)].join(posix.delimiter),
       },
       versions: {},
-      exists: (candidate) => [nodeBinary, bunBinary].includes(candidate),
+      exists: (candidate) => [posixNode, posixBun].includes(candidate),
     }),
-    { command: nodeBinary, env: {} }
+    { command: posixNode, env: {} }
   )
   assert.deepEqual(
     resolveBoardServiceRuntime({
       execPath: "/usr/lib/host/launcher",
-      platform: process.platform,
-      env: { PATH: [path.dirname(bunBinary), path.dirname(nodeBinary)].join(separator) },
+      platform: "linux",
+      env: { PATH: posix.dirname(posixBun) },
       versions: {},
-      exists: (candidate) => candidate === bunBinary,
+      exists: (candidate) => candidate === posixBun,
     }),
-    { command: bunBinary, env: {} }
+    { command: posixBun, env: {} }
   )
   assert.equal(
     resolveBoardServiceRuntime({
       execPath: "/usr/lib/host/launcher",
-      platform: process.platform,
+      platform: "linux",
       env: { PATH: "" },
       versions: {},
       exists: () => false,

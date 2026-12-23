@@ -240,6 +240,7 @@ export {
 } from "./request-contract.js"
 export { resolveMcpServers } from "./mcp/resolve-servers.js"
 export { getCorePaths } from "./paths.js"
+export { platformPath } from "./platform-path.js"
 export { listSkillDefinitions } from "./skills/catalog.js"
 export { SKILL_ROUTING_POLICY, USING_SUPERPOWERS_DESCRIPTION } from "./skills/routing-policy.js"
 export {

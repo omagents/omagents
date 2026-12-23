@@ -1,7 +1,8 @@
 import { spawn as spawnProcess } from "node:child_process"
 import fs from "node:fs"
-import path from "node:path"
 import { fileURLToPath } from "node:url"
+
+import { platformPath } from "@omagents/core"
 
 /**
  * Per-job process supervisor for the Pi host.
@@ -60,21 +61,21 @@ export function resolveSupervisorRuntime({
   platform = process.platform,
   exists = fs.existsSync,
 } = {}) {
+  const runtimePath = platformPath(platform)
   const override = env.OMAGENTS_NODE
   if (typeof override === "string" && override.trim() && exists(override)) {
-    return path.resolve(override)
+    return runtimePath.resolve(override)
   }
   // Only a runtime whose own binary is Node may run the supervisor script.
-  if (JS_RUNTIME_BASENAME.test(path.basename(execPath)) && exists(execPath)) {
+  if (JS_RUNTIME_BASENAME.test(runtimePath.basename(execPath)) && exists(execPath)) {
     return execPath
   }
-  const separator = platform === "win32" ? ";" : path.delimiter
   const names = platform === "win32" ? ["node.exe"] : ["node"]
   const searchPath = env.PATH ?? env.Path ?? ""
-  for (const dir of String(searchPath).split(separator)) {
+  for (const dir of String(searchPath).split(runtimePath.delimiter)) {
     if (!dir) continue
     for (const name of names) {
-      const candidate = path.join(dir, name)
+      const candidate = runtimePath.join(dir, name)
       if (exists(candidate)) return candidate
     }
   }

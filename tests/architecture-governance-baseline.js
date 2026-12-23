@@ -299,6 +299,7 @@ export const SURFACE_BASELINE = {
           "parseLaunchGeneration",
           "parseSkillFrontmatter",
           "pathToFileUri",
+          "platformPath",
           "positionToOffset",
           "prepareLaunch",
           "previewFileRename",

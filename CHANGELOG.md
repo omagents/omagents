@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Platform path semantics are now host-independent and governed.** Core exports `platformPath(platform)` (`path.win32`/`path.posix`), and the Board Service and Pi supervisor runtime resolvers use it so a single test covers both Windows and POSIX semantics on every OS instead of only failing later on Windows CI. AGENTS.md now requires every new or touched authored package path API to come from `platformPath(platform)` and forbids direct `node:path` imports; legacy imports are a shrinking ratchet in `tests/platform-path-baseline.js`. The Pi trusted-research fallback uses `fileURLToPath(import.meta.url)` instead of `new URL(...).pathname`, and `tests/platform-path-hygiene.test.js` bans URL-pathname filesystem paths, pins dual-platform resolver coverage, and rejects new direct `node:path` imports.
+
 ## [0.25.1] - 2026-12-22
 
 ### Fixed

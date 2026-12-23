@@ -1662,6 +1662,7 @@ test("root AGENTS pins the technical-debt prevention rules and their enforcement
   for (const mechanism of [
     "tests/format-coverage.test.js",
     "packages/core/test/board-service-platform.test.js",
+    "tests/platform-path-hygiene.test.js",
     "tests/architecture-governance.test.js",
     "tests/release-workflow.test.js",
     "tests/documentation.test.js",

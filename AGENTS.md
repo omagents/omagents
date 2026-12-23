@@ -557,8 +557,8 @@ These rules exist because each of them was violated once and produced real debt.
 10. **Test through the boundary you ship, and await async boundaries.** Mock the RPC/service boundary instead of internal store classes, and never assert against a captured record that a mirror replaces: await the terminal condition and read the live Board. Host-local `JsonJobStore.prototype.save` mocks broke on the service cutover, and a captured lane object reported stale state in the browser composition.
     - Enforced by the host suites that mock `client.request`/`board.*` and by `packages/dsh/test/browser-job-board.spec.ts`.
 
-11. **Platform support is declared, not inferred.** Capability tables state proven and unproven per platform, unproven paths fail closed, and a support claim waits for CI to exercise the real platform.
-    - Enforced by `docs/board-service-platforms.md`, `docs/secure-io-backends.md`, and the governance evidence-completeness check.
+11. **Platform support is declared, not inferred.** Capability tables state proven and unproven per platform, unproven paths fail closed, and a support claim waits for CI to exercise the real platform. Every path API in new or touched authored package code comes from Core's `platformPath(platform)` (never a direct `node:path` import; legacy imports are a shrinking ratchet), and platform-parameterized logic is tested under both POSIX and Windows path semantics on every host. Tests never rely on host `node:path` behavior for a simulated platform, compare raw path strings against `path.resolve()` output, or use `new URL(...).pathname` for filesystem paths (use `fileURLToPath`/`pathToFileURL` and path comparisons instead of path regexes).
+    - Enforced by `docs/board-service-platforms.md`, `docs/secure-io-backends.md`, `tests/platform-path-hygiene.test.js`, `tests/platform-path-baseline.js`, the dual-platform resolver tests, and the governance evidence-completeness check.
 
 12. **Docs are part of the contract.** A behavior change updates `AGENTS.md`, the affected host guide, and all five READMEs in the same commit. Stale wording ("a second Pi process keeps an in-memory Board") outlived four commits because nothing pinned it.
     - Enforced by `tests/documentation.test.js` and the five-language guards.
@@ -585,9 +585,9 @@ These rules exist because each of them was violated once and produced real debt.
 8. **Cross-platform compatibility.** Every code change must work on Linux, macOS, and Windows. Specifically:
    - **Venv paths**: Use `Scripts` on Windows, `bin` on Unix. Detect with `process.platform === "win32"`.
    - **Python command**: Use `python` on Windows, `python3` on Unix.
-   - **PATH separator**: Use `;` on Windows, `:` on Unix.
+   - **PATH separator**: Use `platformPath(platform).delimiter` (or `platformPath(process.platform).delimiter`), never hardcode `;` or `:`.
    - **No bash-only scripts**: Hooks and helper scripts must be Node.js (`.js`), not bash (`.sh`). Use `node` to execute them.
-   - **File paths**: Always use `path.join()` / `path.resolve()`, never hardcode `/` or `\\`.
+   - **File paths**: In all authored package code, obtain the path API from Core's `platformPath(platform)` and never import `node:path` directly: use `const path = platformPath(process.platform)` for host filesystem paths and `platformPath("win32")`/`platformPath("linux")` when computing or testing a specific platform's semantics. Never hardcode `/` or `\\`. Only `packages/core/src/platform-path.js` may select `path.win32`/`path.posix` directly; legacy direct `node:path` imports are recorded in `tests/platform-path-baseline.js` and must be migrated when touched. File URLs use `fileURLToPath`/`pathToFileURL`, never `new URL(...).pathname`.
    - **Executables**: On Windows, Python/pip executables have `.exe` extension (e.g., `python.exe`, `pip.exe`).
 
 ## Common Mistakes to Avoid
@@ -611,4 +611,5 @@ These rules exist because each of them was violated once and produced real debt.
 17. **Don't keep a schema and a hand-written validator as two sources of truth.** Derive the runtime validator and the versioned schema from one declarative contract and pin them with a differential test; the LSP contract drifted 31 times otherwise.
 18. **Don't leave a workspace outside the root format/static globs, and don't add a floating runtime dependency.** A new workspace must fail the gate until covered, and a runtime tool is pinned to an exact version or carries an owned risk acceptance.
 19. **Don't assert against a captured Board record after an async mutation.** Await the terminal condition and read the live Board; a mirror replaces records, so a captured object silently reports stale state.
-20. **Don't turn a red test green by editing the test alone.** Either characterization tests frozen by hash prove behavior preserved, or a semantics-migration document lists the changed invariant and the reason for each changed expectation.
+20. **Don't import `node:path` directly or write platform-dependent path assertions.** Use `platformPath(platform)` from Core for every path operation (`const path = platformPath(process.platform)` for host paths), use `fileURLToPath`/`pathToFileURL` for file URLs, and test both POSIX and Windows path semantics on every host. New direct `node:path` imports fail `tests/platform-path-hygiene.test.js`.
+21. **Don't turn a red test green by editing the test alone.** Either characterization tests frozen by hash prove behavior preserved, or a semantics-migration document lists the changed invariant and the reason for each changed expectation.

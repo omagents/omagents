@@ -3,10 +3,12 @@ import { spawn } from "node:child_process"
 import { existsSync as defaultExists } from "node:fs"
 import fs from "node:fs/promises"
 import net from "node:net"
-import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { buildRestrictedEnv } from "../env.js"
+import { platformPath } from "../platform-path.js"
+
+const path = platformPath(process.platform)
 import { createInvocationContext } from "../authorization.js"
 import { inspectJobSnapshotVersion } from "../storage/json-job-store.js"
 import { UnsupportedJobSnapshotVersionError } from "../storage/schema.js"
@@ -40,23 +42,23 @@ export function resolveBoardServiceRuntime({
   exists = defaultExists,
   versions = process.versions,
 } = {}) {
+  const runtimePath = platformPath(platform)
   const override = env.OMAGENTS_NODE
   if (typeof override === "string" && override.trim() && exists(override)) {
-    return { command: path.resolve(override), env: {} }
+    return { command: runtimePath.resolve(override), env: {} }
   }
-  if (exists(execPath) && JS_RUNTIME_BASENAMES.test(path.basename(execPath))) {
+  if (exists(execPath) && JS_RUNTIME_BASENAMES.test(runtimePath.basename(execPath))) {
     return { command: execPath, env: {} }
   }
   if (versions?.bun && exists(execPath)) {
     return { command: execPath, env: { BUN_BE_BUN: "1" } }
   }
-  const separator = platform === "win32" ? ";" : path.delimiter
   const names = platform === "win32" ? ["node.exe", "bun.exe"] : ["node", "bun"]
   const searchPath = env.PATH ?? env.Path ?? ""
-  for (const dir of String(searchPath).split(separator)) {
+  for (const dir of String(searchPath).split(runtimePath.delimiter)) {
     if (!dir) continue
     for (const name of names) {
-      const candidate = path.join(dir, name)
+      const candidate = runtimePath.join(dir, name)
       if (exists(candidate)) return { command: candidate, env: {} }
     }
   }
