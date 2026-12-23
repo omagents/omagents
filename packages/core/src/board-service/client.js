@@ -89,6 +89,16 @@ const START_BACKOFF_MS = Object.freeze([5, 10, 20, 40, 80, 120])
 const START_SETTLE_MS = 250
 
 /**
+ * How many service candidates one cold start may spawn. A candidate that exits
+ * cleanly is the normal losing path while a winner is starting, but if no
+ * endpoint appears after the settle window the winner may have died before
+ * publishing (or the kernel-lock race produced no winner at all). Spawning a
+ * bounded replacement makes the client self-healing instead of waiting for a
+ * phantom winner until the startup deadline.
+ */
+const MAX_START_CANDIDATES = 3
+
+/**
  * A failed service candidate is the only evidence of *why* a start failed, and
  * `stdio: "ignore"` threw that evidence away. The candidate writes its bounded
  * stderr into the profile's private service directory instead, and a start
@@ -268,9 +278,6 @@ async function ensureFresh({
       "BUN_BE_BUN",
     ],
   }).env
-  let spawnFailure
-  let candidateExit
-  let child
   let serviceLog
   try {
     await fs.mkdir(paths.directory, { recursive: true, mode: 0o700 })
@@ -283,109 +290,138 @@ async function ensureFresh({
       error
     )
   }
+
   try {
-    child = spawnImpl(
-      runtime.command,
-      [serviceEntry, "--profile-root", paths.profileRoot, "--start-request-id", startRequestId],
-      {
-        detached: true,
-        stdio: ["ignore", "ignore", serviceLog.fd],
-        windowsHide: true,
-        shell: false,
-        env: childEnvironment,
+    let candidate
+    let candidatesSpawned = 0
+    const spawnCandidate = () => {
+      candidatesSpawned += 1
+      const state = {
+        spawnedAt: Date.now(),
+        exit: undefined,
+        spawnFailure: undefined,
+        child: undefined,
       }
-    )
-  } catch (error) {
-    await serviceLog.close().catch(() => {})
-    throw startFailure(
-      "ERR_BOARD_SERVICE_SPAWN_FAILED",
-      `Board Service candidate could not start: ${error?.message ?? String(error)}`,
-      { profileRoot: paths.profileRoot },
-      error
-    )
-  }
-  await serviceLog.close().catch(() => {})
-  child.once?.("error", (error) => {
-    spawnFailure = error
-  })
-  child.once?.("exit", (code, signal) => {
-    candidateExit = { code, signal }
-  })
-  child.unref?.()
-
-  const startedAt = Date.now()
-  const deadline = startedAt + timeoutMs
-  let reusableStatus
-  let attempt = 0
-
-  while (Date.now() < deadline) {
-    const remaining = deadline - Date.now()
-    const status = await connectBoardService({
-      profileRoot: paths.profileRoot,
-      timeoutMs: Math.max(1, Math.min(backoffMs[backoffMs.length - 1], remaining)),
-    })
-    if (status?.startRequestId === startRequestId) {
-      return { ...status, started: true, reused: false }
-    }
-    if (status) reusableStatus = status
-
-    if (spawnFailure) {
-      throw startFailure(
-        "ERR_BOARD_SERVICE_SPAWN_FAILED",
-        `Board Service candidate could not start: ${spawnFailure.message}`,
-        { profileRoot: paths.profileRoot },
-        spawnFailure
-      )
-    }
-
-    // A losing candidate has already exited: the winner's endpoint answers, so
-    // reuse it rather than spawning a second service.
-    if (reusableStatus && candidateExit) {
-      return { ...reusableStatus, started: false, reused: true }
-    }
-
-    if (candidateExit && Date.now() - startedAt >= START_SETTLE_MS) {
-      // A non-zero exit is a service startup failure, never liveness evidence
-      // for another candidate (a live service would have answered above).
-      if (candidateExit.code !== 0) {
+      let child
+      try {
+        child = spawnImpl(
+          runtime.command,
+          [serviceEntry, "--profile-root", paths.profileRoot, "--start-request-id", startRequestId],
+          {
+            detached: true,
+            stdio: ["ignore", "ignore", serviceLog.fd],
+            windowsHide: true,
+            shell: false,
+            env: childEnvironment,
+          }
+        )
+      } catch (error) {
         throw startFailure(
-          "ERR_BOARD_SERVICE_START_FAILED",
-          `Board Service candidate exited with code ${candidateExit.code}${await serviceFailureDetail(paths, paths.profileRoot)}`,
-          { profileRoot: paths.profileRoot, exitCode: candidateExit.code }
+          "ERR_BOARD_SERVICE_SPAWN_FAILED",
+          `Board Service candidate could not start: ${error?.message ?? String(error)}`,
+          { profileRoot: paths.profileRoot },
+          error
         )
       }
-      // A zero exit is the documented losing-candidate path; keep polling for
-      // the winner until the deadline instead of claiming a service exists.
+      state.child = child
+      // Late events from a replaced candidate must not overwrite the active
+      // candidate's evidence.
+      child.once?.("error", (error) => {
+        if (candidate === state) state.spawnFailure = error
+      })
+      child.once?.("exit", (code, signal) => {
+        if (candidate === state) state.exit = { code, signal }
+      })
+      child.unref?.()
+      candidate = state
+      return state
     }
 
-    const backoff = backoffMs[Math.min(attempt, backoffMs.length - 1)]
-    attempt += 1
-    await delay(Math.max(1, Math.min(backoff, deadline - Date.now())))
-  }
+    spawnCandidate()
 
-  // One last probe: the deadline may have expired in the same tick the winning
-  // candidate published its endpoint.
-  const lastChance = await connectBoardService({
-    profileRoot: paths.profileRoot,
-    timeoutMs: 250,
-  })
-  if (lastChance) {
-    return {
-      ...lastChance,
-      started: lastChance.startRequestId === startRequestId,
-      reused: lastChance.startRequestId !== startRequestId,
+    const startedAt = Date.now()
+    const deadline = startedAt + timeoutMs
+    let reusableStatus
+    let attempt = 0
+
+    while (Date.now() < deadline) {
+      const remaining = deadline - Date.now()
+      const status = await connectBoardService({
+        profileRoot: paths.profileRoot,
+        timeoutMs: Math.max(1, Math.min(backoffMs[backoffMs.length - 1], remaining)),
+      })
+      if (status?.startRequestId === startRequestId) {
+        return { ...status, started: true, reused: false }
+      }
+      if (status) reusableStatus = status
+
+      if (candidate.spawnFailure) {
+        throw startFailure(
+          "ERR_BOARD_SERVICE_SPAWN_FAILED",
+          `Board Service candidate could not start: ${candidate.spawnFailure.message}`,
+          { profileRoot: paths.profileRoot },
+          candidate.spawnFailure
+        )
+      }
+
+      // A losing candidate has already exited: the winner's endpoint answers, so
+      // reuse it rather than spawning a second service.
+      if (reusableStatus && candidate.exit) {
+        return { ...reusableStatus, started: false, reused: true }
+      }
+
+      if (candidate.exit && Date.now() - candidate.spawnedAt >= START_SETTLE_MS) {
+        // A non-zero exit is a service startup failure, never liveness evidence
+        // for another candidate (a live service would have answered above).
+        if (candidate.exit.code !== 0) {
+          throw startFailure(
+            "ERR_BOARD_SERVICE_START_FAILED",
+            `Board Service candidate exited with code ${candidate.exit.code}${await serviceFailureDetail(paths, paths.profileRoot)}`,
+            { profileRoot: paths.profileRoot, exitCode: candidate.exit.code }
+          )
+        }
+        // A zero exit is the documented losing-candidate path while a winner
+        // is publishing. If no service answers after the settle window, spawn
+        // a bounded replacement instead of waiting for a winner that may not
+        // exist.
+        if (!reusableStatus && candidatesSpawned < MAX_START_CANDIDATES) {
+          spawnCandidate()
+          attempt = 0
+          continue
+        }
+      }
+
+      const backoff = backoffMs[Math.min(attempt, backoffMs.length - 1)]
+      attempt += 1
+      await delay(Math.max(1, Math.min(backoff, deadline - Date.now())))
     }
-  }
-  const timeoutDetail = await serviceFailureDetail(paths, paths.profileRoot)
-  throw startFailure(
-    "ERR_BOARD_SERVICE_START_TIMEOUT",
-    `Board Service startup timed out${timeoutDetail}`,
-    {
+
+    // One last probe: the deadline may have expired in the same tick the winning
+    // candidate published its endpoint.
+    const lastChance = await connectBoardService({
       profileRoot: paths.profileRoot,
-      elapsedMs: Date.now() - startedAt,
-      candidateExited: candidateExit !== undefined,
+      timeoutMs: 250,
+    })
+    if (lastChance) {
+      return {
+        ...lastChance,
+        started: lastChance.startRequestId === startRequestId,
+        reused: lastChance.startRequestId !== startRequestId,
+      }
     }
-  )
+    const timeoutDetail = await serviceFailureDetail(paths, paths.profileRoot)
+    throw startFailure(
+      "ERR_BOARD_SERVICE_START_TIMEOUT",
+      `Board Service startup timed out${timeoutDetail}`,
+      {
+        profileRoot: paths.profileRoot,
+        elapsedMs: Date.now() - startedAt,
+        candidateExited: candidate?.exit !== undefined,
+      }
+    )
+  } finally {
+    await serviceLog.close().catch(() => {})
+  }
 }
 
 /**

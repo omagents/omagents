@@ -226,7 +226,11 @@ node scripts/cache-probe/replay.mjs --wire-check  # local loopback; no external 
 `--dry-run` and the loopback capture server are exercised in CI by
 `tests/cache-probe-replay.test.js` (pure/deterministic). `--wire-check` needs the
 one-time `@opencode/ai@2.4.5` install and real host tie, so it is not executed in
-CI; its conclusions below are recorded from a manual run, not a CI gate.
+CI; its conclusions below are recorded from a manual run, not a CI gate. The
+host-tie unit test is opt-in for the same reason: run
+`OMAGENTS_CACHE_PROBE_VERIFY_RUNTIME=1 node --test tests/cache-probe-replay.test.js`
+after installing the runtime, so the default `npm test` never depends on the
+local `opencode` version or on repo-local `.omagents/` state.
 
 **`--dry-run`** (exit `0` on success) asserts, from pure data structures: the
 declared request counts; the first request of each sequence is the single

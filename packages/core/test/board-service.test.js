@@ -294,6 +294,42 @@ test("a start failure is bounded and reports a typed code", { timeout: 20000 }, 
   assert.equal(recovered.board, "durable")
 })
 
+test(
+  "a candidate that exits cleanly without a service is replaced",
+  { timeout: 20000 },
+  async (t) => {
+    const profile = makeProfile(t)
+    let spawns = 0
+    const result = profile.track(
+      await ensureBoardService({
+        profileRoot: profile.profileRoot,
+        timeoutMs: 8000,
+        spawnImpl: (command, args, options) => {
+          spawns += 1
+          if (spawns === 1) {
+            // A candidate that loses the lock exits cleanly; if no winner ever
+            // publishes an endpoint, the client must spawn a bounded replacement
+            // instead of waiting for a phantom winner until the deadline.
+            const handlers = {}
+            return {
+              pid: 424244,
+              once(event, handler) {
+                handlers[event] = handler
+                if (event === "exit") setTimeout(() => handler(0, null), 10)
+              },
+              unref() {},
+            }
+          }
+          return spawn(command, args, options)
+        },
+      })
+    )
+    assert.equal(spawns, 2)
+    assert.equal(result.started, true)
+    assert.equal(result.board, "durable")
+  }
+)
+
 test("Board Service runtime resolution follows win32 and POSIX path semantics on every host", () => {
   const win32 = platformPath("win32")
   const posix = platformPath("linux")

@@ -75,6 +75,7 @@ test("contention is classified from SQLITE_BUSY only, and other failures propaga
     lockPath,
     platform: "linux",
     Database: contended.Database,
+    retryBudgetMs: 0,
   })
   assert.equal(loser.owned, false)
   // The fixture simulates a Linux host, so the assertion follows that input,
@@ -87,6 +88,81 @@ test("contention is classified from SQLITE_BUSY only, and other failures propaga
     acquireBoardServiceKernelLock({ lockPath, platform: "linux", Database: failing.Database }),
     /disk I\/O error/
   )
+})
+
+test("transient lock-upgrade contention is retried until one candidate owns the lock", async (t) => {
+  const lockPath = makeLockPath(t)
+  const busy = Object.assign(new Error("database is locked"), { errcode: 5 })
+  let created = 0
+  const delays = []
+  class FlakyDatabase {
+    constructor() {
+      this.index = created
+      created += 1
+      this.isTransaction = false
+    }
+    exec(sql) {
+      if (this.index === 0 && /BEGIN EXCLUSIVE/i.test(sql)) throw busy
+      if (/BEGIN EXCLUSIVE/i.test(sql)) this.isTransaction = true
+    }
+    prepare() {
+      return { get: () => ({ journal_mode: "delete" }) }
+    }
+    close() {}
+  }
+
+  const lease = await acquireBoardServiceKernelLock({
+    lockPath,
+    platform: "linux",
+    Database: FlakyDatabase,
+    retryBudgetMs: 1000,
+    delay: async (ms) => {
+      delays.push(ms)
+    },
+    random: () => 0.5,
+  })
+  assert.equal(lease.owned, true)
+  assert.equal(created, 2, "a BUSY candidate must retry instead of reporting a phantom owner")
+  assert.equal(lease.attempts, 2)
+  assert.equal(delays.length, 1)
+  assert.ok(delays[0] >= 2 && delays[0] <= 20, "the retry backoff is bounded and jittered")
+  await lease.release()
+})
+
+test("persistent contention is bounded by the retry budget and reports a losing candidate", async (t) => {
+  const lockPath = makeLockPath(t)
+  const busy = Object.assign(new Error("database is locked"), { errcode: 5 })
+  let clock = 0
+  let attempts = 0
+  class AlwaysBusy {
+    constructor() {
+      this.isTransaction = false
+    }
+    exec() {
+      attempts += 1
+      throw busy
+    }
+    prepare() {
+      return { get: () => ({ journal_mode: "delete" }) }
+    }
+    close() {}
+  }
+
+  const lease = await acquireBoardServiceKernelLock({
+    lockPath,
+    platform: "linux",
+    Database: AlwaysBusy,
+    retryBudgetMs: 30,
+    now: () => clock,
+    delay: async (ms) => {
+      clock += ms
+    },
+    random: () => 1,
+  })
+  assert.equal(lease.owned, false)
+  assert.ok(attempts > 1, "contention is retried before the budget expires")
+  assert.ok(clock >= 30, "the retry budget bounds the wait")
+  await lease.release()
 })
 
 test("a lock database without a rollback journal fails closed", async (t) => {

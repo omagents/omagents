@@ -930,6 +930,43 @@ test("offline seal verification is network-free and fails fast when the seal is 
   )
 })
 
+test("workspace version alignment does not stale the offline cache lock fingerprint", async () => {
+  const { lockDependencyFingerprint } = await import("../scripts/packed-harness.js")
+  const lock = JSON.parse(fs.readFileSync(path.join(ROOT, "package-lock.json"), "utf8"))
+  const before = lockDependencyFingerprint(lock)
+
+  const bumped = structuredClone(lock)
+  bumped.version = "9.9.9"
+  bumped.packages[""].version = "9.9.9"
+  for (const [key, entry] of Object.entries(bumped.packages)) {
+    if (!key.startsWith("packages/") || !entry || typeof entry !== "object") continue
+    if (typeof entry.version === "string") entry.version = "9.9.9"
+    if (entry.dependencies && Object.hasOwn(entry.dependencies, "@omagents/core")) {
+      entry.dependencies["@omagents/core"] = "9.9.9"
+    }
+  }
+  assert.equal(
+    lockDependencyFingerprint(bumped),
+    before,
+    "a release version bump keeps the dependency seal"
+  )
+
+  const dependencyChanged = structuredClone(lock)
+  const dependencyKey = Object.keys(dependencyChanged.packages).find(
+    (key) =>
+      key.startsWith("node_modules/") &&
+      !key.startsWith("node_modules/@omagents/") &&
+      typeof dependencyChanged.packages[key].integrity === "string"
+  )
+  assert.ok(dependencyKey, "the lockfile must contain at least one registry dependency")
+  dependencyChanged.packages[dependencyKey].integrity = "sha512-changed"
+  assert.notEqual(
+    lockDependencyFingerprint(dependencyChanged),
+    before,
+    "a dependency change still invalidates the seal"
+  )
+})
+
 test("offline seal verification fails closed on stale fingerprints and incomplete cache entries", async (t) => {
   const { buildOfflineCacheSeal, seedOfflineCache, verifyOfflineCacheSeal, verifySealDocument } =
     await import("../scripts/packed-harness.js")

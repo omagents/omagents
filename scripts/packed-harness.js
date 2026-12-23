@@ -318,6 +318,48 @@ function dependencyList(dependencies) {
  * Recompute the complete offline seal from the current lockfile and the
  * versioned evidence. This is pure: it never touches the network or the cache.
  */
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(",")}}`
+  }
+  return JSON.stringify(value)
+}
+
+/**
+ * Fingerprint the lockfile's dependency-relevant content. Workspace version
+ * alignment (the root version, each workspace package version, and the
+ * workspaces' internal `@omagents/*` pins) is excluded: a release bump rewrites
+ * only those fields while the fetched dependency closure stays identical, so it
+ * must not invalidate the offline cache or force a network re-seed. Every
+ * registry dependency change (version, resolved, integrity, closure shape) still
+ * moves the fingerprint.
+ */
+export function lockDependencyFingerprint(lock) {
+  const normalized = structuredClone(lock)
+  delete normalized.version
+  const rootEntry = normalized.packages?.[""]
+  if (rootEntry && typeof rootEntry === "object") delete rootEntry.version
+  for (const [key, entry] of Object.entries(normalized.packages ?? {})) {
+    if (!key.startsWith("packages/") || !entry || typeof entry !== "object") continue
+    delete entry.version
+    if (entry.dependencies && typeof entry.dependencies === "object") {
+      for (const name of Object.keys(entry.dependencies)) {
+        if (name.startsWith("@omagents/")) delete entry.dependencies[name]
+      }
+      if (Object.keys(entry.dependencies).length === 0) delete entry.dependencies
+    }
+  }
+  return hash(canonicalJson(normalized))
+}
+
+/**
+ * Recompute the complete offline seal from the current lockfile and the
+ * versioned evidence. This is pure: it never touches the network or the cache.
+ */
 export function buildOfflineCacheSeal({ root = ROOT, dependencies, testDependencies } = {}) {
   const lockPath = path.join(root, "package-lock.json")
   const lockBytes = fs.readFileSync(lockPath)
@@ -325,7 +367,7 @@ export function buildOfflineCacheSeal({ root = ROOT, dependencies, testDependenc
   const resolvedDependencies = dependencies ?? productionDependencyClosure(lock)
   return {
     schemaVersion: OFFLINE_SEAL_SCHEMA_VERSION,
-    lockSha256: hash(lockBytes),
+    lockSha256: lockDependencyFingerprint(lock),
     sourceSha256: computeSourceFingerprint(root),
     schemaSha256: computeSchemaFingerprint(root),
     evalsSha256: computeEvalsFingerprint(root),
@@ -407,9 +449,13 @@ export function verifySealDocument(seal, { cacheDir = OFFLINE_CACHE, expected } 
     for (const field of ["lockSha256", "sourceSha256", "schemaSha256", "evalsSha256"]) {
       if (seal[field] !== expected[field]) {
         const label = field.replace(/Sha256$/, "")
+        const remediation =
+          field === "lockSha256"
+            ? "run npm run cache:seed"
+            : "run npm run cache:seal:offline to refresh evidence fingerprints without network"
         throw sealError(
           "ERR_OFFLINE_CACHE_SEAL_STALE",
-          `Offline cache seal is stale: ${label} fingerprint changed; run npm run cache:seed`
+          `Offline cache seal is stale: ${label} fingerprint changed; ${remediation}`
         )
       }
     }
@@ -537,7 +583,7 @@ export function refreshOfflineCacheSeal({
   if (seal.lockSha256 !== next.lockSha256) {
     throw sealError(
       "ERR_OFFLINE_CACHE_SEAL_STALE",
-      "Offline cache seal is stale: the lockfile changed; run npm run cache:seed"
+      "Offline cache seal is stale: the lockfile dependency fingerprint changed; run npm run cache:seed"
     )
   }
   if (

@@ -67,7 +67,12 @@ in-memory fallback) when:
 - the lock database cannot use a rollback journal, for example a WAL or
   memory-backed database (`ERR_BOARD_SERVICE_LOCK_UNSUPPORTED_FILESYSTEM`);
 - acquiring the transaction fails with anything other than `SQLITE_BUSY`
-  (busy means "another live service owns it", any other error is a real fault);
+  (any other error is a real fault). `SQLITE_BUSY` is retried with jittered
+  backoff over a bounded budget because two cold starters racing on a fresh lock
+  database can both see transient lock-upgrade contention; only a candidate
+  that still sees busy after the budget reports `not_owner`. A candidate that
+  exits cleanly without an endpoint triggers a bounded replacement spawn in the
+  client, so a race cannot leave clients waiting for a phantom winner;
 - the profile writer evidence is unreadable, or the writer protocol requires a
   maintenance window that was not confirmed.
 
@@ -76,6 +81,8 @@ in-memory fallback) when:
 | Claim                                                                                                                | Evidence                                                                                                           |
 | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | Linux: exclusive lock, contention rejection, release on demand                                                       | Real lock file test in `board-service-platform.test.js`                                                            |
+| Concurrent cold starts always produce one owner (transient BUSY retried, bounded budget)                              | `board-service-lock-race.test.js` real two-process race over 12 fresh profiles; transient-busy unit tests in `board-service-platform.test.js` |
+| Clean-exit candidate without a winner is replaced within the startup deadline                                        | `board-service.test.js` replacement-candidate test                                                                  |
 | Linux: `kill -9` releases the lock, residue is cleaned, effects stay `unknown`                                       | `board-service.test.js` crash test (real `SIGKILL`)                                                                |
 | Concurrency: 16 simultaneous starters yield exactly one service                                                      | `board-service.test.js` start-storm test                                                                           |
 | Idle exit and clean re-acquisition                                                                                   | `board-service.test.js` idle test                                                                                  |
