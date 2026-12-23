@@ -334,6 +334,33 @@ test("an abandoned claim without an owner record is cleared after the grace wind
   assert.equal(fs.existsSync(claimDirectory), false)
 })
 
+test("the tenure owner records the host name, not the HOSTNAME environment value", async (t) => {
+  const root = makeRoot(t)
+  const lockDirectory = path.join(root, "tenure")
+  const previous = process.env.HOSTNAME
+  t.after(() => {
+    if (previous === undefined) delete process.env.HOSTNAME
+    else process.env.HOSTNAME = previous
+  })
+
+  // A shell or launcher may set HOSTNAME, and a Bun/Pi host often runs with it
+  // unset. The tenure must always name the real host so liveness checks never
+  // mistake the local writer for another machine (or vice versa).
+  process.env.HOSTNAME = "not-this-host"
+  const withEnv = await acquireProfileOwnership({ lockDirectory })
+  assert.equal(withEnv.status, "owned")
+  const firstRecord = JSON.parse(fs.readFileSync(path.join(lockDirectory, "owner.json"), "utf8"))
+  assert.equal(firstRecord.hostname, os.hostname())
+  await withEnv.close()
+
+  delete process.env.HOSTNAME
+  const withoutEnv = await acquireProfileOwnership({ lockDirectory })
+  assert.equal(withoutEnv.status, "owned")
+  const secondRecord = JSON.parse(fs.readFileSync(path.join(lockDirectory, "owner.json"), "utf8"))
+  assert.equal(secondRecord.hostname, os.hostname())
+  await withoutEnv.close()
+})
+
 test("a cross-process contender cannot acquire a held tenure", async (t) => {
   const root = makeRoot(t)
   const lockDirectory = path.join(root, "tenure")

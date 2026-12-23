@@ -453,7 +453,7 @@ export async function acquireProfileOwnership({
   lockDirectory,
   legacyLock,
   pid = process.pid,
-  hostname = process.env.HOSTNAME ?? "localhost",
+  hostname = os.hostname(),
   clock,
   fsImpl = fs,
   idGenerator = randomUUID,
