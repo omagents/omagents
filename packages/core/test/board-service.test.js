@@ -310,7 +310,7 @@ test("Board Service runtime resolution prefers embedded Bun and falls back witho
       versions: { bun: "1.4.4" },
       exists: (candidate) => [piBinary, nodeBinary, customNode].includes(candidate),
     }),
-    { command: customNode, env: {} }
+    { command: path.resolve(customNode), env: {} }
   )
   assert.deepEqual(
     resolveBoardServiceRuntime({
