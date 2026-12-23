@@ -9,6 +9,7 @@ import {
   upgradeJobSnapshot,
   validateJobSnapshot,
 } from "./schema.js"
+import { replaceWithRetry } from "../atomic-fs.js"
 
 const MAX_DIAGNOSTICS = 100
 
@@ -208,7 +209,7 @@ export class JsonJobStore {
 
     try {
       await fs.writeFile(temporaryPath, serialized, { encoding: "utf8", flag: "wx" })
-      await fs.rename(temporaryPath, this.#filePath)
+      await replaceWithRetry(temporaryPath, this.#filePath)
     } catch (error) {
       try {
         await fs.unlink(temporaryPath)
@@ -238,7 +239,7 @@ export class JsonJobStore {
     if (dirname(backupPath) !== directory || basename(backupPath) === basename(this.#filePath)) {
       throw new Error("Invalid corrupt-file backup path")
     }
-    await fs.rename(this.#filePath, backupPath)
+    await replaceWithRetry(this.#filePath, backupPath)
     return backupPath
   }
 }

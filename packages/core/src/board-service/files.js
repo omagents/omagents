@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 
+import { replaceWithRetry } from "../atomic-fs.js"
+
 export async function readJsonFile(filePath) {
   const contents = await fs.readFile(filePath, "utf8")
   return JSON.parse(contents)
@@ -18,7 +20,7 @@ export async function writeJsonFileAtomic(filePath, value) {
     await handle.sync()
     await handle.close()
     handle = undefined
-    await fs.rename(temporary, filePath)
+    await replaceWithRetry(temporary, filePath)
   } catch (error) {
     try {
       await handle?.close()

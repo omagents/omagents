@@ -4,6 +4,7 @@ import fs from "node:fs/promises"
 import { dirname, join, relative, resolve, sep } from "node:path"
 
 import { authorizeArtifactRead, isInvocationContext } from "./authorization.js"
+import { replaceWithRetry } from "./atomic-fs.js"
 import { canonicalJson } from "./job-board/event-payload.js"
 import { isRegisteredJobBoard } from "./job-board-brand.js"
 import { resultArtifacts } from "./job-board/result.js"
@@ -243,7 +244,7 @@ async function writeAtomically(filePath, contents, fsImpl) {
     await handle.close()
   }
   try {
-    await fsImpl.rename(temporary, filePath)
+    await replaceWithRetry(temporary, filePath, { fsImpl })
   } catch (error) {
     await fsImpl.rm(temporary, { force: true }).catch(() => {})
     throw error
@@ -718,7 +719,7 @@ export function createArtifactStore({
         await handle.close()
       }
       try {
-        await fsImpl.rename(temporary, objectPath)
+        await replaceWithRetry(temporary, objectPath, { fsImpl })
       } catch (error) {
         await fsImpl.rm(temporary, { force: true }).catch(() => {})
         throw error

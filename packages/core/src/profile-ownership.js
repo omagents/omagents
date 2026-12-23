@@ -3,6 +3,8 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import { dirname, join, resolve } from "node:path"
 
+import { replaceWithRetry } from "./atomic-fs.js"
+
 export const PROFILE_OWNERSHIP_SCHEMA_VERSION = 1
 export const PROFILE_OWNERSHIP_PROTOCOL = "omagents-profile-tenure-v1"
 const PROFILE_OWNER_FILE = "owner.json"
@@ -188,7 +190,7 @@ async function writeOwnerRecord(directory, owner, { fsImpl = fs } = {}) {
   }
 
   try {
-    await fsImpl.rename(temporaryPath, join(directory, PROFILE_OWNER_FILE))
+    await replaceWithRetry(temporaryPath, join(directory, PROFILE_OWNER_FILE), { fsImpl })
   } catch (error) {
     await fsImpl.rm(temporaryPath, { force: true }).catch(() => {})
     throw error
@@ -663,7 +665,7 @@ export async function writeProfileWriterMarker({ boardPath, host, clock, fsImpl 
     await handle.close()
   }
   try {
-    await fsImpl.rename(temporary, markerPath)
+    await replaceWithRetry(temporary, markerPath, { fsImpl })
   } catch (error) {
     await fsImpl.rm(temporary, { force: true }).catch(() => {})
     throw error

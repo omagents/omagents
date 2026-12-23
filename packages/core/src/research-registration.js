@@ -3,6 +3,7 @@ import fs from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
 import { isInvocationContext } from "./authorization.js"
+import { replaceWithRetry } from "./atomic-fs.js"
 import { canonicalJson } from "./job-board/event-payload.js"
 import { createSecureIoBackend, SECURE_IO_ERROR_CODES, SecureIoError } from "./secure-io.js"
 
@@ -451,7 +452,7 @@ async function writeAtomically(filePath, contents, fsImpl) {
     await handle.close()
   }
   try {
-    await fsImpl.rename(temporary, filePath)
+    await replaceWithRetry(temporary, filePath, { fsImpl })
   } catch (error) {
     await fsImpl.rm(temporary, { force: true }).catch(() => {})
     throw error

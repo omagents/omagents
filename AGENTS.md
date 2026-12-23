@@ -589,6 +589,7 @@ These rules exist because each of them was violated once and produced real debt.
    - **No bash-only scripts**: Hooks and helper scripts must be Node.js (`.js`), not bash (`.sh`). Use `node` to execute them.
    - **File paths**: In all authored package code, obtain the path API from Core's `platformPath(platform)` and never import `node:path` directly: use `const path = platformPath(process.platform)` for host filesystem paths and `platformPath("win32")`/`platformPath("linux")` when computing or testing a specific platform's semantics. Never hardcode `/` or `\\`. Only `packages/core/src/platform-path.js` may select `path.win32`/`path.posix` directly; legacy direct `node:path` imports are recorded in `tests/platform-path-baseline.js` and must be migrated when touched. File URLs use `fileURLToPath`/`pathToFileURL`, never `new URL(...).pathname`.
    - **Executables**: On Windows, Python/pip executables have `.exe` extension (e.g., `python.exe`, `pip.exe`).
+   - **Atomic replacement**: Staged-file renames that publish durable state go through Core's `atomic-fs.js` bounded retry for transient Windows sharing failures (`EACCES`/`EPERM`/`EBUSY`/`EAGAIN`); never call `fs.rename` directly for a durable replacement.
 
 ## Common Mistakes to Avoid
 
