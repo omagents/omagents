@@ -36,7 +36,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 npx @omagents/omagents-pi
 ```
 
-インストール後にホストを再起動してください。`@omagents/core`は依存関係として自動的にインストールされるため、**pluginとして別途インストールしないでください**。現在のリリース候補では、5つのパッケージすべてが**0.25.5**に揃っています。
+インストール後にホストを再起動してください。`@omagents/core`は依存関係として自動的にインストールされるため、**pluginとして別途インストールしないでください**。現在のリリース候補では、5つのパッケージすべてが**0.26.0**に揃っています。
 
 Pythonを使用するskillsには、PATH上のPython 3.11+が必要です。DSHにはNode.js `^24.22.3 || >=26.13.1`とDSH `>=0.3.0-rc.4 <0.3.1-0`が必要です。PiにはPi `>=1.10.0 <2`が必要です。プロファイルごとのBoard ServiceはホストのNode.js/Bunランタイム上で動作し、Piのようなパッケージ化されたBunホストは内蔵Bun（`BUN_BE_BUN=1`）を使うため、共有BoardのためにNode.jsやBunを別途インストールする必要はありません。
 

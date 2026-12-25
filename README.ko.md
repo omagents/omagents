@@ -36,7 +36,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 npx @omagents/omagents-pi
 ```
 
-설치 후 호스트를 다시 시작하세요. `@omagents/core`는 의존성으로 자동 설치되므로 **plugin으로 별도 설치하지 마세요**. 현재 릴리스 후보는 다섯 패키지 모두 **0.25.5**로 정렬되어 있습니다.
+설치 후 호스트를 다시 시작하세요. `@omagents/core`는 의존성으로 자동 설치되므로 **plugin으로 별도 설치하지 마세요**. 현재 릴리스 후보는 다섯 패키지 모두 **0.26.0**로 정렬되어 있습니다.
 
 Python 기반 skills를 사용하려면 PATH에서 Python 3.11+를 사용할 수 있어야 합니다. DSH에는 Node.js `^24.22.3 || >=26.13.1` 및 DSH `>=0.3.0-rc.4 <0.3.1-0`이 필요합니다. Pi에는 Pi `>=1.10.0 <2`가 필요합니다. 프로필별 Board Service는 호스트의 Node.js/Bun 런타임에서 실행되며, Pi처럼 패키징된 Bun 호스트는 내장 Bun(`BUN_BE_BUN=1`)을 사용하므로 공유 Board를 위해 Node.js나 Bun을 별도로 설치할 필요가 없습니다.
 
