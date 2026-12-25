@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.5] - 2026-12-25
+
+### Fixed
+
+- **Long-running Pi child sessions no longer fail on legitimate large JSONL records.** Pi's `agent_end` record includes the complete low-level run `messages` array, so the previous 1 MiB single-line cap aborted successful children with `JSONL_LINE_TOO_LONG` and marked completed work as failed. The default single-line and stream allowances are now 128 MiB, matching Pi's aggregate events and the raised artifact blob limit.
+- **The Pi child task deadline is a no-output deadline.** `OMAGENTS_PI_TASK_TIMEOUT_MS` (default one hour) now re-arms on every streamed output chunk, so an actively working long child is not killed at exactly one hour while a stuck silent child still fails with `CHILD_TIMEOUT`.
+- **Approved multi-step plans keep executing continuously.** The shared resident routing policy now directs the agent to load the matching plan-execution skill before the first task and continue in the same run across task, commit, and phase boundaries instead of ending with progress summaries; `executing-plans` and `subagent-driven-development` descriptions state the same continuous-execution expectation.
+- **Long multi-lane campaigns keep their artifacts.** Core artifact quotas rise to 128 MiB per blob, 384 MiB per job, 2 GiB per parent, and 8 GiB per profile root, leaving room for a Pi job's concurrent stdout/stderr reservations and avoiding mid-campaign `This parent has reached its artifact byte limit` failures.
+
 ## [0.25.4] - 2026-12-23
 
 ### Fixed
