@@ -79,7 +79,9 @@ test("the system-prompt policy tells the model when and how to run parallel lane
   assert.match(contract, /multiple `subagent` calls in one message run concurrently/i)
   assert.match(contract, /## When to parallelize/)
   assert.match(contract, /## How to parallelize/)
-  assert.match(contract, /Join once, not every turn/i)
+  assert.match(contract, /do not join after every dispatch or turn/i)
+  assert.match(contract, /times out[^\n]*`parallel_status`/i)
+  assert.match(contract, /inherits the caller's model and thinking level/i)
   assert.match(contract, /dependent work[^\n]*result in the next lane's prompt/i)
   // Every registered background/navigation tool must stay reachable from the
   // resident text; a tool a model never reads about is a tool it never calls.

@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -9,6 +10,42 @@ import { resolvePythonCommand } from "../scripts/python-command.js"
 const ROOT = path.resolve(import.meta.dirname, "..")
 const ENGINE = path.join(ROOT, "packages", "core", "skills", "_shared", "scripts", "loop_engine.py")
 const SKILL = "test-unit"
+const PLAN_HASH = "a".repeat(64)
+const OTHER_PLAN_HASH = "b".repeat(64)
+
+function writePlan(cwd, skill, overrides = {}, filename = `plan-${skill}.json`) {
+  const absolutePath = path.join(cwd, ".omagents", "code-maintenance", filename)
+  fs.mkdirSync(path.dirname(absolutePath), { recursive: true })
+  const document = {
+    schemaVersion: 1,
+    kind: "code-maintenance-plan",
+    mode: skill,
+    ...overrides,
+  }
+  const bytes = Buffer.from(JSON.stringify(document), "utf8")
+  fs.writeFileSync(absolutePath, bytes)
+  return { absolutePath, document, sha256: createHash("sha256").update(bytes).digest("hex") }
+}
+
+function writeEvidence(cwd, filename, overrides = {}) {
+  const absolutePath = path.join(cwd, filename)
+  fs.mkdirSync(path.dirname(absolutePath), { recursive: true })
+  const document = {
+    schemaVersion: 1,
+    kind: "code-maintenance-result",
+    status: "verified",
+    verified: true,
+    exitCode: 0,
+    planSha256: PLAN_HASH,
+    verificationSha256: "c".repeat(64),
+    finalArtifactsSha256: "d".repeat(64),
+    ...overrides,
+    trust: { execution: "same-operation", ...overrides.trust },
+  }
+  const bytes = Buffer.from(JSON.stringify(document), "utf8")
+  fs.writeFileSync(absolutePath, bytes)
+  return { absolutePath, document, sha256: createHash("sha256").update(bytes).digest("hex") }
+}
 
 function useTempDir(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-loop-engine-"))
@@ -151,6 +188,419 @@ test("fail retries 3 times then blocks", (t) => {
   assert.strictEqual(state.tasks[0].attempts, 3)
   assert.strictEqual(state.stats.blocked, 1)
   assert.strictEqual(state.stats.pending, 0)
+})
+
+test("init refuses to overwrite any existing queue", (t) => {
+  const cwd = useTempDir(t)
+  run(cwd, ["init", SKILL, JSON.stringify([{ task_id: "task-a", description: "original" }])])
+  run(cwd, ["complete", SKILL, "task-a", "retained result"])
+  const before = fs.readFileSync(loopPath(cwd), "utf8")
+
+  const result = runResult(
+    cwd,
+    ["init", SKILL, JSON.stringify([{ task_id: "task-a", description: "replacement" }])],
+    1
+  )
+  assertJsonError(result)
+  assert.match(result.stdout, /ensure|reset/)
+  assert.strictEqual(fs.readFileSync(loopPath(cwd), "utf8"), before)
+})
+
+test("ensure resumes without resetting outcomes and rejects a different plan or definition", (t) => {
+  const cwd = useTempDir(t)
+  const tasks = JSON.stringify([{ task_id: "task-a", description: "original" }])
+  const plan = writePlan(cwd, SKILL)
+  const otherPlan = writePlan(cwd, SKILL, { description: "different" }, "other-plan.json")
+  const options = ["--plan", plan.absolutePath, "--max-attempts", "4", "--max-tasks", "3"]
+  run(cwd, ["ensure", SKILL, tasks, ...options])
+  run(cwd, ["complete", SKILL, "task-a", "trusted result"])
+  run(cwd, ["add", SKILL, JSON.stringify({ task_id: "task-b", description: "supplement" })])
+  const before = fs.readFileSync(loopPath(cwd), "utf8")
+
+  const resumed = run(cwd, ["ensure", SKILL, tasks, ...options])
+  assert.match(resumed, /already exists|no changes/i)
+  assert.strictEqual(fs.readFileSync(loopPath(cwd), "utf8"), before)
+
+  run(cwd, ["ensure", SKILL, tasks, "--plan", otherPlan.absolutePath], 1)
+  assert.strictEqual(fs.readFileSync(loopPath(cwd), "utf8"), before)
+  run(
+    cwd,
+    ["ensure", SKILL, JSON.stringify([{ task_id: "task-a", description: "changed" }]), ...options],
+    1
+  )
+  assert.strictEqual(fs.readFileSync(loopPath(cwd), "utf8"), before)
+
+  const state = loadState(cwd)
+  assert.strictEqual(state.plan_sha256, plan.sha256)
+  assert.deepStrictEqual(state.budget, { maxAttempts: 4, maxTasks: 3 })
+  assert.strictEqual(state.tasks[0].status, "completed")
+  assert.strictEqual(state.tasks[0].attempts, 0)
+})
+
+test("status --json distinguishes blocked, completed, and empty queues", (t) => {
+  const cwd = useTempDir(t)
+  const tasks = JSON.stringify([
+    { task_id: "task-a", description: "blocked" },
+    { task_id: "task-b", description: "done" },
+  ])
+  const plan = writePlan(cwd, SKILL)
+  run(cwd, [
+    "ensure",
+    SKILL,
+    tasks,
+    "--plan",
+    plan.absolutePath,
+    "--max-attempts",
+    "4",
+    "--max-tasks",
+    "3",
+  ])
+  run(cwd, [
+    "fail",
+    SKILL,
+    "task-a",
+    "--failure",
+    JSON.stringify({ kind: "permanent", message: "denied" }),
+  ])
+  run(cwd, ["complete", SKILL, "task-b", "done"])
+
+  const mixed = JSON.parse(run(cwd, ["status", SKILL, "--json"]))
+  assert.strictEqual(mixed.noPending, true)
+  assert.strictEqual(mixed.allRowsCompleted, false)
+  assert.strictEqual(mixed.allRowsVerified, false)
+  assert.deepStrictEqual(mixed.pendingTaskIds, [])
+  assert.deepStrictEqual(mixed.blockedTaskIds, ["task-a"])
+  assert.deepStrictEqual(mixed.budget, {
+    maxAttempts: 4,
+    maxTasks: 3,
+    attemptsUsed: 1,
+    tasksUsed: 2,
+    exhausted: false,
+  })
+
+  run(cwd, ["init", "status-complete", JSON.stringify([{ description: "done" }])])
+  run(cwd, ["complete", "status-complete", "1", "done"])
+  const completed = JSON.parse(run(cwd, ["status", "status-complete", "--json"]))
+  assert.strictEqual(completed.noPending, true)
+  assert.strictEqual(completed.allRowsCompleted, true)
+  assert.strictEqual(completed.allRowsVerified, false)
+
+  run(cwd, ["init", "status-empty", "[]"])
+  const empty = JSON.parse(run(cwd, ["status", "status-empty", "--json"]))
+  assert.strictEqual(empty.noPending, true)
+  assert.strictEqual(empty.allRowsCompleted, false)
+  assert.strictEqual(empty.allRowsVerified, false)
+})
+
+test("permanent, interrupted, and cancelled failures block without a retry", (t) => {
+  const cwd = useTempDir(t)
+  for (const kind of ["permanent", "interrupted", "cancelled"]) {
+    const skill = `failure-${kind}`
+    run(cwd, [
+      "init",
+      skill,
+      JSON.stringify([
+        { task_id: "task-a", description: "stop" },
+        { task_id: "task-b", description: "next" },
+      ]),
+    ])
+    run(cwd, [
+      "fail",
+      skill,
+      "task-a",
+      "--failure",
+      JSON.stringify({ kind, message: `${kind} outcome`, key: `${kind}-1` }),
+    ])
+
+    const state = loadState(cwd, skill)
+    assert.strictEqual(state.tasks[0].status, "blocked")
+    assert.strictEqual(state.tasks[0].attempts, 1)
+    assert.strictEqual(state.tasks[0].blocked_reason, kind)
+    assert.strictEqual(state.stats.retried, 0)
+    assert.strictEqual(state.tasks[0].failure_history.length, 1)
+    assert.strictEqual(state.tasks[0].failure_history[0].kind, kind)
+    assert.strictEqual(JSON.parse(run(cwd, ["next", skill])).task_id, "task-b")
+  }
+})
+
+test("a repeated failure key stops no-progress retries and retains bounded history", (t) => {
+  const cwd = useTempDir(t)
+  run(cwd, ["init", SKILL, JSON.stringify([{ task_id: "task-a", description: "retry" }])])
+  const failure = (key) =>
+    run(cwd, [
+      "fail",
+      SKILL,
+      "task-a",
+      "--failure",
+      JSON.stringify({ kind: "transient", message: "same check failed", key }),
+    ])
+
+  failure("check-a:exit-1:artifact-hash-a")
+  assert.strictEqual(loadState(cwd).tasks[0].status, "pending")
+  failure("check-a:exit-1:artifact-hash-a")
+
+  const state = loadState(cwd)
+  assert.strictEqual(state.tasks[0].status, "blocked")
+  assert.strictEqual(state.tasks[0].attempts, 2)
+  assert.strictEqual(state.tasks[0].blocked_reason, "repeated-failure")
+  assert.strictEqual(state.stats.retried, 1)
+  assert.deepStrictEqual(
+    state.tasks[0].failure_history.map((entry) => [entry.attempt, entry.kind, entry.key]),
+    [
+      [1, "transient", "check-a:exit-1:artifact-hash-a"],
+      [2, "transient", "check-a:exit-1:artifact-hash-a"],
+    ]
+  )
+})
+
+test("different failure keys keep the legacy three-attempt ceiling", (t) => {
+  const cwd = useTempDir(t)
+  run(cwd, ["init", SKILL, JSON.stringify([{ task_id: "task-a", description: "retry" }])])
+  for (const key of ["failure-a", "failure-b", "failure-c"]) {
+    run(cwd, [
+      "fail",
+      SKILL,
+      "task-a",
+      "--failure",
+      JSON.stringify({ kind: "transient", message: key, key }),
+    ])
+  }
+  const state = loadState(cwd)
+  assert.strictEqual(state.tasks[0].attempts, 3)
+  assert.strictEqual(state.tasks[0].blocked_reason, "attempt-limit")
+  assert.strictEqual(state.tasks[0].failure_history.length, 3)
+  assert.strictEqual(state.stats.retried, 2)
+})
+
+test("an exhausted queue reports a budget error and resumes only after explicit review", (t) => {
+  const cwd = useTempDir(t)
+  const tasks = JSON.stringify([
+    { task_id: "task-a", description: "first" },
+    { task_id: "task-b", description: "second" },
+  ])
+  run(cwd, ["ensure", SKILL, tasks, "--max-attempts", "2", "--max-tasks", "2"])
+  for (const taskId of ["task-a", "task-b"]) {
+    run(cwd, [
+      "fail",
+      SKILL,
+      taskId,
+      "--failure",
+      JSON.stringify({ kind: "transient", message: `${taskId} failed`, key: `${taskId}-1` }),
+    ])
+  }
+
+  const exhausted = runResult(cwd, ["next", SKILL], 1)
+  assert.match(exhausted.stdout, /BUDGET_EXHAUSTED/)
+  assert.strictEqual(
+    loadState(cwd).tasks.every((task) => task.status === "pending"),
+    true
+  )
+
+  run(cwd, ["budget", SKILL, "--max-attempts", "2", "--reason", "not an increase"], 1)
+  run(cwd, [
+    "budget",
+    SKILL,
+    "--max-attempts",
+    "4",
+    "--max-tasks",
+    "3",
+    "--reason",
+    "reviewed transient failures",
+  ])
+  assert.strictEqual(JSON.parse(run(cwd, ["next", SKILL])).task_id, "task-a")
+  run(cwd, ["add", SKILL, JSON.stringify({ task_id: "task-c", description: "supersedes task-a" })])
+  const beforeExtra = fs.readFileSync(loopPath(cwd), "utf8")
+  run(cwd, ["add", SKILL, JSON.stringify({ task_id: "task-d", description: "over budget" })], 1)
+  assert.strictEqual(fs.readFileSync(loopPath(cwd), "utf8"), beforeExtra)
+
+  const state = loadState(cwd)
+  assert.strictEqual(state.budget.attemptsUsed, undefined)
+  assert.strictEqual(state.budget_history.at(-1).reason, "reviewed transient failures")
+  assert.strictEqual(state.budget_history.at(-1).before.maxAttempts, 2)
+  assert.strictEqual(state.budget_history.at(-1).after.maxAttempts, 4)
+  const status = JSON.parse(run(cwd, ["status", SKILL, "--json"]))
+  assert.strictEqual(status.budget.tasksUsed, 3)
+  assert.strictEqual(status.budget.maxTasks, 3)
+  assert.strictEqual(
+    status.budget.exhausted,
+    false,
+    "maxTasks bounds additions, not existing pending work"
+  )
+})
+
+test("verified evidence completes a plan-bound task idempotently", (t) => {
+  const cwd = useTempDir(t)
+  const plan = writePlan(cwd, SKILL)
+  run(cwd, [
+    "ensure",
+    SKILL,
+    JSON.stringify([{ task_id: "task-a", description: "verified" }]),
+    "--plan",
+    plan.absolutePath,
+  ])
+  const evidence = writeEvidence(cwd, ".omagents/code-maintenance/result-1.json", {
+    planSha256: plan.sha256,
+  })
+
+  run(cwd, ["complete", SKILL, "task-a", "--evidence", evidence.absolutePath])
+  const state = loadState(cwd)
+  assert.strictEqual(state.tasks[0].status, "completed")
+  assert.strictEqual(state.tasks[0].evidence.path, ".omagents/code-maintenance/result-1.json")
+  assert.strictEqual(state.tasks[0].evidence.sha256, evidence.sha256)
+  assert.strictEqual(state.tasks[0].evidence.planSha256, plan.sha256)
+  assert.strictEqual(state.tasks[0].evidence.execution, "same-operation")
+  assert.strictEqual(state.tasks[0].result, ".omagents/code-maintenance/result-1.json")
+  assert.strictEqual(JSON.parse(run(cwd, ["status", SKILL, "--json"])).allRowsVerified, true)
+
+  const before = fs.readFileSync(loopPath(cwd), "utf8")
+  run(cwd, ["complete", SKILL, "task-a", "--evidence", evidence.absolutePath])
+  assert.strictEqual(fs.readFileSync(loopPath(cwd), "utf8"), before)
+})
+
+test("wrong-plan, self-reported, offline, and failed evidence cannot complete a task", (t) => {
+  const cwd = useTempDir(t)
+  const variants = [
+    ["wrong-plan", { planSha256: OTHER_PLAN_HASH }],
+    ["self-reported", { status: "self-reported", verified: false }],
+    ["offline", { trust: { execution: "offline-intake" } }],
+    ["failed", { status: "failed", verified: false, exitCode: 1 }],
+  ]
+  for (const [name, overrides] of variants) {
+    const skill = `evidence-${name}`
+    const plan = writePlan(cwd, skill)
+    run(cwd, [
+      "ensure",
+      skill,
+      JSON.stringify([{ task_id: "task-a", description: name }]),
+      "--plan",
+      plan.absolutePath,
+    ])
+    const evidence = writeEvidence(cwd, `.omagents/code-maintenance/${name}.json`, {
+      planSha256: plan.sha256,
+      ...overrides,
+    })
+    run(cwd, ["complete", skill, "task-a", "--evidence", evidence.absolutePath], 1)
+    assert.strictEqual(loadState(cwd, skill).tasks[0].status, "pending")
+    assert.strictEqual(loadState(cwd, skill).tasks[0].evidence, undefined)
+  }
+})
+
+test("failure metadata retains normalized evidence without treating it as completion", (t) => {
+  const cwd = useTempDir(t)
+  const plan = writePlan(cwd, SKILL)
+  run(cwd, [
+    "ensure",
+    SKILL,
+    JSON.stringify([{ task_id: "task-a", description: "failed" }]),
+    "--plan",
+    plan.absolutePath,
+  ])
+  const evidence = writeEvidence(cwd, ".omagents/code-maintenance/failed.json", {
+    planSha256: plan.sha256,
+    status: "failed",
+    verified: false,
+    exitCode: 1,
+  })
+  run(cwd, [
+    "fail",
+    SKILL,
+    "task-a",
+    "--failure",
+    JSON.stringify({
+      kind: "permanent",
+      message: "check failed",
+      key: "check-1",
+      evidence: evidence.absolutePath,
+    }),
+  ])
+
+  const task = loadState(cwd).tasks[0]
+  assert.strictEqual(task.status, "blocked")
+  assert.strictEqual(
+    task.failure_history[0].evidence.path,
+    ".omagents/code-maintenance/failed.json"
+  )
+  assert.strictEqual(task.failure_history[0].evidence.status, "failed")
+  assert.strictEqual(task.failure_history[0].evidence.sha256, evidence.sha256)
+  assert.strictEqual(JSON.parse(run(cwd, ["status", SKILL, "--json"])).allRowsVerified, false)
+})
+
+test("structured failures reject invalid metadata and evidence outside the project", (t) => {
+  const cwd = useTempDir(t)
+  run(cwd, ["init", SKILL, JSON.stringify([{ task_id: "task-a", description: "safe" }])])
+  const before = fs.readFileSync(loopPath(cwd), "utf8")
+  const invalid = [
+    { kind: "transient", message: "bad evidence", evidence: 42 },
+    { kind: "unknown", message: "bad kind" },
+    { kind: "transient", message: " " },
+  ]
+  for (const metadata of invalid) {
+    const result = runResult(
+      cwd,
+      ["fail", SKILL, "task-a", "--failure", JSON.stringify(metadata)],
+      1
+    )
+    assertJsonError(result)
+    assert.strictEqual(fs.readFileSync(loopPath(cwd), "utf8"), before)
+  }
+
+  const outside = writeEvidence(cwd, `../${path.basename(cwd)}-outside.json`)
+  t.after(() => fs.rmSync(outside.absolutePath, { force: true }))
+  const result = runResult(
+    cwd,
+    [
+      "fail",
+      SKILL,
+      "task-a",
+      "--failure",
+      JSON.stringify({ kind: "permanent", message: "outside", evidence: outside.absolutePath }),
+    ],
+    1
+  )
+  assertJsonError(result)
+  assert.strictEqual(fs.readFileSync(loopPath(cwd), "utf8"), before)
+})
+
+test("changed evidence bytes and malformed evidence state fail closed", (t) => {
+  const cwd = useTempDir(t)
+  const plan = writePlan(cwd, SKILL)
+  run(cwd, [
+    "ensure",
+    SKILL,
+    JSON.stringify([{ task_id: "task-a", description: "verified" }]),
+    "--plan",
+    plan.absolutePath,
+  ])
+  const evidence = writeEvidence(cwd, ".omagents/code-maintenance/result.json", {
+    planSha256: plan.sha256,
+  })
+  run(cwd, ["complete", SKILL, "task-a", "--evidence", evidence.absolutePath])
+  const before = fs.readFileSync(loopPath(cwd), "utf8")
+
+  fs.writeFileSync(
+    evidence.absolutePath,
+    JSON.stringify({ ...evidence.document, status: "failed" })
+  )
+  const changed = runResult(
+    cwd,
+    ["complete", SKILL, "task-a", "--evidence", evidence.absolutePath],
+    1
+  )
+  assertJsonError(changed)
+  assert.strictEqual(fs.readFileSync(loopPath(cwd), "utf8"), before)
+
+  const state = loadState(cwd)
+  state.tasks[0].evidence = null
+  fs.writeFileSync(loopPath(cwd), JSON.stringify(state))
+  const malformed = runResult(cwd, ["status", SKILL, "--json"], 1)
+  assertJsonError(malformed)
+})
+
+test("next is a read operation, not a concurrent claim", (t) => {
+  const cwd = useTempDir(t)
+  run(cwd, ["init", SKILL, JSON.stringify([{ task_id: "task-a", description: "shared read" }])])
+  assert.strictEqual(JSON.parse(run(cwd, ["next", SKILL])).task_id, "task-a")
+  assert.strictEqual(JSON.parse(run(cwd, ["next", SKILL])).task_id, "task-a")
 })
 
 test("add appends new task with auto-incremented id", (t) => {

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Parallel guidance now sizes work before fan-out.** Core tells the agent to launch only useful, ready, genuinely independent problem domains, avoid redundant scouting, batch same-shape edits, write complete owner briefs, and use risk-based verification rather than fixed verifier ratios. Pi explicitly inherits the caller's model and thinking level, uses new one-shot children for follow-up, and checks `parallel_status` after a join timeout. The contributor contract now prefers the simplest reliable and elegant correct architecture over the smallest diff.
+- **Durable campaigns have an explicit resume, budget, retry, and evidence protocol.** `init` refuses to overwrite existing queues; `ensure --plan` binds resumable state to exact plan bytes; optional attempt/task budgets require reviewed increases; structured failures classify transient, permanent, interrupted, and cancelled outcomes and stop repeated no-progress keys; `complete --evidence` requires verified same-operation results; and `status --json` distinguishes drained, row-completed, and evidence-verified campaigns. `next` remains a read rather than a parallel lease, while Deep Research's existing queue and lease contracts are unchanged.
+
 ## [0.25.5] - 2026-12-25
 
 ### Fixed

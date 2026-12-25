@@ -69,6 +69,19 @@ const SHARED_TRIGGERS = Object.freeze([
   "Several independent candidates you will compare: options, reviews, or a test matrix.",
 ])
 
+const SIZING_GUIDANCE =
+  "Size before splitting: create lanes only for useful, ready, genuinely independent problem domains, not mechanically per file. Keep tightly coupled or unresolved shared-interface work together or inline."
+const SCOUTING_GUIDANCE =
+  "Give each author its whole piece, including investigation. Use a separate scouting lane only when its findings are needed to choose the split; research that is itself the deliverable is not redundant scouting."
+const LANE_VOLUME_GUIDANCE =
+  "Zero, one, or two lanes can be correct; batch tiny same-shape edits instead of sharding them."
+const INLINE_GUIDANCE =
+  "Work inline when warm context makes that faster than briefing, without bypassing a selected workflow's review gates."
+const BRIEF_GUIDANCE =
+  "Each lane prompt states its goal, owned scope and exclusions, absolute paths, non-obvious context, acceptance and dependent checks, and expected output or report path; use handoff files rather than accumulated history."
+const VERIFICATION_GUIDANCE =
+  "For ad-hoc lanes, each owner validates its own scope and the coordinator validates integration. Add a read-only cross-lane verifier only when risk or a user request justifies it, not to meet a ratio; SDD task and final reviews still apply."
+
 /** Canonical lines shared by every host that proves the tool. */
 const SHARED_TOOL_LINES = Object.freeze({
   delegate:
@@ -314,12 +327,13 @@ function renderSection(policy) {
     ...policy.triggers.map((trigger) => `- ${trigger}`),
     "",
     "## How to parallelize",
-    "1. Decompose the request into self-contained subtasks.",
+    `1. ${SIZING_GUIDANCE}`,
     `2. Call ${policy.delegation.call} for each subtask — ${policy.delegation.concurrency}.`,
-    "3. Continue working on other things while they run.",
-    `4. ${policy.delivery}.`,
-    `5. ${policy.join.synthesis}.`,
-    "6. For dependent work, put the finished lane's result in the next lane's prompt.",
+    `3. ${SCOUTING_GUIDANCE}`,
+    `4. Continue independent work while lanes run. ${LANE_VOLUME_GUIDANCE}`,
+    `5. ${policy.delivery}.`,
+    `6. ${policy.join.synthesis}.`,
+    "7. For dependent work, put the finished lane's result in the next lane's prompt.",
     "",
   ]
 
@@ -337,9 +351,11 @@ function renderSection(policy) {
   lines.push(
     "## Rules",
     `- ${policy.join.guidance}`,
-    "- Parallel lanes are allowed only when their write scopes do not conflict.",
+    "- Parallel writes require non-conflicting file, build, and VCS scopes.",
     `- ${policy.scale}`,
-    "- For trivial tasks or tiny mechanical edits, direct execution is fine.",
+    `- ${INLINE_GUIDANCE}`,
+    `- ${BRIEF_GUIDANCE}`,
+    `- ${VERIFICATION_GUIDANCE}`,
     `- ${EXTERNAL_WAIT_RULE}`,
     "</Parallel_Execution>"
   )
@@ -360,6 +376,13 @@ function renderDeclaration(policy) {
   const lines = [
     `<Parallel_Execution host="${policy.host}">`,
     sentence(`Delegation uses ${policy.delegation.call}; ${policy.delegation.concurrency}`),
+    sentence(SIZING_GUIDANCE),
+    sentence(SCOUTING_GUIDANCE),
+    sentence(LANE_VOLUME_GUIDANCE),
+    sentence(INLINE_GUIDANCE),
+    sentence(BRIEF_GUIDANCE),
+    sentence(VERIFICATION_GUIDANCE),
+    sentence(policy.scale),
     sentence(`${policy.join.guidance} ${policy.delivery}`),
     ...policy.childFacts.map((fact) => sentence(fact)),
     ...policy.tools

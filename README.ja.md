@@ -97,6 +97,7 @@ OpenCode、DSH、Piは、コンパクトなガイド付きルーティングと�
 - **MCPツール：**組み込みserverは各ホストのネイティブMCPサポートを通じて登録されます。DSHは大規模なカタログ（`agentmemory`、`github`）を`on-demand`として扱うため、`mcp__<server>__load_tools`が呼ばれるまでそのschemaはどのagentのツールリストにも含まれません。小規模でresearchに重要なserverはeagerのままです。Piは同じカタログを`mcp__<server>__<tool>`として公開し、server単位の`exposure`（大規模な2つのカタログは`deferred`、それ以外は`direct`）を宣言します。
 - **Python：**自動で入るのは`jinja2`だけですが、provisionのタイミングはホストごとに異なります。OpenCode V2ではplugin setup時に永続baseのprovisionをノンブロッキングで開始し、V1では`session.created`でprovisionを実行し、DSHは選択されたskill本文がbase interpreterを参照するまで待ち、Piは`session_start`で最初のsessionをブロックせずに開始します。Codexは生成されたSessionStart provisioning hookを使用します。project overlayはprojectが必要としたときだけ作成されます。
 - **ルーティング契約：**OpenCode、DSH、PiはproviderリクエストごとにコンパクトなSuperpowersとOmAgentsの契約を注入します。完全なskill本文を埋め込まず、必須のワークフローも課さずに、適切なツールとskillへのガイド付きルーティングを提供します。ネイティブツールの直接使用がデフォルトです。Piで上流のSuperpowersと共存する場合、OmAgentsは安定した上流マーカーを保持して上流を譲らせ、上流が先に実行された場合はレガシーな完全bootstrapを削除してからコンパクトな契約を挿入します。マーカーだけでOmAgentsをスキップするのではなく、重複するガイダンスを置き換えて統一します。
+- **並行委譲：**Coreポリシーは、ファイルごとに機械的に分割するのではなく、有用で準備の整った独立した問題領域を見極め、冗長な偵察を避け、同形の小さな編集をまとめ、完全なowner briefとリスクに基づく検証を要求します。Piの子タスクは呼び出し側のモデルと思考レベルを継承し、follow-upは以前の結果と正確なフィードバックを持つ新しいone-shot子タスクで行い、依存関係または統合のバリアでjoinします。
 - **Pi Job Board：**`subagent`は実際の`pi`子プロセスを起動し、Job Board IDを即座に返します。終端結果は一度だけ`injected`として注入されます。Piにはacknowledgement境界がないため、OmAgentsが`acknowledged`を主張することはありません。
 
 ## 言語に中立なスキルルーティング
@@ -134,7 +135,9 @@ base環境はバージョン管理ツールのラッパーではなく具体的�
 
 ## Loop EngineeringとDeep Research
 
-小さく境界の明確なタスクは直接実行します。Deep Researchはrun別queueを使用し、コード保守の変更モードでは、検証済みplanが本当に大規模なcampaignに対して`plan.campaign.required`を設定した場合だけ永続batchを作成します。queue状態は`.omagents/loops/<skill>/tasks.json`に保存され、context clear後も残るため再開できます。失敗したタスクは最大3回retryした後にblockedになります。共有コード保守ツールは型付きfindingsを検証し、正確なargvで宣言済みのチェックを実行してログとハッシュを保持し、失敗をfail-closedで扱います。lintだけの証拠は、挙動が保持されたことの証明にはなりません。
+小さく境界の明確なタスクは直接実行します。Deep Researchはrun別queueを使用し、コード保守の変更モードでは、検証済みplanが本当に大規模なcampaignに対して`plan.campaign.required`を設定した場合だけ永続batchを作成します。queue状態は`.omagents/loops/<skill>/tasks.json`に保存され、context clear後も再開できます。`init`は新しいqueueだけを作成し、既存queueの上書きを拒否します。`ensure --plan`は正確なplanバイトに再開を結び付け、既存の結果をリセットしません。`maxAttempts`を使い切ると、ユーザーによるレビューと上限引き上げまで新規選択を停止します。`maxTasks`は後から追加する行だけを制限し、どちらの制限でも完了済みの証拠は保持されます。`next`は行を読むだけでclaimしないため、信頼される変更batchはproject rootごとに直列実行します。
+
+構造化された失敗は`transient`、`permanent`、`interrupted`、`cancelled`を区別します。新しい仮説または証拠のあるtransientだけが再queueされ、同じ失敗keyの繰り返しは進展のないretryを早期に止めます。レガシーな文字列失敗も合計3回の失敗でblockedになります。`complete --evidence`は正確なplan identity、一致するresult bytes、同じ操作で検証された証拠を要求します。`status --json`は`noPending`、`allRowsCompleted`、`allRowsVerified`を区別します。空のqueue、blocked行、または`next = null`は成功ではなく、成功した証拠campaignには`allRowsVerified: true`が必要です。共有コード保守ツールは型付きfindingsを検証し、正確なargvで宣言済みのチェックを実行してログとハッシュを保持し、失敗をfail-closedで扱います。lintだけの証拠は、挙動が保持されたことの証明にはなりません。
 
 Deep Researchでは、`--workspace <dir>`を公開成果物だけに使用します。plan、raw findings、checkpoint、派生artifact、provenance、run別queueは`.omagents/deep-research/<run-id>/`に保存されます。これらの内部状態を含むworkspaceでは新規runが拒否されます。legacy workspaceは自動移行せず、そのまま読み取り・再開できます。Jinja2テンプレートは`packages/core/skills/deep-research/templates/`にあり、ルートレベルの`templates/`ディレクトリはありません。
 

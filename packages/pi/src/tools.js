@@ -122,7 +122,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     name: "subagent",
     label: "Subagent",
     description:
-      "Start a real background Pi child session and return its Job Board ID immediately. Multiple `subagent` calls in one message run concurrently, so launch every independent lane together. Completion, failure, and cancellation arrive as Job Board outcomes, never as inline output. Continue independent work. For a join, call `wait_for_jobs`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call `wait_for_jobs` before ending the turn. Never use sleep to poll.",
+      "Start a real background Pi child session and return its Job Board ID immediately. Multiple `subagent` calls in one message run concurrently, so launch every useful, ready independent lane together. Completion, failure, and cancellation arrive as Job Board outcomes, never as inline output. Continue independent work. For a join, call `wait_for_jobs`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call `wait_for_jobs` before ending the turn. Never use sleep to poll.",
     parameters: SUBAGENT_PARAMETERS,
     async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
       let board

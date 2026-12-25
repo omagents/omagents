@@ -42,4 +42,10 @@ Set `risk.publicApi`, `risk.dynamicReferences`, and `risk.entryPoint` to `yes`, 
 
 ## Durable campaigns only when large
 
-Small removals do not initialize `loop_engine`. When `plan.campaign.required` is true, queue coherent batches under `remove-deadcode`, persist each batch's trusted result, and resume rather than rediscovering candidates. Use parallel analysis only for independent reachability searches; never allow concurrent writers to overlap.
+Small removals do not initialize `loop_engine`. When `plan.campaign.required` is true, queue coherent batches under `remove-deadcode` and bind them to the exact plan with `ensure ... --plan .omagents/code-maintenance/plan.json --max-attempts <reviewed-attempt-budget> --max-tasks <reviewed-task-budget>`. `ensure` resumes rather than rediscovering or resetting completed work; `init` is only for a new queue and `reset` only for an intentionally different campaign.
+
+Use one coordinator for `next`, which reads but never claims a row. Parallelize independent reachability searches through explicit disjoint task-ID partitions, but serialize every trusted mutation per project root because root-wide observation rejects concurrent changes.
+
+Use `fail ... --failure '{"kind":"transient","message":"<error>","key":"<check>:<exit-code>:<finalArtifactsSha256>","evidence":"<result-json>"}'` instead of blindly retrying. Only transient failures with a new hypothesis or evidence requeue. An identical key blocks repeated no-progress work; permanent, interrupted, and cancelled outcomes do not automatically retry. Preserve blocked history and add a revised batch with a new `task_id` plus `supersedes`; never reset attempts. Stop for user review before raising an exhausted budget with `budget ... --reason '<review>'`; the reason records the decision but does not authenticate a human approval.
+
+Persist completion with `complete ... --evidence <result-json>`, requiring exact plan identity, matching result bytes, `status: "verified"`, and `trust.execution: "same-operation"`. A failed or self-reported result cannot complete a row. Completed independent removals survive another batch's failure, but dependent work stops and the campaign remains partial. `status --json` must show `allRowsVerified: true` before reporting success: `next = null`, an empty queue, or `noPending: true` alone is not verification.

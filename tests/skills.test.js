@@ -199,7 +199,18 @@ function assertDshResourceCommands(content, definition) {
     `${definition.name} duplicated an absolute Core resource path`
   )
   const scriptCommands = {
-    "loop_engine.py": ["init", "next", "complete", "fail", "status", "summary", "reset", "add"],
+    "loop_engine.py": [
+      "init",
+      "ensure",
+      "next",
+      "complete",
+      "fail",
+      "budget",
+      "status",
+      "summary",
+      "reset",
+      "add",
+    ],
     "deep_research.py": [
       "plan",
       "add-items",

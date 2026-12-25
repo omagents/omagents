@@ -40,4 +40,14 @@ Remove concrete defects or redundancy, not merely code that looks AI-generated. 
 
 ## Durable campaigns only when large
 
-Do not initialize `loop_engine` for a small file or a few findings. If `plan.campaign.required` is true, initialize `remove-ai-slops` with one task per coherent batch, then use one trusted run per batch and attach its result evidence. Avoid per-file full-suite loops and overlapping subagent edits; independent read-only classification is the only default parallel work.
+Do not initialize `loop_engine` for a small file or a few findings. If `plan.campaign.required` is true, create one task per coherent batch and bind the queue to the exact plan:
+
+```bash
+loop_engine.py ensure remove-ai-slops '<one task per actionable batch>' --plan .omagents/code-maintenance/plan.json --max-attempts <reviewed-attempt-budget> --max-tasks <reviewed-task-budget>
+```
+
+`ensure` resumes identical definitions without resetting results; `init` is only for a new queue and `reset` only for an intentionally different campaign. Use one coordinator for `next`, which reads but never claims a row. Serialize trusted mutations per project root and avoid per-file full-suite loops; independent read-only classification through explicit disjoint task-ID partitions is the only default parallel work.
+
+Record failures with `fail ... --failure '{"kind":"transient","message":"<error>","key":"<check>:<exit-code>:<finalArtifactsSha256>","evidence":"<result-json>"}'`. Only a transient failure with a new hypothesis or new evidence may requeue. An identical key blocks repeated no-progress work; permanent, interrupted, and cancelled outcomes do not automatically retry. A revised blocked batch gets a new `task_id` with `supersedes`, preserving the original history. Stop for user review before raising an exhausted budget through `budget ... --reason '<review>'`; the reason records the decision but does not authenticate a human approval.
+
+Complete each batch with `complete ... --evidence <result-json>`, which requires the exact plan, matching bytes, `status: "verified"`, and `trust.execution: "same-operation"`. Failed or self-reported evidence is not completion. Use `status --json` before reporting: independent completed rows survive another row's failure, but any required blocked row or missing verified evidence makes the campaign partial; `next = null`, an empty queue, or `noPending: true` alone is not success. A successful campaign has `allRowsVerified: true`.

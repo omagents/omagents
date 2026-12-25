@@ -36,10 +36,30 @@ Use this mode only for structural changes whose observable behavior, public cont
 
 ## Durable campaigns only when large
 
-A small edit or a few targets must not initialize `loop_engine`. Only when `plan.campaign.required` is true, create one queue task per coherent independent batch:
+A small edit or a few targets must not initialize `loop_engine`. Only when `plan.campaign.required` is true, create one queue task per coherent independent batch and bind the queue to the exact plan:
 
 ```bash
-loop_engine.py init refactor '<one task per actionable batch>'
+loop_engine.py ensure refactor '<one task per actionable batch>' --plan .omagents/code-maintenance/plan.json --max-attempts <reviewed-attempt-budget> --max-tasks <reviewed-task-budget>
 ```
 
-Use one trusted run per batch rather than running the full suite once per candidate. Record completion only with a same-operation verified result; retain failures with their logs. Do not dispatch subagents unless analyses are independent and write scopes do not overlap.
+`ensure` is a no-op for the same plan and task definitions, preserves additional superseding tasks, and rejects a different plan without mutation. `init` only creates a new queue; `reset` is required before intentionally starting a different campaign with the same key.
+
+Use one coordinator for `next`: it reads but never claims a row and is not a parallel lease. Serialize every mutation `run-and-record` per project root because each trusted run observes the whole root. Parallelize only independent read-only analysis through explicit disjoint task-ID partitions. Use one trusted run per batch rather than the full suite once per candidate.
+
+Classify every failure instead of blindly requeuing it:
+
+```bash
+loop_engine.py fail refactor <task-id> --failure '{"kind":"transient","message":"<error>","key":"<check>:<exit-code>:<finalArtifactsSha256>","evidence":"<result-json>"}'
+```
+
+Only `transient` can requeue. A repeated identical nonempty `key` blocks early as no-progress; derive it from stable failure and scoped artifact fields, never timestamps or unique log paths. A retry requires a new hypothesis or new evidence. Cancellation and interruption remain terminal until a revised batch is explicitly approved. Preserve the bounded failure history and result evidence.
+
+Complete only through the trusted result:
+
+```bash
+loop_engine.py complete refactor <task-id> --evidence <result-json>
+```
+
+Evidence completion requires the queue's exact plan, matching result bytes, `status: "verified"`, and `trust.execution: "same-operation"`. A failed or self-reported result cannot complete a row. A revised blocked batch gets a new `task_id` with `supersedes`, never a reset of its history. If the queue reaches its budget, stop for user review before raising the limit with `budget ... --reason '<review>'`; the reason records the decision but does not authenticate a human approval.
+
+A blocked batch does not cancel completed independent batches, but dependent work stops and the campaign remains partial. Before the final report, use `status --json`: `next = null` is not success, an empty queue is not complete, and a successful campaign requires `allRowsVerified: true` rather than merely `noPending: true`.

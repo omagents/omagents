@@ -355,7 +355,7 @@ The `agents-python-tools` skill has full documentation on venv paths, cross-plat
 
 The shared loop engine at `packages/core/skills/_shared/scripts/loop_engine.py` is opt-in infrastructure, not a mandatory workflow. Deep Research uses its run-scoped queues. Small bounded code-maintenance tasks stay direct; `refactor`, `remove-ai-slops`, and `remove-deadcode` initialize a queue only when the validated plan sets `plan.campaign.required` for a genuinely large multi-target campaign. `tech-debt-audit` remains read-only and checkpoints collectors/findings rather than creating an execution queue. `github-triage` may persist a separately approved mutation manifest for large batches, but never creates a classification queue. `hyperplan`, `pre-publish-review`, and `init-deep` do not create retry queues.
 
-For those campaigns, the loop engine provides a durable task queue stored in `.omagents/loops/<skill>/tasks.json` within the project directory. State survives context clearing and can be resumed.
+For those campaigns, the loop engine provides a durable task queue stored in `.omagents/loops/<skill>/tasks.json` within the project directory. State survives context clearing and resumes through `ensure`, which binds the queue to an exact plan and never resets completed work. New queues may carry `maxAttempts`/`maxTasks` budgets: spent attempts block new selection until an explicit reviewed increase, while `maxTasks` only bounds later additions. Completed evidence is never deleted by either limit. `next` reads but never claims a row, so it is not a parallel lease; trusted mutation batches remain serialized per project root.
 
 ### Code-Maintenance Evidence and Verification
 
@@ -363,18 +363,22 @@ For those campaigns, the loop engine provides a durable task queue stored in `.o
 
 **Commands:**
 
-| Command                          | Usage                                                  |
-| -------------------------------- | ------------------------------------------------------ |
-| `init <skill> '<tasks_json>'`    | Initialize task queue                                  |
-| `next <skill>`                   | Get next pending task (outputs JSON or `null`)         |
-| `complete <skill> <id> [result]` | Mark task complete                                     |
-| `fail <skill> <id> [error]`      | Mark task failed (retries up to 3 times, then blocked) |
-| `status <skill>`                 | Print stats (total/completed/pending/blocked)          |
-| `summary <skill>`                | Print full task list with icons                        |
-| `reset <skill>`                  | Clear task queue                                       |
-| `add <skill> '<task_json>'`      | Add a task to existing queue                           |
+| Command | Usage |
+| ------- | ----- |
+| `init <skill> '<tasks_json>'` | Create a new queue; refuse to overwrite an existing one |
+| `ensure <skill> '<tasks_json>' [--plan <plan-json>] [--max-attempts N] [--max-tasks N]` | Create or resume without resetting outcomes; reject a different plan/definition |
+| `next <skill>` | Read the next pending task (JSON or `null`); never claims it |
+| `complete <skill> <id> [result]` | Legacy free-form completion |
+| `complete <skill> <id> --evidence <result-json>` | Complete only with exact-plan, hash-matched, verified same-operation evidence |
+| `fail <skill> <id> [error]` | Legacy failure; three total failures block after two requeues |
+| `fail <skill> <id> --failure '<metadata_json>'` | Record kind/message/key/evidence and bounded history; only transient failures requeue, and a repeated key blocks early |
+| `budget <skill> [--max-attempts N] [--max-tasks N] --reason '<reason>'` | Increase a budget only after user review, without deleting pending work; the reason is a record, not approval authentication |
+| `status <skill> [--json]` | Print human stats or structured pending/blocked/budget/completion state |
+| `summary <skill>` | Print full task list with icons |
+| `reset <skill>` | Explicitly clear a queue before a different campaign |
+| `add <skill> '<task_json>'` | Add a task; use a new `task_id` plus `supersedes` for a revised blocked batch |
 
-**Task state machine:** `pending` -> (execute) -> `completed` (success) or `pending`/retry (fail, attempts < 3) or `blocked` (fail, attempts >= 3)
+**Task state machine:** `pending` -> (execute) -> `completed` (success), `pending`/retry (retryable failure), or `blocked` (permanent/interrupted/cancelled failure, a repeated no-progress key, or the attempt ceiling). `allRowsCompleted` is only a row-state observation; a successful evidence campaign requires `allRowsVerified: true`, and `next = null` or an empty queue is not completion proof. New metadata is opt-in so legacy Deep Research queue rows and its separate lease, evidence, budget, and requeue contracts remain unchanged.
 
 ### Deep Research Storage
 
@@ -582,7 +586,8 @@ These rules exist because each of them was violated once and produced real debt.
    - **DSH**: the required state-preservation context is restored after compactable history is removed, and compaction never rewrites earlier segments. Pinned by `packages/dsh/test/context.test.ts`.
    - **Claims discipline**: measured cache improvement claims are validated offline by the lifecycle `cache-evidence` gate (`tests/lifecycle-eval.test.js`, `evals/lifecycle`) and the deterministic V2 cache probe (`tests/cache-probe-replay.test.js`, `scripts/cache-probe/`); these fail closed on unproven fields and never assert a gain that was not measured.
      Adding new resident text (a contract section, a system-prompt block, a new context hook) requires the same treatment: marker-guarded idempotent append for anything injected per session, tail-only placement for anything injected per turn, and a new or extended pinning test — not just a passing existing suite.
-8. **Cross-platform compatibility.** Every code change must work on Linux, macOS, and Windows. Specifically:
+8. **Optimize the architecture, not the diff size.** Prefer the simplest, most reliable, and most elegant correct design over the smallest patch. Do not preserve accidental complexity, ambiguous lifecycles, or duplicate contracts merely to reduce the number of changed files; make ownership and state transitions explicit, and use characterization tests plus an explicit semantics-migration record when behavior changes. "Optimal" means the simplest coherent whole, never the largest rewrite.
+9. **Cross-platform compatibility.** Every code change must work on Linux, macOS, and Windows. Specifically:
    - **Venv paths**: Use `Scripts` on Windows, `bin` on Unix. Detect with `process.platform === "win32"`.
    - **Python command**: Use `python` on Windows, `python3` on Unix.
    - **PATH separator**: Use `platformPath(platform).delimiter` (or `platformPath(process.platform).delimiter`), never hardcode `;` or `:`.

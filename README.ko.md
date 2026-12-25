@@ -97,6 +97,7 @@ OpenCode, DSH, Pi는 간결한 가이드 라우팅과 현재 Board/상태 안내
 - **MCP 도구:** 내장 server는 각 호스트의 네이티브 MCP 지원을 통해 등록됩니다. DSH는 대규모 카탈로그(`agentmemory`, `github`)를 `on-demand`로 표시하므로 `mcp__<server>__load_tools`가 호출되기 전까지 해당 schema는 어떤 agent의 도구 목록에도 포함되지 않습니다. 작고 연구에 중요한 server는 eager로 유지됩니다. Pi는 동일한 카탈로그를 `mcp__<server>__<tool>`로 노출하고 server 수준 `exposure`(두 대형 카탈로그는 `deferred`, 나머지는 `direct`)를 선언합니다.
 - **Python:** 자동 설치되는 것은 `jinja2`뿐이지만 프로비저닝 시점은 호스트마다 다릅니다. OpenCode V2에서는 plugin setup 시 영구 base 프로비저닝을 논블로킹으로 시작하고, V1에서는 `session.created`에서 프로비저닝하며, DSH는 선택된 skill 본문이 base 인터프리터를 참조할 때까지 기다리며, Pi는 `session_start`에서 첫 세션을 차단하지 않고 시작합니다. Codex는 생성된 SessionStart 프로비저닝 훅을 사용합니다. 프로젝트 overlay는 프로젝트가 요청할 때만 생성됩니다.
 - **라우팅 계약:** OpenCode, DSH, Pi는 각 provider 요청마다 간결한 Superpowers 및 OmAgents 계약을 주입합니다. 전체 skill 본문을 포함하거나 필수 워크플로를 강제하지 않으면서 올바른 도구와 skill로 안내하며 네이티브 도구 직접 사용이 기본입니다. Pi에서 업스트림 Superpowers와 공존할 때 OmAgents는 안정적인 업스트림 마커를 포함해 업스트림 확장이 양보하게 하고, 업스트림 확장이 먼저 실행된 경우 레거시 전체 bootstrap을 제거한 뒤 간결한 계약을 삽입합니다. 마커가 있다고 단순히 OmAgents를 건너뛰는 것이 아니라 중복 안내를 대체하고 통합합니다.
+- **병렬 위임:** Core 정책은 파일 단위로 기계적으로 나누지 않고 유용하고 준비된 독립 문제 영역을 식별하며, 중복 정찰을 피하고 동일 형태의 작은 편집을 일괄 처리하고, 완전한 owner brief와 위험 기반 검증을 요구합니다. Pi 자식 작업은 호출자의 모델과 thinking level을 상속하며, 후속 작업은 이전 결과와 정확한 피드백을 담은 새로운 one-shot 자식 작업으로 수행하고 의존성 또는 합성 장벽에서 join합니다.
 - **Pi Job Board:** `subagent`는 실제 `pi` 자식 프로세스를 시작하고 즉시 Job Board ID를 반환합니다. 종료 결과는 한 번만 `injected`로 주입됩니다. Pi에는 acknowledgement 경계가 없으므로 OmAgents는 `acknowledged`를 주장하지 않습니다.
 
 ## 언어 중립적 스킬 라우팅
@@ -134,7 +135,9 @@ base 환경은 버전 관리자 래퍼가 아니라 구체적인 interpreter로 
 
 ## Loop Engineering 및 Deep Research
 
-작고 범위가 명확한 작업은 직접 수행합니다. Deep Research는 run별 queue를 사용하며, 코드 유지보수 변경 모드는 검증된 plan이 실제로 대규모 campaign에 대해 `plan.campaign.required`를 설정할 때만 영구 batch를 생성합니다. queue 상태는 `.omagents/loops/<skill>/tasks.json`에 저장되어 컨텍스트가 지워진 후에도 재개할 수 있으며, 실패한 작업은 최대 세 번 재시도한 후 blocked가 됩니다. 공유 코드 유지보수 도구는 타입이 지정된 findings를 검증하고 정확한 argv로 선언된 검사를 실행하며 로그와 해시를 보존하고 실패를 fail-closed로 처리합니다. lint만으로는 동작 보존을 증명할 수 없습니다.
+작고 범위가 명확한 작업은 직접 수행합니다. Deep Research는 run별 queue를 사용하며, 코드 유지보수 변경 모드는 검증된 plan이 실제로 대규모 campaign에 대해 `plan.campaign.required`를 설정할 때만 영구 batch를 생성합니다. queue 상태는 `.omagents/loops/<skill>/tasks.json`에 저장되어 컨텍스트가 지워진 후에도 재개할 수 있습니다. `init`은 새 queue만 생성하고 기존 queue의 덮어쓰기를 거부하며, `ensure --plan`은 정확한 plan 바이트에 재개를 바인딩하면서 기존 결과를 재설정하지 않습니다. `maxAttempts`가 소진되면 사용자 검토와 상향 전까지 새 작업 선택을 멈추고, `maxTasks`는 이후에 추가하는 행만 제한합니다. 두 한계 모두 완료된 증거는 유지됩니다. `next`는 행을 읽기만 하고 claim하지 않으므로 신뢰되는 변경 batch는 프로젝트 루트별로 직렬 실행합니다.
+
+구조화된 실패는 `transient`, `permanent`, `interrupted`, `cancelled`를 구분합니다. 새 가설이나 증거가 있는 transient 실패만 다시 queue에 넣고, 반복된 실패 key는 진전 없는 재시도를 조기에 차단합니다. 레거시 문자열 실패도 총 세 번 실패하면 blocked가 됩니다. `complete --evidence`는 정확한 plan identity, 일치하는 result bytes, 동일 작업에서 검증된 증거를 요구합니다. `status --json`은 `noPending`, `allRowsCompleted`, `allRowsVerified`를 구분합니다. 빈 queue, blocked 행 또는 `next = null`은 성공이 아니며, 성공적인 증거 campaign에는 `allRowsVerified: true`가 필요합니다. 공유 코드 유지보수 도구는 타입이 지정된 findings를 검증하고 정확한 argv로 선언된 검사를 실행하며 로그와 해시를 보존하고 실패를 fail-closed로 처리합니다. lint만으로는 동작 보존을 증명할 수 없습니다.
 
 Deep Research에서 `--workspace <dir>`는 공개 결과물에만 사용합니다. plan, raw findings, checkpoint, 파생 artifact, provenance 및 run별 queue는 `.omagents/deep-research/<run-id>/`에 저장됩니다. 이러한 상태를 포함하는 workspace에서는 새 run이 거부됩니다. legacy workspace는 자동 마이그레이션 없이 계속 읽고 재개할 수 있습니다. Jinja2 템플릿은 `packages/core/skills/deep-research/templates/`에 있으며 루트 수준 `templates/` 디렉터리는 없습니다.
 

@@ -61,7 +61,13 @@ Unknown project trust remains `not_checked`; untrusted roots and invalid definit
 
 - Reuse Core `JobBoard` + `JsonJobStore`; never invent a second schema or storage path.
 - A child runs with `OMAGENTS_PI_ROLE=subagent`. In that role skills, MCP, PATH, and
-  Python still activate, but no Board tools and no nested Board.
+  Python still activate, but no Board tools and no nested Board. `subagent` accepts
+  `description`, `prompt`, and optional `cwd`; the child inherits the caller's model
+  and thinking level and has no per-lane model selection. Follow-up work starts a new
+  one-shot child with prior results and exact feedback rather than pretending resume
+  or input delivery exists. Parallel guidance sizes useful ready problem domains,
+  avoids redundant scouting, and requires complete owner briefs rather than per-file
+  fan-out or accumulated parent history.
 - `jsonl.js` bounds and backpressures child output: the single-line allowance matches the stream allowance because Pi's `agent_end` record aggregates the whole low-level run, while malformed records and output past the stream bound are rejected and stdout artifacts stay separate from stderr. `process-supervisor.js` owns the per-job detached leader, trusted IPC, leader-local TERM/KILL, explicit `not_created` versus real direct-exit evidence, and a five-second drain deadline. The parent never signals an unproven process group, and terminal state is not proof that descendants were reaped (`reaping` keeps descendant status `unknown`).
 - Exit classification is strict: zero exit without a final assistant response is
   `failed`. Cancellation alone is not `cancelled`; only the child exit confirms it.
@@ -96,6 +102,8 @@ Unknown project trust remains `not_checked`; untrusted roots and invalid definit
   120000 ms timeout and returns `settled`, `timeout`, `aborted`, or `no-active`.
   Partial `onUpdate` results render live status only; they never enter the
   transcript or replace Board-note result delivery. Abort never cancels children.
+  Join at a dependency or synthesis barrier rather than after every dispatch or turn;
+  on timeout inspect `parallel_status` before waiting again or cancelling.
 - `wake.js` observes `agent_start` and `agent_settled`. Only an idle TUI parent
   with pending outcomes receives one `omagents-board-wakeup` containing
   aliases/states but no result bodies. Async reads revalidate lifecycle and

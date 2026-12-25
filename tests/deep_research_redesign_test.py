@@ -567,6 +567,15 @@ class AuditAndSynthesisFixture(RedesignFixture):
         layout = ResearchLayout.resolve(self.workspace, self.project)
         layout.plan_path.parent.mkdir(parents=True, exist_ok=True)
         layout.plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+        # This fixture intentionally starts a fresh campaign on repeated calls.
+        # Production initialization remains protected from accidental overwrites.
+        subprocess.run(
+            [sys.executable, str(LOOP_ENGINE), "reset", layout.loop_skill()],
+            cwd=self.project,
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+        )
         orchestrate.init_loop_engine(plan["tasks"], layout)
         task = {
             **plan["tasks"][0],

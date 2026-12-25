@@ -241,7 +241,8 @@ const POLICY_DEFINITIONS = {
       "OpenCode keeps native child sessions, and follow-up rounds stay native.",
       "There is no verified steer or input surface for a running job, so a follow-up starts a new child with the previous result in its prompt.",
     ],
-    scale: "You can launch up to 5-8 parallel tasks. For more, batch them.",
+    scale:
+      "Launch all useful, ready independent lanes together, up to roughly 5-8; batch larger sets rather than treating that range as a target.",
     tools: {},
     unsupported: {
       research:
@@ -270,7 +271,8 @@ const POLICY_DEFINITIONS = {
       "OpenCode keeps native child sessions, and follow-up rounds stay native.",
       "There is no verified steer or input surface for a running job, so a follow-up starts a new child with the previous result in its prompt.",
     ],
-    scale: "You can launch up to 5-8 parallel tasks. For more, batch them.",
+    scale:
+      "Launch all useful, ready independent lanes together, up to roughly 5-8; batch larger sets rather than treating that range as a target.",
     tools: {},
     unsupported: {
       research:
@@ -298,7 +300,8 @@ const POLICY_DEFINITIONS = {
     childFacts: [
       "Codex keeps native multi-agent sessions: `send_input`, `resume_agent`, and `close_agent` on V1, `followup_task` and `list_agents` on V2.",
     ],
-    scale: "Start only lanes whose write scopes do not conflict; batch beyond roughly eight.",
+    scale:
+      "Start only useful, ready independent lanes; roughly eight is a batching threshold, not a target.",
     tools: {
       lsp: {
         name: "mcp__lsp__lsp",
@@ -338,7 +341,8 @@ const POLICY_DEFINITIONS = {
       "DSH subagent runs are one-shot in this adapter, and there is no verified input delivery for a running child.",
       "DSH 0.3 has no `cwd` argument: a child starts in the caller's workspace directory, so name absolute paths inside the prompt.",
     ],
-    scale: "Start only independent delegations together, and batch beyond roughly eight.",
+    scale:
+      "Start only useful, ready independent delegations together; roughly eight is a batching threshold, not a target.",
     tools: {
       "human-view": {
         name: "`/ps`",
@@ -365,16 +369,18 @@ const POLICY_DEFINITIONS = {
     join: {
       model: "wait_for_jobs",
       guidance:
-        "In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call `wait_for_jobs` before ending the turn. Never `sleep` to poll.",
-      synthesis: "Join once, not every turn: pass the lane IDs before your final synthesis",
+        "Continue useful work and join only at a dependency or synthesis barrier. In TUI, ending the turn for wake-on-idle is sufficient; otherwise call `wait_for_jobs` for all required lane IDs. If it times out, inspect `parallel_status` before waiting again or cancelling. An aborted wait stops only the wait; never `sleep` to poll.",
+      synthesis:
+        "At the barrier, pass all required lane IDs; do not join after every dispatch or turn",
     },
     continuation: "one-shot",
     childFacts: [
       "A child keeps skills, MCP, PATH, and Python, but gets no parent history, and there is no steer, resume, or input delivery for a running child.",
-      "Its prompt must carry absolute paths, the acceptance criteria, and the expected output; to build on a finished lane, start a new child with its result in the prompt.",
+      "Its prompt must carry absolute paths, acceptance criteria, and expected output. It inherits the caller's model and thinking level and has no per-lane model selection; follow-up uses a new one-shot child with prior results and exact feedback.",
       "A child role registers no Board tools, so it never launches nested lanes.",
     ],
-    scale: "Launch every independent lane together; batch beyond roughly eight.",
+    scale:
+      "Launch all useful, ready independent lanes together; roughly eight is a batching threshold, not a target.",
     tools: {
       join: {
         name: "`wait_for_jobs`",

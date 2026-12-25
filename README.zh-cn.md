@@ -97,6 +97,7 @@ OpenCode、DSH 和 Pi 在保留紧凑引导路由以及当前 Board/状态指引
 - **MCP 工具：**内置 server 通过各宿主原生 MCP 支持注册。DSH 将大型目录（`agentmemory`、`github`）标记为 `on-demand`，在调用 `mcp__<server>__load_tools` 之前，其 schema 不会出现在任何 agent 的工具列表中；小型且研究关键的 server 保持 eager。Pi 以 `mcp__<server>__<tool>` 暴露同一目录，并声明 server 级 `exposure`（两个大型目录为 `deferred`，其余为 `direct`）。
 - **Python：**只有 `jinja2` 是自动安装的，但配置时机随宿主而异。OpenCode V2 在 plugin setup 时以非阻塞方式启动持久 base 配置，V1 则在 `session.created` 时进行配置；DSH 会等到选中的 skill 正文引用 base 解释器；Pi 在 `session_start` 启动配置，不阻塞首次会话。Codex 使用生成的 SessionStart 配置钩子。项目 overlay 仅在项目需要时创建。
 - **路由契约：**OpenCode、DSH 和 Pi 在每次 provider 请求时注入紧凑的 Superpowers 与 OmAgents 契约。它提供选择工具和 skill 的引导，不嵌入完整 skill 正文，也不强制工作流；直接使用原生工具仍是默认方式。在 Pi 与上游 Superpowers 共存时，OmAgents 会携带稳定的上游标记使上游让路；若上游先运行，则先移除旧的完整 bootstrap，再插入紧凑契约。这样统一并替换重复引导，而不是仅仅根据标记跳过 OmAgents。
+- **并行委派：**Core 策略按真正有用且已就绪的独立问题域分配任务，而不是机械地按文件拆分；避免重复侦察，合批同形小编辑，并要求完整的 owner brief 和基于风险的验证。Pi 子任务继承调用方的模型与思考级别；后续工作通过携带先前结果和精确反馈的新一次性子任务继续，并在依赖或汇总屏障处 join。
 - **Pi Job Board：**`subagent` 启动真实的 `pi` 子进程并立即返回 Job Board ID。终态结果只注入一次并标记为 `injected`；Pi 没有确认边界，因此 OmAgents 绝不会声称 `acknowledged`。
 
 ## 语言中立的技能路由
@@ -134,7 +135,9 @@ base 环境由具体解释器创建，而不是版本管理器的软链，因此
 
 ## Loop Engineering 与 Deep Research
 
-小型、边界清晰的任务保持直接执行。Deep Research 使用 run 级队列；代码维护变更模式只有在经过验证的计划为真正的大型 campaign 设置 `plan.campaign.required` 时，才创建持久批次。队列状态保存在 `.omagents/loops/<skill>/tasks.json`，上下文清除后仍可恢复；失败任务最多重试三次，随后标记为 blocked。共享代码维护工具验证带类型的 findings，以精确 argv 执行项目声明的检查，保留日志和哈希，并在失败时关闭通过路径；只有 lint 证据不能证明行为保持不变。
+小型、边界清晰的任务保持直接执行。Deep Research 使用 run 级队列；代码维护变更模式只有在经过验证的计划为真正的大型 campaign 设置 `plan.campaign.required` 时，才创建持久批次。队列状态保存在 `.omagents/loops/<skill>/tasks.json`，上下文清除后仍可恢复。`init` 只创建新队列并拒绝覆盖已有队列；`ensure --plan` 将恢复绑定到精确的计划字节，不重置已有结果。`maxAttempts` 耗尽后会阻止选择新任务，必须经过用户审查并提高额度；`maxTasks` 只限制后续追加的行，两种限制都会保留已完成证据。`next` 只读取而不认领任务，因此可信变更批次必须按项目根目录串行执行。
+
+结构化失败区分 `transient`、`permanent`、`interrupted` 和 `cancelled`；只有带有新假设或新证据的 transient 失败才会重新排队，重复的失败 key 会提前阻止无进展重试。旧式字符串失败仍在累计三次失败后 blocked。`complete --evidence` 要求精确的计划身份、匹配的结果字节以及同操作验证证据。`status --json` 区分 `noPending`、`allRowsCompleted` 和 `allRowsVerified`：空队列、存在 blocked 行或 `next = null` 都不代表成功；成功的证据 campaign 必须满足 `allRowsVerified: true`。共享代码维护工具验证带类型的 findings，以精确 argv 执行项目声明的检查，保留日志和哈希，并在失败时关闭通过路径；只有 lint 证据不能证明行为保持不变。
 
 Deep Research 的 `--workspace <dir>` 只用于公开交付物。计划、原始发现、检查点、派生产物、provenance 和 run 级队列保存在 `.omagents/deep-research/<run-id>/`。如果 workspace 会包含这些内部状态，新运行会被拒绝；旧布局 workspace 仍可读取和恢复，不会自动迁移。Jinja2 模板位于 `packages/core/skills/deep-research/templates/`，不存在根级 `templates/` 目录。
 
