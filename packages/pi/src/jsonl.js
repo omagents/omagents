@@ -8,9 +8,13 @@
  * prefix with `complete=false` and `sourceBytes=null`; it never claims EOF.
  */
 
+// A single Pi JSON-mode line can legitimately carry the whole low-level run:
+// `agent_end` includes its complete `messages` array, and an assistant tool call
+// can carry a large file write. Bound one line only by the stream allowance so a
+// successful long child is never rejected for a legitimate aggregate record.
 export const BOUNDED_JSONL_LIMITS = Object.freeze({
-  maxLineBytes: 1024 * 1024,
-  maxBytes: 64 * 1024 * 1024,
+  maxLineBytes: 128 * 1024 * 1024,
+  maxBytes: 128 * 1024 * 1024,
 })
 
 function toBuffer(chunk) {

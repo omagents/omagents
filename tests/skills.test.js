@@ -35,13 +35,13 @@ const HIGH_CONFLICT_DESCRIPTIONS = [
     source: "superpowers",
     id: "executing-plans",
     description:
-      "Use when implementing an existing plan yourself in the current session. Not for writing a new plan (writing-plans) or delegating independent plan tasks to subagents (subagent-driven-development).",
+      "Use when executing an approved plan yourself in the current session, continuing through all tasks and phases without pausing. Not for writing a new plan (writing-plans) or delegating independent plan tasks to subagents (subagent-driven-development).",
   },
   {
     source: "superpowers",
     id: "subagent-driven-development",
     description:
-      "Use when executing an existing plan through independent tasks assigned to fresh subagents in the current session. Not for inline plan execution (executing-plans) or dispatching unrelated independent tasks (dispatching-parallel-agents).",
+      "Use when executing an approved plan through independent tasks assigned to fresh subagents, continuing through all tasks and phases without pausing. Not for inline plan execution (executing-plans) or dispatching unrelated independent tasks (dispatching-parallel-agents).",
   },
   {
     source: "superpowers",

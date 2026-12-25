@@ -54,6 +54,7 @@ test("the compact contract composes the shared guided policy and Pi tool mapping
   assert.doesNotMatch(contract, /Never a fixed-duration `sleep` loop/)
   assert.match(contract, /explicit native skill invocations/i)
   assert.match(contract, /explicit user request to skip/i)
+  assert.match(contract, /Execute approved plans and multi-step tasks continuously/i)
   assert.doesNotMatch(contract, /1%|might apply|BEFORE any response|ABSOLUTELY|EXTREMELY/i)
   assert.doesNotMatch(contract, /docs\/superpowers/)
 })
@@ -279,7 +280,7 @@ function compose(messages, note) {
 test("the Pi contract states the real one-shot child lifecycle", () => {
   const contract = buildPiPolicyBlock()
 
-  assert.equal(PI_CONTRACT_VERSION, 4)
+  assert.equal(PI_CONTRACT_VERSION, 5)
   assert.deepEqual(PI_CHILD_LIFECYCLE, {
     continuation: "unsupported",
     steer: "unsupported",

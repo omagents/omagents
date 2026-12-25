@@ -184,10 +184,10 @@ extra custom message. Non-TUI sessions and
 startup reconciliation never auto-wake. Wake acceptance is not acknowledgement.
 
 - The actual child outcome determines completion; inactivity alone never marks a
-  task complete. A child that produces no outcome within the
-  explicit `OMAGENTS_PI_TASK_TIMEOUT_MS` deadline (default one hour; non-positive
-  disables) is recorded as `failed` with `CHILD_TIMEOUT`: the deadline sends
-  `SIGTERM`, then `SIGKILL` follows five seconds later.
+  task complete. A child that produces no output for the explicit
+  `OMAGENTS_PI_TASK_TIMEOUT_MS` deadline (default one hour; the deadline re-arms
+  on streamed output; non-positive disables) is recorded as `failed` with
+  `CHILD_TIMEOUT`: the deadline sends `SIGTERM`, then `SIGKILL` follows five seconds later.
 - Child output is bounded: a JSONL parser applies backpressure, rejects malformed or oversized
   records, and keeps stdout artifacts separate from stderr. A per-job supervisor proves
   `not_created` versus a real direct exit and never signals an unproven process group. Terminal
@@ -219,15 +219,15 @@ startup reconciliation never auto-wake. Wake acceptance is not acknowledgement.
 
 ## Configuration
 
-| Variable                      | Effect                                                      |
-| ----------------------------- | ----------------------------------------------------------- |
-| `OMAGENTS_SEARCH_PROVIDER`    | `auto` (default), `exa`, `keenable`, or `youcom`            |
-| `EXA_API_KEY`                 | Authenticates the explicit Exa route                        |
-| `KEENABLE_API_KEY`            | Selects the keyed Keenable endpoint                         |
-| `YDC_API_KEY`                 | Selects the keyed You.com endpoint                          |
-| `GITHUB_TOKEN`                | Selects the GitHub MCP server; otherwise grep.app           |
-| `PI_CODING_AGENT_DIR`         | Overrides the Pi config directory                           |
-| `OMAGENTS_PI_TASK_TIMEOUT_MS` | Per-child deadline; default one hour, non-positive disables |
+| Variable                      | Effect                                                                                   |
+| ----------------------------- | ---------------------------------------------------------------------------------------- |
+| `OMAGENTS_SEARCH_PROVIDER`    | `auto` (default), `exa`, `keenable`, or `youcom`                                         |
+| `EXA_API_KEY`                 | Authenticates the explicit Exa route                                                     |
+| `KEENABLE_API_KEY`            | Selects the keyed Keenable endpoint                                                      |
+| `YDC_API_KEY`                 | Selects the keyed You.com endpoint                                                       |
+| `GITHUB_TOKEN`                | Selects the GitHub MCP server; otherwise grep.app                                        |
+| `PI_CODING_AGENT_DIR`         | Overrides the Pi config directory                                                        |
+| `OMAGENTS_PI_TASK_TIMEOUT_MS` | Per-child no-output deadline; default one hour, re-arms on output, non-positive disables |
 
 Automatic search routing can disclose the same query or URL to Exa, Keenable, and
 You.com as eligible attempts occur. Choose an explicit provider to opt out.

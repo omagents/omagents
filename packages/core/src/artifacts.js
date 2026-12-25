@@ -28,11 +28,15 @@ export const ARTIFACT_STATES = Object.freeze([
 export const ARTIFACT_READ_MAX_BYTES = 65536
 
 export const ARTIFACT_LIMITS = Object.freeze({
-  maxBlobBytes: 64 * 1024 * 1024,
+  // Long-running multi-lane parents legitimately retain many large child
+  // stdout/stderr artifacts; these bounds keep one profile bounded without
+  // failing completed work mid-campaign. A Pi child reserves both its stdout
+  // and stderr blobs up front, so maxJobBytes leaves room for both reservations.
+  maxBlobBytes: 128 * 1024 * 1024,
   maxJobArtifacts: 16,
-  maxJobBytes: 128 * 1024 * 1024,
-  maxParentBytes: 512 * 1024 * 1024,
-  maxRootBytes: 2 * 1024 * 1024 * 1024,
+  maxJobBytes: 384 * 1024 * 1024,
+  maxParentBytes: 2 * 1024 * 1024 * 1024,
+  maxRootBytes: 8 * 1024 * 1024 * 1024,
   maxRootArtifacts: 10000,
   maxInFlightReservations: 64,
   maxDiagnosticsPerJob: 100,

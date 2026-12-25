@@ -62,12 +62,13 @@ Unknown project trust remains `not_checked`; untrusted roots and invalid definit
 - Reuse Core `JobBoard` + `JsonJobStore`; never invent a second schema or storage path.
 - A child runs with `OMAGENTS_PI_ROLE=subagent`. In that role skills, MCP, PATH, and
   Python still activate, but no Board tools and no nested Board.
-- `jsonl.js` bounds and backpressures child output: malformed or oversized records are rejected and stdout artifacts stay separate from stderr. `process-supervisor.js` owns the per-job detached leader, trusted IPC, leader-local TERM/KILL, explicit `not_created` versus real direct-exit evidence, and a five-second drain deadline. The parent never signals an unproven process group, and terminal state is not proof that descendants were reaped (`reaping` keeps descendant status `unknown`).
+- `jsonl.js` bounds and backpressures child output: the single-line allowance matches the stream allowance because Pi's `agent_end` record aggregates the whole low-level run, while malformed records and output past the stream bound are rejected and stdout artifacts stay separate from stderr. `process-supervisor.js` owns the per-job detached leader, trusted IPC, leader-local TERM/KILL, explicit `not_created` versus real direct-exit evidence, and a five-second drain deadline. The parent never signals an unproven process group, and terminal state is not proof that descendants were reaped (`reaping` keeps descendant status `unknown`).
 - Exit classification is strict: zero exit without a final assistant response is
   `failed`. Cancellation alone is not `cancelled`; only the child exit confirms it.
-  A child that produces no outcome within `OMAGENTS_PI_TASK_TIMEOUT_MS` (default one
-  hour; non-positive disables) is `failed` with `CHILD_TIMEOUT`: the deadline records
-  the failure and sends `SIGTERM`, then `SIGKILL` five seconds later.
+  A child that produces no output for `OMAGENTS_PI_TASK_TIMEOUT_MS` (default one
+  hour; non-positive disables; the deadline re-arms on every streamed chunk) is
+  `failed` with `CHILD_TIMEOUT`: the deadline records the failure and sends
+  `SIGTERM`, then `SIGKILL` five seconds later.
 - One durable writer per config directory: the per-profile Board Service claims
   `omagents/job-board.lock`, published atomically from a temporary hard link, and then Core's profile tenure directory. Only both locks together make a durable owner, and they are released in reverse order after the queue drains; a tenure failure releases the legacy file immediately, so old and new Pi writers cannot each hold one lock and enter the durable path. Every Pi process
   connects to that service, so a second live Pi process shares the durable Board

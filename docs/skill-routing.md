@@ -54,6 +54,8 @@ Choose the smallest skill that matches the requested operation and phase. The ex
 
 When a capability skill names a tool for the requested file type or operation, prefer that tool over an ad-hoc library script. Explicit user tool choices and documented project pipelines remain valid. Otherwise, before falling back, verify that the installed capability cannot perform the operation and state the concrete reason.
 
+Approved plans and multi-step tasks execute continuously: load the matching plan-execution skill before task 1, and after finishing a task, commit, or phase continue in the same run rather than ending with a progress summary or asking whether to continue. Stop only when the work is complete, the user must decide, or an irreversible, destructive, security-sensitive, or externally visible action needs approval.
+
 ## Evidence boundaries
 
 **Corpus validation is not behavioral evidence.** `tests/skill-routing-corpus.test.js` validates declaration shape, exact prompts, and valid skill IDs. A green corpus, catalog lint, doctor result, cached count, or available skill ID does not prove that a model selected or loaded the intended skill.

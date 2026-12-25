@@ -244,6 +244,27 @@ test("the bounded parser accepts split UTF-8, CRLF, and a final line without a n
   assert.equal(result.bytes, bytes.length)
 })
 
+test("the default parser accepts a multi-megabyte aggregate event line", async () => {
+  const records = []
+  const problems = []
+  const parser = createBoundedJsonlParser({
+    mode: "jsonl",
+    onRecord: (record) => records.push(record),
+    onProblem: (problem) => problems.push(problem),
+  })
+  const large = {
+    type: "agent_end",
+    messages: [{ role: "assistant", text: "x".repeat(2 * 1024 * 1024) }],
+  }
+  await parser.write(`${JSON.stringify(large)}\n`)
+  const result = await parser.end()
+
+  assert.deepEqual(problems, [])
+  assert.equal(records.length, 1)
+  assert.equal(records[0].type, "agent_end")
+  assert.equal(result.ok, true)
+})
+
 test("the bounded parser flags invalid UTF-8, malformed JSONL, and overlong lines", async () => {
   const utf8Problems = []
   const utf8 = createBoundedJsonlParser({
@@ -560,6 +581,25 @@ test("timeout records failed first; a later cancel never changes the terminal st
   assert.equal(running.exits[0].state, "failed")
 })
 
+test("streamed output re-arms the task deadline so a long active child completes", async () => {
+  const supervisor = createFakeSupervisor()
+  const running = startRunner({ supervisor, taskTimeoutMs: 40, drainTimeoutMs: 200 })
+  running.entry.spawn()
+  const activity = `${JSON.stringify({ type: "message_update" })}\n`
+  for (let i = 0; i < 8; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(running.exits.length, 0, "active output must not hit the deadline")
+    running.entry.writeStdout(activity)
+  }
+  running.entry.writeStdout(jsonl(OK_RECORDS))
+  running.entry.exit(0)
+  running.entry.close()
+  await waitFor(() => running.exits.length === 1)
+
+  assert.equal(running.exits[0].state, "completed")
+  assert.equal(running.exits[0].result.summary, "fixture result")
+})
+
 test("a timeout followed by late ENOENT evidence keeps the failure and backfills direct evidence", async () => {
   const supervisor = createFakeSupervisor()
   const running = startRunner({ supervisor, taskTimeoutMs: 30, drainTimeoutMs: 200 })
@@ -743,6 +783,27 @@ test("an artifact finalize failure on a clean child is failed and never failed-s
   assert.equal(running.exits[0].reaping.direct, "exited")
   assert.equal(running.exits[0].reaping.failedSafe, false)
   assert.equal(running.exits[0].result, undefined)
+})
+
+test("a successful child whose agent_end line exceeds one MiB still completes", async () => {
+  const supervisor = createFakeSupervisor()
+  const largeAgentEnd = {
+    type: "agent_end",
+    messages: [
+      { role: "assistant", content: [{ type: "text", text: "y".repeat(2 * 1024 * 1024) }] },
+    ],
+    willRetry: false,
+  }
+  const running = await runToExit({
+    supervisor,
+    records: [OK_RECORDS[0], OK_RECORDS[1], OK_RECORDS[2], largeAgentEnd, OK_RECORDS[3]],
+  })
+
+  assert.equal(running.exits[0].state, "completed")
+  assert.equal(running.exits[0].error, undefined)
+  assert.equal(running.exits[0].reaping.stdout, "clean")
+  assert.equal(running.exits[0].reaping.parserEnded, true)
+  assert.equal(running.exits[0].result.summary, "fixture result")
 })
 
 test("malformed JSONL, invalid UTF-8, an overlong line, and output overflow all fail the run", async () => {
