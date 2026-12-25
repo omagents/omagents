@@ -5,7 +5,8 @@ import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 
-import { runDoctor, runDoctorCli } from "@omagents/core/hooks/doctor.js"
+import { BOARD_SERVICE_PROTOCOL } from "@omagents/core"
+import { repairDoctor, runDoctor, runDoctorCli } from "@omagents/core/hooks/doctor.js"
 import { createPiDoctorAdapter } from "../bin/doctor.js"
 import { removePiTempProfile } from "./remove-temp-profile.js"
 
@@ -782,3 +783,82 @@ for (const [label, packageEntry] of [
     assert.equal(fs.existsSync(server.methodsPath), false)
   })
 }
+
+test("Pi doctor repair clears Board Service crash evidence and stale tenure only on confirmation", async (t) => {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-doctor-repair-"))
+  t.after(() => removePiTempProfile(configDir))
+  fs.writeFileSync(
+    path.join(configDir, "settings.json"),
+    JSON.stringify({ extensions: ["npm:@omagents/omagents-pi@1.0.0"] })
+  )
+  const boardDirectory = path.join(configDir, "omagents")
+  fs.mkdirSync(path.join(boardDirectory, "board-service"), { recursive: true })
+  fs.writeFileSync(
+    path.join(boardDirectory, "job-board.json"),
+    JSON.stringify({
+      version: 2,
+      revision: 0,
+      jobs: [],
+      parents: [],
+      deliveries: [],
+      checkpoints: [],
+      tombstones: [],
+    })
+  )
+  const lifecyclePath = path.join(boardDirectory, "board-service", "lifecycle.json")
+  fs.writeFileSync(
+    lifecyclePath,
+    JSON.stringify({
+      schemaVersion: 1,
+      protocol: BOARD_SERVICE_PROTOCOL,
+      profileId: "fixture-profile",
+      serviceId: "service-fixture",
+      pid: 4242,
+      state: "running",
+    })
+  )
+  const tenureDirectory = path.join(boardDirectory, "profile-tenure")
+  fs.mkdirSync(tenureDirectory, { recursive: true })
+  fs.writeFileSync(
+    path.join(tenureDirectory, "owner.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      protocol: "omagents-profile-tenure-v1",
+      pid: 4242,
+      hostname: "fixture-host",
+      acquiredAt: "2026-01-01T00:00:00.000Z",
+      token: "tenure-token",
+    })
+  )
+
+  const adapter = createPiDoctorAdapter({
+    configDir,
+    env: {},
+    hostVersion: "fixture-version",
+    coreVersion: "fixture-core",
+    isProjectTrusted: false,
+    expectedSkills: { skills: [{ id: "fixture", name: "fixture" }] },
+    mcpServers: {},
+    hostname: "fixture-host",
+    processAlive: () => false,
+  })
+  const before = await runDoctor(adapter)
+  const blocked = before.checks.find((check) => check.id === "board")
+  assert.equal(blocked.status, "fail")
+  assert.equal(blocked.evidence.service.recovery.requiresReconciliation, true)
+  assert.equal(blocked.evidence.service.tenure.status, "stale")
+
+  await assert.rejects(() => repairDoctor(adapter), /confirm/)
+  const repair = await repairDoctor(adapter, { confirm: true })
+  assert.equal(repair.action, "repair")
+  assert.equal(repair.checks[0].status, "pass")
+  assert.equal(repair.checks[0].evidence.recovered, true)
+  assert.equal(repair.checks[0].evidence.tenure.recovered, true)
+  assert.equal(fs.existsSync(lifecyclePath), false)
+  assert.equal(fs.existsSync(tenureDirectory), false)
+  assert.equal(fs.existsSync(path.join(boardDirectory, "board-service", "lifecycle.json")), false)
+  assert.ok(repair.checks[0].evidence.archivedLifecyclePath)
+
+  const after = await runDoctor(adapter)
+  assert.equal(after.checks.find((check) => check.id === "board").status, "pass")
+})

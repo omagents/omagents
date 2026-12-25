@@ -2,10 +2,15 @@
 /** Standalone OpenCode diagnostics; never imports or starts the plugin adapter. */
 import fs from "node:fs"
 import os from "node:os"
-import path from "node:path"
 
-import { getVenvPython, listSkillDefinitions, resolveMcpServers } from "@omagents/core"
 import {
+  getVenvPython,
+  listSkillDefinitions,
+  platformPath,
+  resolveMcpServers,
+} from "@omagents/core"
+import {
+  createBoardServiceRecoveryRepair,
   createCommandVersionProbe,
   createFileBoardProbe,
   createPythonProbe,
@@ -22,6 +27,8 @@ import {
   runDoctorCli,
   sanitizeMcpServers,
 } from "@omagents/core/hooks/doctor.js"
+
+const path = platformPath(process.platform)
 
 const PACKAGE = "@omagents/omagents"
 
@@ -294,7 +301,9 @@ export function createOpenCodeDoctorAdapter(options = {}) {
     mcpEffectiveKnown: !usesResolvedMcp && registrationState.valid && registrationState.registered,
     probes: { ...defaultProbes, ...(options.probes ?? {}) },
     diagnostics: options.diagnostics ?? [],
-    ...(options.repair ? { repair: options.repair } : {}),
+    repair:
+      options.repair ??
+      createBoardServiceRecoveryRepair({ boardPath, executable: "omagents-doctor" }),
   }
 }
 

@@ -18,6 +18,7 @@ import {
   ensureBoardService,
   isBoardServiceLoopbackAddress,
   pendingBoardServiceStarts,
+  recoverBoardServiceProfile,
   resolveBoardServicePaths,
   resolveBoardServiceRuntime,
   stopBoardService,
@@ -158,6 +159,86 @@ test(
     const contender = await acquireBoardServiceKernelLock({ lockPath: paths.lockPath })
     assert.equal(contender.owned, false)
     await contender.release()
+  }
+)
+
+test(
+  "operator recovery clears crash evidence and stale tenure only while no service owns the profile",
+  { timeout: 30000 },
+  async (t) => {
+    const profile = makeProfile(t)
+    const paths = resolveBoardServicePaths(profile.profileRoot)
+    const first = profile.track(await ensureBoardService({ profileRoot: profile.profileRoot }))
+    assert.equal(process.kill(first.pid, "SIGKILL"), true)
+    await waitFor(() => !processAlive(first.pid), "killed service exit")
+
+    const tenureDirectory = path.join(profile.profileRoot, "omagents", "profile-tenure")
+    assert.equal(fs.existsSync(paths.lifecyclePath), true, "crash evidence exists after SIGKILL")
+    assert.equal(
+      fs.existsSync(path.join(tenureDirectory, "owner.json")),
+      true,
+      "tenure is stale-held"
+    )
+
+    await assert.rejects(
+      () => recoverBoardServiceProfile({ profileRoot: profile.profileRoot }),
+      (error) => error.code === "ERR_PROFILE_MAINTENANCE_WINDOW_REQUIRED"
+    )
+    await assert.rejects(
+      () =>
+        recoverBoardServiceProfile({ profileRoot: profile.profileRoot, confirmQuiescent: true }),
+      (error) => error.code === "ERR_PROFILE_MAINTENANCE_WINDOW_REQUIRED"
+    )
+
+    const stuck = profile.track(await ensureBoardService({ profileRoot: profile.profileRoot }))
+    assert.equal(stuck.mutationAdmission, "recovery_required")
+    await assert.rejects(
+      () =>
+        recoverBoardServiceProfile({
+          profileRoot: profile.profileRoot,
+          confirmQuiescent: true,
+          operator: "fixture-operator",
+        }),
+      (error) => error.code === "ERR_BOARD_SERVICE_RECOVERY_BUSY"
+    )
+    await stopBoardService({ profileRoot: profile.profileRoot })
+    await waitFor(() => !processAlive(stuck.pid), "recovery-required service exit")
+
+    const recovered = await recoverBoardServiceProfile({
+      profileRoot: profile.profileRoot,
+      confirmQuiescent: true,
+      operator: "fixture-operator",
+    })
+    assert.equal(recovered.recovered, true)
+    assert.equal(fs.existsSync(paths.lifecyclePath), false, "evidence leaves the active location")
+    assert.equal(path.dirname(recovered.archivedLifecyclePath), paths.directory)
+    const archived = JSON.parse(fs.readFileSync(recovered.archivedLifecyclePath, "utf8"))
+    assert.equal(archived.serviceId, stuck.serviceId)
+    assert.equal(archived.state, "stopped")
+    assert.equal(archived.recovery.requiresReconciliation, true)
+    assert.equal(archived.recovery.previousServiceId, first.serviceId)
+    assert.equal(recovered.tenure.recovered, true)
+    assert.equal(fs.existsSync(tenureDirectory), false)
+
+    const fresh = profile.track(await ensureBoardService({ profileRoot: profile.profileRoot }))
+    assert.equal(fresh.mutationAdmission, "exclusive")
+    assert.equal(fresh.recovery.status, "clean")
+    assert.equal(fresh.recovery.requiresReconciliation, false)
+
+    const clean = makeProfile(t)
+    const noop = await recoverBoardServiceProfile({
+      profileRoot: clean.profileRoot,
+      confirmQuiescent: true,
+      operator: "fixture-operator",
+    })
+    assert.equal(noop.recovered, false)
+    assert.equal(noop.reason, "clean")
+    assert.equal(noop.archivedLifecyclePath, null)
+    assert.equal(
+      fs.existsSync(resolveBoardServicePaths(clean.profileRoot).directory),
+      false,
+      "a clean profile gains no service directory from a no-op recovery"
+    )
   }
 )
 

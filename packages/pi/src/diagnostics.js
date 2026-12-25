@@ -35,7 +35,7 @@ const CAPABILITY_PREFIXES = Object.freeze([
 
 const REMEDIATION = Object.freeze({
   persistence:
-    "Run /ps or parallel_status, repair profile access or complete the required Board recovery, and then restart Pi.",
+    "Run /ps or parallel_status. If persistence is recovery_required, stop every host using this profile and run omagents-pi-doctor --repair --yes to archive the Board Service recovery evidence and clear stale profile tenure, then restart Pi. Otherwise repair profile access and restart Pi.",
   mcp: "Review Pi MCP configuration with omagents-pi-doctor, correct registration, and restart Pi.",
   skills:
     "Reinstall the package through the Pi installer, repeat native resource discovery, and retry the affected skill.",

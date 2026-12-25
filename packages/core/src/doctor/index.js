@@ -30,6 +30,7 @@ export {
   validateDoctorNativeResult,
 } from "./engine.js"
 export {
+  createBoardServiceRecoveryRepair,
   createFileBoardProbe,
   createSkillFileProbe,
   expectedSkillList,

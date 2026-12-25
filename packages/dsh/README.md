@@ -87,7 +87,9 @@ the same durable Board. A runtime that cannot acquire Core's tenure — typicall
 keeps an instance-local Board for unkeyed children with bounded inline results; it never writes
 the shared Board or artifacts and never starts keyed or research work. A crash or unreadable owner
 leaves durable state read-only in `recovery_required`; there is no automatic stale recovery, and
-an operator-confirmed quiescent maintenance window must explicitly clear the tenure. Terminal
+an operator-confirmed quiescent maintenance window must explicitly clear the tenure; with every DSH
+host stopped, `omagents-dsh-doctor --repair --yes` performs that explicit maintenance action and
+refuses with `ERR_BOARD_SERVICE_RECOVERY_BUSY` while a live service still owns the profile. Terminal
 state is not proof of process-tree reclamation, and a retried launch reuses its recorded attempt
 rather than claiming exactly-once execution.
 

@@ -201,8 +201,10 @@ startup reconciliation never auto-wake. Wake acceptance is not acknowledgement.
   full participant rather than an in-memory fallback. A legacy lock whose owner is gone may be
   taken over, but that alone never restores durability: a leftover or unreadable Core tenure
   leaves durable state read-only in `recovery_required` until an operator confirms a quiescent
-  maintenance window with every writer stopped and explicitly clears the tenure. Deleting only
-  `job-board.lock` is not recovery. Every durable save re-reads the legacy compatibility lock and
+  maintenance window with every writer stopped and explicitly clears the tenure. With every Pi
+  session stopped, `omagents-pi-doctor --repair --yes` performs that explicit maintenance action and
+  refuses with `ERR_BOARD_SERVICE_RECOVERY_BUSY` while a live service still owns the profile.
+  Deleting only `job-board.lock` is not recovery. Every durable save re-reads the legacy compatibility lock and
   refuses to write when it names another process, so a lost lock degrades that Board instead of
   overwriting the owner's file. Core tenure loss is a separate recovery condition and is not
   re-verified on each save. The claim is retried over a bounded window (about one second), so a

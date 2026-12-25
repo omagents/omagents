@@ -160,7 +160,7 @@ export default function omagentsPiExtension(pi, options = {}) {
             const reason = board.lockError?.code
             const message =
               reason === "ERR_PI_BOARD_RECOVERY_REQUIRED"
-                ? "The profile Board Service needs explicit recovery before it can admit mutations, so this session keeps its jobs in memory instead of writing the shared Board. Jobs still run; run /ps for details."
+                ? "The profile Board Service needs explicit recovery before it can admit mutations, so this session keeps its jobs in memory instead of writing the shared Board. Jobs still run; run /ps for details, stop every Pi session, run omagents-pi-doctor --repair --yes, and restart Pi."
                 : reason === "ERR_PI_BOARD_IN_MEMORY"
                   ? "The profile Board Service is not admitting durable operations (another writer or an unresolved state), so this session keeps its jobs in memory instead of writing the shared Board. Jobs still run; run /ps for details."
                   : `The profile Board Service could not be opened (${board.lockError?.message ?? "unknown failure"}). Jobs still run, but this session keeps them in memory and never writes the profile Board.`

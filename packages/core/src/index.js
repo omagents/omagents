@@ -32,6 +32,7 @@ export {
   BOARD_SERVICE_JSONRPC_VERSION,
   BOARD_SERVICE_MAX_FRAME_BYTES,
   BOARD_SERVICE_PROTOCOL,
+  BOARD_SERVICE_RECOVERY_CODES,
   BOARD_SERVICE_SCHEMA_VERSION,
   acquireBoardServiceKernelLock,
   callBoardService,
@@ -39,6 +40,7 @@ export {
   connectBoardService,
   createBoardServiceClient,
   ensureBoardService,
+  recoverBoardServiceProfile,
   resolveBoardServicePaths,
   stopBoardService,
 } from "./board-service/index.js"

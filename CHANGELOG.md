@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A `recovery_required` Board Service profile is no longer a dead end.** A Board Service generation that died without a clean `stopped` record left `lifecycle.json` with `requiresReconciliation: true`, which `classifyBoardServiceRecovery()` keeps sticky by design, and a stale `profile-tenure` directory never self-heals — so one SIGKILL permanently disabled the durable Board while the remediation text pointed at an action that did not exist. Core now implements that action: `recoverBoardServiceProfile({ profileRoot, confirmQuiescent: true, operator })` refuses without an operator-confirmed maintenance window (`ERR_PROFILE_MAINTENANCE_WINDOW_REQUIRED`), refuses while a live service owns the profile kernel lock (`ERR_BOARD_SERVICE_RECOVERY_BUSY`), archives the crash evidence as `lifecycle.recovered-<timestamp>-<id>.json`, and clears the stale tenure through the existing claim-guarded `recoverProfileOwnership()`. Every host doctor registers it as the explicit `--repair --yes` action (`omagents-pi-doctor --repair --yes`, `omagents-dsh-doctor --repair --yes`, `omagents-doctor --repair --yes`), the shared Board probe now reports Board Service recovery evidence and tenures (a live `running` generation is not crash evidence, a dead-owner tenure or unresolved recovery is `fail`), and Pi names the exact command in its persistence diagnostics. The fail-closed invariant is unchanged: nothing clears the state automatically.
+
 ## [0.26.0] - 2026-12-25
 
 ### Changed

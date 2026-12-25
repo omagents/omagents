@@ -2,15 +2,16 @@
 /** Standalone Pi diagnostics; never loads the Pi extension or spawns a child session. */
 import fs from "node:fs"
 import os from "node:os"
-import path from "node:path"
 
 import {
   getVenvPython,
+  platformPath,
   listSkillDefinitions,
   parseSkillFrontmatter,
   resolveMcpServers,
 } from "@omagents/core"
 import {
+  createBoardServiceRecoveryRepair,
   createCommandVersionProbe,
   createFileBoardProbe,
   createPythonProbe,
@@ -29,6 +30,7 @@ import {
   sanitizeMcpServers,
 } from "@omagents/core/hooks/doctor.js"
 
+const path = platformPath(process.platform)
 const PACKAGE = "@omagents/omagents-pi"
 
 const HEALTH_CHECK_IDS = Object.freeze({
@@ -436,6 +438,7 @@ export function createPiDoctorAdapter(options = {}) {
       options.baseVenvPath ?? path.join(home, ".venvs", "omagents"),
       options.platform ?? process.platform
     )
+  const boardPath = options.boardPath ?? path.join(configDir, "omagents", "job-board.json")
   const defaultProbes = {
     hostVersion: options.hostVersion
       ? undefined
@@ -457,7 +460,7 @@ export function createPiDoctorAdapter(options = {}) {
     }),
     python: createPythonProbe({ interpreter, env, cwd }),
     board: createFileBoardProbe({
-      filePath: options.boardPath ?? path.join(configDir, "omagents", "job-board.json"),
+      filePath: boardPath,
       lockPath: options.lockPath ?? path.join(configDir, "omagents", "job-board.lock"),
       hostname: options.hostname,
       processAlive: options.processAlive,
@@ -491,7 +494,9 @@ export function createPiDoctorAdapter(options = {}) {
     health: options.runtimeHealth,
     healthCheckIds: HEALTH_CHECK_IDS,
     diagnostics: [...runtimeDiagnostics(options.runtimeHealth), ...(options.diagnostics ?? [])],
-    ...(options.repair ? { repair: options.repair } : {}),
+    repair:
+      options.repair ??
+      createBoardServiceRecoveryRepair({ boardPath, executable: "omagents-pi-doctor" }),
   }
 }
 
