@@ -36,7 +36,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 npx @omagents/omagents-pi
 ```
 
-安装后重启宿主。`@omagents/core` 会作为依赖自动安装；**不要将它作为 plugin 单独安装**。当前发布候选版本将五个软件包统一为 **0.26.0**。
+安装后重启宿主。`@omagents/core` 会作为依赖自动安装；**不要将它作为 plugin 单独安装**。当前发布候选版本将五个软件包统一为 **0.27.0**。
 
 Python 驱动的 skills 要求 PATH 中可使用 Python 3.11+。DSH 要求 Node.js `^24.22.3 || >=26.13.1` 和 DSH `>=0.3.0-rc.4 <0.3.1-0`。Pi 要求 Pi `>=1.10.0 <2`。按 profile 运行的 Board Service 使用宿主的 Node.js/Bun 运行时；像 Pi 这样的打包 Bun 宿主会使用其内嵌 Bun（`BUN_BE_BUN=1`），因此共享 Board 无需单独安装 Node.js 或 Bun。
 

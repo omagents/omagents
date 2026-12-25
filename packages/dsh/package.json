@@ -1,6 +1,6 @@
 {
   "name": "@omagents/omagents-dsh",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "description": "DeepSeek Harness host integration: a durable Job Board for real subagents, 31 skills, and MCP servers",
   "author": "OmAgents",
   "homepage": "https://github.com/omagents/omagents/tree/main/packages/dsh#readme",
@@ -84,7 +84,7 @@
     "@deepseek-ai/dsh-subagent": "0.3.0-rc.4",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
     "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.4",
-    "@omagents/core": "0.26.0",
+    "@omagents/core": "0.27.0",
     "zod": "4.6.6"
   },
   "devDependencies": {
