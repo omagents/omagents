@@ -1354,3 +1354,30 @@ test("close during the final ownership verification still prevents physical GC",
   assert.equal(fs.existsSync(path.join(root, "artifacts", "objects", ref.sha256)), true)
   await ownership.close()
 })
+
+test("in-memory writeArtifact reserves its actual payload size instead of maxBlobBytes", async (t) => {
+  const { store } = await createOwnedSetup(t)
+  const owner = jobOwner("job-exact")
+  const stdout = store.createArtifactWriter(
+    owner,
+    { jobId: "job-exact", artifactKind: "stdout" },
+    { mediaType: "application/x-ndjson" }
+  )
+  const stderr = store.createArtifactWriter(
+    owner,
+    { jobId: "job-exact", artifactKind: "stderr" },
+    { mediaType: "text/plain" }
+  )
+  await stdout.start()
+  await stderr.start()
+  // Both 128 MiB reservations are outstanding; a small transcript write must
+  // still fit inside the 384 MiB per-job allowance.
+  const ref = await store.writeArtifact(
+    owner,
+    { jobId: "job-exact", artifactKind: "transcript" },
+    { mediaType: "application/x-omagents-transcript+ndjson", bytes: '{"v":1}\n' }
+  )
+  assert.ok(ref.id)
+  await stdout.abort()
+  await stderr.abort()
+})

@@ -3,13 +3,18 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
-import { createArtifactStore, createProfileMutationQueue } from "../artifacts.js"
+import {
+  createArtifactAbandonmentGrant,
+  createArtifactStore,
+  createProfileMutationQueue,
+} from "../artifacts.js"
 import {
   authorizeJob,
   createInvocationContext,
   createTrustedResultWriter,
 } from "../authorization.js"
 import { buildScopedJobStatus, view } from "../job-dto.js"
+import { resultArtifacts } from "../job-board/result.js"
 import { JobBoard } from "../job-board/job-board.js"
 import { createAuthoritativeTerminalRetryGrant } from "../job-board/launch.js"
 import { createLspEngine } from "../lsp/engine.js"
@@ -526,7 +531,9 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
     "board.reconcileLaunchHandoffs",
   ])
   const isMutatingMethod = (method) =>
-    method === "cancel_task" || (method.startsWith("board.") && !BOARD_READ_METHODS.has(method))
+    method === "cancel_task" ||
+    method === "artifact.abandon" ||
+    (method.startsWith("board.") && !BOARD_READ_METHODS.has(method))
 
   async function executeUnfenced(method, params = {}, { peer, writers } = {}) {
     if (method === "parallel_status") {
@@ -790,6 +797,48 @@ export async function createBoardServiceRuntime({ profileRoot, recovery } = {}) 
         ...(options.encoding === "base64" && options.bytes !== undefined
           ? { bytes: Buffer.from(String(options.bytes), "base64") }
           : {}),
+      })
+    }
+    if (method === "artifact.abandon") {
+      if (!runtime.artifacts || !runtime.ownership) {
+        throw failure(
+          "ERR_BOARD_SERVICE_RECOVERY_REQUIRED",
+          "Artifact abandonment requires durable service ownership"
+        )
+      }
+      const board = requiredBoard(runtime)
+      const invocation = invocationFrom(params.invocation)
+      const owner = params.owner
+      const job = authorizeExisting(board, owner?.jobId, invocation)
+      if (
+        owner?.kind !== "job" ||
+        owner.host !== job.host ||
+        owner.profileId !== job.profileId ||
+        owner.parentSessionId !== job.parentSessionId
+      ) {
+        throw failure(
+          "ERR_BOARD_SERVICE_OWNER",
+          "No authorized artifact owner exists for this identity"
+        )
+      }
+      if (typeof params.reason !== "string" || params.reason.length === 0) {
+        throw failure("ERR_BOARD_SERVICE_ABANDON", "Artifact abandonment requires a reason")
+      }
+      const artifactId = runtime.artifacts.artifactIdFor(owner, params.importKey)
+      if (resultArtifacts(job).some((artifact) => artifact.id === artifactId)) {
+        throw failure(
+          "ERR_BOARD_SERVICE_ABANDON",
+          "An artifact referenced by the job result cannot be abandoned"
+        )
+      }
+      const grant = createArtifactAbandonmentGrant({
+        host: job.host,
+        profileId: job.profileId,
+        reason: params.reason.slice(0, 200),
+      })
+      return runtime.artifacts.abandonArtifact(artifactId, {
+        grant,
+        confirmAbandonment: true,
       })
     }
     if (method === "artifact.markReferenced") return runtime.artifacts.markReferenced(params.ids)

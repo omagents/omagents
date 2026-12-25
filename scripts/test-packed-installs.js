@@ -742,6 +742,7 @@ assert.deepEqual(Object.keys(tools).sort(), [
   "research_seal_run",
   "research_status",
   "subagent",
+  "subagent_log",
   "wait_for_jobs",
 ])
 assert.equal(

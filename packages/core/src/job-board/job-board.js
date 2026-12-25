@@ -2266,14 +2266,12 @@ export class JobBoard {
     const timestamp = this.now()
     job.executionState = state
     job.notificationState = "pending"
-    if (resultSummary !== undefined) {
-      job.resultSummary = resultSummary
-      if (job.result !== undefined) {
-        job.result = projectLegacyResult(job.result, {
-          resultSummary,
-          executionState: job.executionState,
-        })
-      }
+    if (resultSummary !== undefined) job.resultSummary = resultSummary
+    if (job.result !== undefined) {
+      job.result = projectLegacyResult(job.result, {
+        ...(resultSummary === undefined ? {} : { resultSummary }),
+        executionState: job.executionState,
+      })
     }
     if (error !== undefined) job.error = error
     job.terminalAt = timestamp

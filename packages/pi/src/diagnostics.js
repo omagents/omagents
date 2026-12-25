@@ -31,6 +31,7 @@ const CAPABILITY_PREFIXES = Object.freeze([
   ["ERR_PI_CHILD_ENV", "child-environment"],
   ["ERR_PI_REAPING", "process"],
   ["ERR_PI_RESEARCH", "research"],
+  ["ERR_PI_TRANSCRIPT", "transcript"],
 ])
 
 const REMEDIATION = Object.freeze({
@@ -48,6 +49,8 @@ const REMEDIATION = Object.freeze({
     "Inspect the child outcome with parallel_status and restart Pi before launching replacement work; do not infer descendant reaping.",
   research:
     "Inspect the registered run with research_status and reconcile its existing attempt before any retry.",
+  transcript:
+    "Inspect the job with parallel_status and subagent_log where available, and run omagents-pi-doctor if transcript capture keeps degrading.",
 })
 
 function capabilityFor(code, options) {

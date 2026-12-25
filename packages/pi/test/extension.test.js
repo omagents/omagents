@@ -382,6 +382,7 @@ test("registers board tools, starts a real child, and returns immediately", asyn
     "research_seal_run",
     "research_status",
     "subagent",
+    "subagent_log",
     "wait_for_jobs",
   ])
   assert.ok(pi.commands.ps)
@@ -1412,4 +1413,268 @@ test("parallel_status carries the Board's persistence mode", async (t) => {
   assert.equal(status.health.persistence.diagnostics[0].code, "ERR_PI_BOARD_RECOVERY_REQUIRED")
   assert.equal(status.health.persistence.diagnostics[0].remediation.length > 0, true)
   assert.equal(JSON.stringify(status.health).includes(configDir), false)
+})
+
+function createFakeWidgetTimers() {
+  const intervals = new Map()
+  let sequence = 0
+  return {
+    intervals,
+    setTimeout,
+    clearTimeout,
+    setInterval(callback) {
+      const key = { id: ++sequence }
+      intervals.set(key, callback)
+      return key
+    },
+    clearInterval(key) {
+      intervals.delete(key)
+    },
+    tick() {
+      for (const callback of [...intervals.values()]) callback()
+    },
+  }
+}
+
+function createTuiCtx(sessionId, { custom = false } = {}) {
+  const ctx = makeCtx(sessionId)
+  const writes = []
+  const statuses = ctx.statuses
+  ctx.mode = "tui"
+  ctx.hasUI = true
+  ctx.ui = {
+    notify: (text, level) => ctx.notices.push([text, level]),
+    setStatus: (key, value) => {
+      statuses[key] = value
+    },
+    setWidget(key, content) {
+      writes.push([key, content])
+    },
+  }
+  if (custom) {
+    ctx.customCalls = []
+    ctx.ui.custom = (factory, options) => {
+      ctx.customCalls.push({ factory, options })
+      return new Promise((resolve) => {
+        ctx.resolveCustom = resolve
+      })
+    }
+  }
+  ctx.widgetWrites = writes
+  return ctx
+}
+
+async function waitUntil(predicate, timeoutMs = 2000) {
+  const startedAt = Date.now()
+  while (!predicate()) {
+    if (Date.now() - startedAt > timeoutMs) throw new Error("timed out waiting for condition")
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+test("the live widget, subagent_log, and parallel_status expose live and terminal transcripts", async (t) => {
+  const timers = createFakeWidgetTimers()
+  const { pi, options } = setupExtension(t, { waitTimers: timers })
+  const ctx = createTuiCtx("p1")
+  await start(pi, ctx)
+  assert.equal(ctx.widgetWrites.length, 0, "startup with no jobs makes no widget call")
+
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  const jobId = launched.details.jobId
+  const alias = launched.details.alias
+  await waitUntil(() => ctx.widgetWrites.length > 0)
+  const factoryWrite = ctx.widgetWrites.at(-1)
+  assert.equal(factoryWrite[0], "omagents")
+  assert.equal(typeof factoryWrite[1], "function")
+  const tui = {
+    renders: 0,
+    requestRender() {
+      this.renders += 1
+    },
+  }
+  const theme = { fg: (token, text) => `[${token}]${text}[/]` }
+  const component = factoryWrite[1](tui, theme)
+  assert.ok(component.render(80).some((line) => line.includes(alias)))
+  assert.equal(timers.intervals.size, 1, "the 250ms tick runs only while active")
+
+  const transcript = options.runner.last.options.transcript
+  transcript.record({
+    type: "message_end",
+    message: { role: "assistant", content: [{ type: "text", text: "working" }] },
+  })
+  transcript.record({
+    type: "tool_execution_start",
+    toolCallId: "c1",
+    toolName: "bash",
+    args: { command: "npm test" },
+  })
+  await Promise.resolve()
+  assert.ok(component.render(80).some((line) => line.includes("bash")))
+  const beforeTick = tui.renders
+  timers.tick()
+  assert.ok(tui.renders > beforeTick)
+
+  const liveLog = await pi.tools.subagent_log.execute(
+    "t2",
+    { jobId: alias, tail: 10 },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.equal(liveLog.isError, false)
+  assert.match(liveLog.content[0].text, /assistant: working/)
+  assert.match(liveLog.content[0].text, /tool_call bash/)
+  assert.equal(liveLog.details.available, true)
+  assert.equal(liveLog.details.source, "live")
+  assert.equal(liveLog.details.meta.description, "scan")
+
+  const filtered = await pi.tools.subagent_log.execute(
+    "t3",
+    { jobId, kinds: ["tool"], tail: 5 },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.match(filtered.content[0].text, /tool_call/)
+  assert.doesNotMatch(filtered.content[0].text, /assistant:/)
+
+  const status = statusOf(
+    await pi.tools.parallel_status.execute("t4", {}, undefined, undefined, ctx)
+  )
+  assert.equal("activity" in status.tasks[0], false, "tasks[] stays the public JobDto shape")
+  assert.equal(status.transcripts[jobId].available, true)
+  assert.equal(status.transcripts[jobId].source, "live")
+  assert.match(status.transcripts[jobId].activity, /bash/)
+
+  await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  await waitUntil(() => pi.tools.parallel_status && options.runner.last.exited)
+  assert.equal(timers.intervals.size, 0, "tick stops when no active jobs remain")
+  assert.ok(component.render(80).some((line) => line.includes(alias) && line.includes("[success]")))
+  const terminalLog = await pi.tools.subagent_log.execute(
+    "t5",
+    { jobId },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.equal(terminalLog.details.source, "memory")
+  assert.match(terminalLog.content[0].text, /assistant: working/)
+
+  const unknown = await pi.tools.subagent_log.execute(
+    "t6",
+    { jobId: "missing" },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.equal(unknown.isError, true)
+  assert.match(unknown.content[0].text, /Unknown job/)
+
+  await pi.handlers.get("agent_start")({}, ctx)
+  assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
+  assert.ok(
+    pi.sentMessages.every(({ message }) => message?.customType === "omagents-board-wakeup"),
+    "widget and /ps produce no model messages beyond the existing wake signal"
+  )
+})
+
+test("/ps pins live jobs, opens history overlays, and falls back to text outside the TUI", async (t) => {
+  const { pi, options } = setupExtension(t, { waitTimers: createFakeWidgetTimers() })
+  const tuiCtx = createTuiCtx("p1", { custom: true })
+  await start(pi, tuiCtx)
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    tuiCtx
+  )
+  const alias = launched.details.alias
+  options.runner.last.options.transcript.record({
+    type: "message_end",
+    message: { role: "assistant", content: [{ type: "text", text: "pinned detail" }] },
+  })
+
+  await pi.commands.ps.handler(alias, tuiCtx)
+  assert.ok(tuiCtx.notices.some(([text]) => /Pinned/.test(text)))
+  const factory = tuiCtx.widgetWrites.at(-1)[1]
+  const tui = { requestRender() {} }
+  const component = factory(tui, { fg: (token, text) => `[${token}]${text}[/]` })
+  assert.ok(component.render(80).some((line) => line.includes("pinned detail")))
+  await pi.commands.ps.handler(alias, tuiCtx)
+  assert.ok(tuiCtx.notices.some(([text]) => /Unpinned/.test(text)))
+
+  const historyPromise = pi.commands.ps.handler(`history ${alias}`, tuiCtx)
+  await waitUntil(() => tuiCtx.customCalls.length === 1)
+  assert.equal(tuiCtx.customCalls[0].options.overlay, true)
+  const closed = []
+  const historyComponent = tuiCtx.customCalls[0].factory(
+    tui,
+    { fg: (token, text) => `[${token}]${text}[/]` },
+    { matches: (data, action) => action === "tui.select.cancel" && data === "esc" },
+    (value) => {
+      closed.push(value)
+      tuiCtx.resolveCustom?.(value)
+    }
+  )
+  assert.ok(historyComponent.render(80).some((line) => line.includes("pinned detail")))
+  historyComponent.handleInput("esc")
+  await historyPromise
+  assert.deepEqual(closed, [undefined])
+
+  const before = tuiCtx.notices.length
+  await pi.commands.ps.handler("history missing", tuiCtx)
+  assert.match(tuiCtx.notices[before][0], /Unknown job/)
+  await pi.commands.ps.handler("bad extra tokens", tuiCtx)
+  assert.match(tuiCtx.notices.at(-1)[0], /Usage:/)
+
+  const textCtx = makeCtx("p1")
+  await start(pi, textCtx)
+  await pi.commands.ps.handler(alias, textCtx)
+  assert.ok(textCtx.notices.some(([text]) => /pinned detail/.test(text)))
+  await pi.commands.ps.handler(`history ${alias}`, textCtx)
+  assert.ok(textCtx.notices.some(([text]) => /pinned detail/.test(text)))
+  await pi.commands.ps.handler("", textCtx)
+  assert.ok(textCtx.notices.some(([text]) => text.includes(alias)))
+})
+
+test("session shutdown closes an open history overlay and clears the widget", async (t) => {
+  const instance = startExtensionInstance(t, { waitTimers: createFakeWidgetTimers() })
+  const { pi, options } = instance
+  const ctx = createTuiCtx("p1", { custom: true })
+  await pi.handlers.get("session_start")({ reason: "startup" }, ctx)
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "scan", prompt: "go" },
+    undefined,
+    undefined,
+    ctx
+  )
+  options.runner.last.options.transcript.record({
+    type: "message_end",
+    message: { role: "assistant", content: [{ type: "text", text: "history line" }] },
+  })
+  const historyPromise = pi.commands.ps.handler(`history ${launched.details.alias}`, ctx)
+  await waitUntil(() => ctx.customCalls.length === 1)
+  const done = []
+  ctx.customCalls[0].factory(
+    { requestRender() {} },
+    { fg: (token, text) => `[${token}]${text}[/]` },
+    { matches: () => false },
+    (value) => {
+      done.push(value)
+      ctx.resolveCustom?.(value)
+    }
+  )
+  await instance.shutdown()
+  await historyPromise
+  assert.deepEqual(done, [undefined])
+  assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
+  removePiTempProfile(options.configDir)
 })

@@ -105,7 +105,7 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
   unifies duplicate guidance rather than merely skipping OmAgents whenever a marker
   is present.
 - **Background subagents:** `subagent`, `wait_for_jobs`, `parallel_status`,
-  `cancel_task`, `read_artifact`, and `/ps`. Each `subagent` call starts a real background `pi`
+  `cancel_task`, `read_artifact`, `subagent_log`, and `/ps`. Each `subagent` call starts a real background `pi`
   child session and returns a Job Board ID immediately. Use `wait_for_jobs` for
   an explicit join, or end a TUI turn and let wake-on-idle deliver completion.
   `read_artifact` reads one authorized opaque artifact ID with byte offsets and at most 64 KiB
@@ -122,6 +122,15 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
   unavailable (including Windows). On macOS and Windows registration/status still report
   existing state, but completion ingestion that needs a pinned read returns `unsupported`;
   legacy non-registered deep-research keeps its single-FD fallback.
+- **Subagent transcripts:** each child's input, assistant text, tool calls/results,
+  stderr, and errors are normalized into a bounded transcript. The TUI shows a
+  non-modal live activity widget above the editor (editor input stays usable),
+  `/ps <jobRef>` pins an expanded live view, and `/ps history <jobRef>` opens a
+  scrollable overlay. The parent model can call `subagent_log` for bounded,
+  authorized slices; failed jobs include a short failure trace in the Board note
+  and `wait_for_jobs`. Transcripts are bounded derived evidence: raw stdout/stderr
+  artifacts remain canonical, live activity is process-local, and completed
+  trusted-research jobs keep transcripts in memory only.
 - **Cache-friendly Board delivery:** the Board note is re-injected per request at the
   tail (inside the final user turn, or appended after a tool result), so a Board update
   changes only the request tail instead of shifting the conversation. Earlier messages

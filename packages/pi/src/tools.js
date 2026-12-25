@@ -1,5 +1,6 @@
 import { Type } from "typebox"
 
+import { formatTranscriptEntry, truncateUtf8Bytes } from "./transcript.js"
 import { waitForJobs } from "./wait.js"
 
 const SUBAGENT_PARAMETERS = Type.Object({
@@ -35,6 +36,24 @@ const WAIT_PARAMETERS = Type.Object({
     })
   ),
 })
+
+const LOG_PARAMETERS = Type.Object({
+  jobId: Type.String({ description: "Job Board ID or alias." }),
+  tail: Type.Optional(
+    Type.Number({ description: "Number of recent entries to return (1-50, default 12)." })
+  ),
+  beforeSeq: Type.Optional(
+    Type.Number({ description: "Optional cursor: return entries before this sequence number." })
+  ),
+  kinds: Type.Optional(
+    Type.Array(Type.String(), {
+      description: "Optional filter: message, tool, error, stderr, lifecycle. Omit for every kind.",
+    })
+  ),
+})
+
+const LOG_KINDS = new Set(["message", "tool", "error", "stderr", "lifecycle"])
+const MAX_LOG_TEXT_BYTES = 16 * 1024
 
 function textResult(text, details = {}, isError = false) {
   return { content: [{ type: "text", text }], details, isError }
@@ -213,13 +232,23 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
           : {}),
       }
       const health = diagnostics?.health?.() ?? {}
+      const transcripts = {}
+      for (const task of status.tasks) {
+        const rawJob = board.board.get(task.id)
+        if (!rawJob) continue
+        transcripts[task.id] = board.transcriptStatusFor?.(rawJob) ?? {
+          available: false,
+          source: "none",
+          reason: "transcript status is unavailable",
+        }
+      }
       return textResult(
         JSON.stringify(
-          { ...status, capabilities: board.capabilities ?? null, persistence, health },
+          { ...status, capabilities: board.capabilities ?? null, persistence, health, transcripts },
           null,
           2
         ),
-        { ...status, persistence, health }
+        { ...status, persistence, health, transcripts }
       )
     },
   })
@@ -316,6 +345,106 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
   })
 
   pi.registerTool({
+    name: "subagent_log",
+    label: "Subagent log",
+    description:
+      "Read a bounded, authorized transcript slice for one background job: launch metadata, input prompt, assistant text, tool calls/results, stderr, errors, and lifecycle. Works live for local jobs and through the terminal transcript artifact for completed jobs; missing transcripts report unavailable rather than inventing output.",
+    parameters: LOG_PARAMETERS,
+    async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
+      let board
+      try {
+        board = await ensureBoard()
+      } catch (failure) {
+        return boardUnavailableResult(core, failure)
+      }
+      const parentSessionId = sessionIdFrom(ctx, getSessionId())
+      const invocation = invocationFor(core, board, parentSessionId)
+      if (!invocation || typeof board.readTranscript !== "function") {
+        return textResult(
+          "Error: subagent_log requires a real session-scoped invocation.",
+          {},
+          true
+        )
+      }
+      await board.board.refresh?.()
+      const candidate = board.board.get(params.jobId)
+      const publicJob = toPublic(core, candidate, invocation)
+      if (!candidate || !publicJob) {
+        return textResult(`Unknown job: ${params.jobId}`, { jobId: params.jobId }, true)
+      }
+      const options = {}
+      if (params.tail !== undefined) {
+        if (!Number.isFinite(params.tail) || params.tail < 1) {
+          return textResult("tail must be a positive number.", {}, true)
+        }
+        options.tail = params.tail
+      }
+      if (params.beforeSeq !== undefined) {
+        if (!Number.isSafeInteger(params.beforeSeq) || params.beforeSeq < 0) {
+          return textResult("beforeSeq must be a non-negative integer.", {}, true)
+        }
+        options.beforeSeq = params.beforeSeq
+      }
+      if (params.kinds !== undefined) {
+        if (!Array.isArray(params.kinds) || params.kinds.some((kind) => !LOG_KINDS.has(kind))) {
+          return textResult(`kinds must contain only: ${[...LOG_KINDS].join(", ")}.`, {}, true)
+        }
+        if (params.kinds.length > 0) options.kinds = [...new Set(params.kinds)]
+      }
+      const result = await board.readTranscript(candidate, invocation, options)
+      if (!result) {
+        return textResult(`Unknown job: ${params.jobId}`, { jobId: params.jobId }, true)
+      }
+      if (!result.available) {
+        return textResult(
+          `No transcript available for ${publicJob.alias} (${publicJob.id}): ${
+            result.reason ?? "unavailable"
+          }`,
+          {
+            jobId: publicJob.id,
+            alias: publicJob.alias,
+            available: false,
+            source: result.source ?? "none",
+            reason: result.reason,
+            meta: result.meta ?? {},
+            entries: 0,
+            hasMore: false,
+          }
+        )
+      }
+      const rendered = result.entries.map((entry) => formatTranscriptEntry(entry))
+      let kept = rendered
+      let text = kept.join("\n")
+      let truncated = false
+      while (Buffer.byteLength(text, "utf8") > MAX_LOG_TEXT_BYTES && kept.length > 1) {
+        kept = kept.slice(1)
+        text = kept.join("\n")
+        truncated = true
+      }
+      if (Buffer.byteLength(text, "utf8") > MAX_LOG_TEXT_BYTES) {
+        text = truncateUtf8Bytes(text, MAX_LOG_TEXT_BYTES).text
+        truncated = true
+      }
+      const firstEntry = result.entries[result.entries.length - kept.length]
+      const lastEntry = result.entries[result.entries.length - 1]
+      const details = {
+        jobId: publicJob.id,
+        alias: publicJob.alias,
+        available: true,
+        source: result.source,
+        meta: result.meta ?? {},
+        entries: kept.length,
+        firstSeq: firstEntry?.seq,
+        lastSeq: lastEntry?.seq,
+        hasMore: result.hasMore || kept.length < result.entries.length,
+        droppedEntries: result.droppedEntries ?? 0,
+        truncated: truncated || (result.collectorError ?? undefined) !== undefined,
+      }
+      return textResult(text.length > 0 ? text : "(no transcript entries match)", details)
+    },
+  })
+
+  pi.registerTool({
     name: "wait_for_jobs",
     label: "Wait for jobs",
     description:
@@ -335,6 +464,11 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
 
       try {
         const invocation = invocationFor(core, board, parentSessionId)
+        const transcript = {
+          activityFor: (jobId) => board.activityFor?.(jobId, 120),
+          failureDigestFor: (jobId) => board.failureDigestFor?.(jobId),
+          subscribe: (listener) => board.subscribeActivity?.(listener) ?? (() => {}),
+        }
         const result = await waitForJobs({
           core,
           board,
@@ -345,6 +479,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
           signal,
           onUpdate,
           timers: waitTimers,
+          transcript,
         })
         return textResult(result.text, result.details)
       } catch (error) {
@@ -363,5 +498,12 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     },
   })
 
-  return ["subagent", "parallel_status", "cancel_task", "read_artifact", "wait_for_jobs"]
+  return [
+    "subagent",
+    "parallel_status",
+    "cancel_task",
+    "read_artifact",
+    "subagent_log",
+    "wait_for_jobs",
+  ]
 }

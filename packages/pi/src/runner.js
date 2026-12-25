@@ -166,7 +166,15 @@ export function createChildRunner({
       onEvent,
       onExit,
       onReaping,
+      transcript,
     } = {}) {
+      const transcriptCall = (name, ...args) => {
+        try {
+          return transcript?.[name]?.(...args)
+        } catch {
+          return undefined
+        }
+      }
       const state = {
         direct: undefined,
         creationError: undefined,
@@ -234,6 +242,7 @@ export function createChildRunner({
 
       function recordProblem(problem) {
         state.problems.push(problem)
+        transcriptCall("noteProblem", problem)
         if (problem.code === "ARTIFACT_WRITE_FAILED") {
           noteArtifactFailure(new Error(problem.message))
           return
@@ -258,6 +267,7 @@ export function createChildRunner({
       }
 
       function onRecord(record) {
+        transcriptCall("record", record)
         if (record?.type !== "message_end") return
         onEvent?.(record)
         const message = record.message
@@ -453,6 +463,8 @@ export function createChildRunner({
 
       function emitTerminal(event) {
         if (state.terminal) return
+        transcriptCall("setTerminal", { state: event.state, error: event.error })
+        transcriptCall("freeze")
         const failedSafe = computeFailedSafe(event)
         const result = typedResult(event.state === "completed" ? event.resultSummary : undefined)
         const payload = {
@@ -927,6 +939,7 @@ export function createChildRunner({
         const parser = name === "stdout" ? stdoutParser : stderrParser
         stream.on("data", (chunk) => {
           noteChildActivity()
+          if (name === "stderr") transcriptCall("recordStderr", chunk)
           stream.pause()
           parser
             .write(chunk)
@@ -940,7 +953,10 @@ export function createChildRunner({
         })
         stream.on("end", () => {
           if (name === "stdout") state.stdoutEnded = true
-          else state.stderrEnded = true
+          else {
+            state.stderrEnded = true
+            transcriptCall("endStderr")
+          }
         })
         stream.on("error", () => {
           if (name === "stdout") {

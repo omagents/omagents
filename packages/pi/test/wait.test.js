@@ -326,3 +326,47 @@ test("another parent's job can never be selected, settled, or leaked through a w
   assert.equal(result.text.includes(active.alias), false)
   assert.equal(scheduler.pendingCount(), 0)
 })
+
+test("activity refreshes waiting partials on the same line and failure digests stay bounded", async () => {
+  const adapter = makeAdapter()
+  const scheduler = createScheduler()
+  const job = launch(adapter, "p1")
+  let activity = "bash npm test"
+  let digest = `CHILD_EXIT: boom\n${"line\n".repeat(40)}Use subagent_log for the bounded transcript.`
+  let listener
+  const transcript = {
+    activityFor: () => activity,
+    failureDigestFor: () => digest,
+    subscribe: (next) => {
+      listener = next
+      return () => {
+        listener = undefined
+      }
+    },
+  }
+  const partials = []
+  const pending = wait(adapter, {
+    timers: scheduler,
+    transcript,
+    onUpdate: (update) => partials.push(update),
+  })
+  await Promise.resolve()
+  assert.match(partials[0].content[0].text, /bash npm test/)
+  assert.ok(partials[0].content[0].text.split("\n").length <= 10)
+
+  activity = "read src/x.js"
+  listener?.()
+  await scheduler.advance(600)
+  assert.ok(partials.some((update) => update.content[0].text.includes("read src/x.js")))
+
+  adapter.board.markTerminal(job.id, {
+    state: "failed",
+    error: { code: "CHILD_EXIT", message: "boom" },
+  })
+  const result = await pending
+  assert.equal(result.details.jobs[0].failureDigest, digest)
+  assert.match(result.text, /failure trace/i)
+  assert.match(result.text, /subagent_log/)
+  assert.ok(Buffer.byteLength(result.text, "utf8") < 4000)
+  assert.equal(listener, undefined)
+})

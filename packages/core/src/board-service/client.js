@@ -806,6 +806,14 @@ function createRemoteArtifacts(client) {
         options: { ...options, bytes: Buffer.from(options.bytes ?? "").toString("base64") },
       })
     },
+    async abandonArtifact(owner, importKey, options = {}) {
+      return client.request("artifact.abandon", {
+        invocation: ownerInvocation(owner),
+        owner,
+        importKey,
+        reason: options.reason ?? "abandon unreferenced artifact",
+      })
+    },
     createArtifactWriter(owner, importKey, options = {}) {
       let writerId
       return {

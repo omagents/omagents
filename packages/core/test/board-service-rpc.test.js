@@ -310,3 +310,57 @@ test("a mutation's mirror refresh never joins a pre-mutation in-flight snapshot"
   )
   client.request = originalRequest
 })
+
+test(
+  "artifact.abandon is trusted, owner-bound, and cleans unreferenced link_pending records",
+  { timeout: 20000 },
+  async (t) => {
+    const profileRoot = makeProfile(t)
+    const client = await createBoardServiceClient({ profileRoot, host: "pi" })
+    t.after(() => client.dispose())
+    const own = invocation(client.profileId)
+    const job = await client.board.registerLaunch({
+      hostTaskId: "abandon-native",
+      parentSessionId: "parent-1",
+      agent: "pi",
+      description: "abandonable owner",
+    })
+    const owner = {
+      kind: "job",
+      host: "pi",
+      profileId: client.profileId,
+      parentSessionId: "parent-1",
+      jobId: job.id,
+    }
+    const importKey = { jobId: job.id, artifactKind: "transcript" }
+    const ref = await client.artifacts.writeArtifact(owner, importKey, {
+      mediaType: "text/plain",
+      bytes: "orphan",
+    })
+    await assert.rejects(
+      callBoardService({
+        profileRoot,
+        method: "artifact.abandon",
+        params: {
+          invocation: invocation(client.profileId, "parent-2"),
+          owner,
+          importKey,
+          reason: "not my job",
+        },
+      }),
+      (error) => /ERR_JOB_NOT_AUTHORIZED/.test(error.code ?? error.message)
+    )
+    await assert.rejects(
+      client.artifacts.abandonArtifact(owner, importKey, { reason: "" }),
+      (error) => error.code === "ERR_BOARD_SERVICE_ABANDON" || /reason/.test(error.message)
+    )
+    const abandoned = await client.artifacts.abandonArtifact(owner, importKey, {
+      reason: "settlement failed",
+    })
+    assert.equal(abandoned.state, "unreferenced")
+    await assert.rejects(
+      client.readArtifact({ artifactId: ref.id }, own),
+      (error) => error.code === "ERR_ARTIFACT_NOT_FOUND"
+    )
+  }
+)

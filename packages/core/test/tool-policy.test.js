@@ -173,6 +173,7 @@ test("a policy names only tools the adapter really registered", () => {
         "parallel_status",
         "cancel_task",
         "read_artifact",
+        "subagent_log",
         "wait_for_jobs",
         "lsp",
         "/ps",

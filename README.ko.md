@@ -251,7 +251,7 @@ DSH 패키지는 skills만 제공하는 plugin이 아니라 완전한 Host와 We
 
 ## Pi Job Board 동작
 
-Pi 패키지는 `subagent`, `wait_for_jobs`, `parallel_status`, `cancel_task`, `/ps`를 등록합니다. 각 `subagent` 호출은 `OMAGENTS_PI_ROLE=subagent`로 독립적인 `pi` 자식 프로세스를 시작하고 즉시 반환하므로 하나의 assistant 메시지에서 여러 lane을 시작할 수 있습니다. 레코드는 `<config-dir>/omagents/job-board.json`에 영구 저장되며, config 디렉터리는 `PI_CODING_AGENT_DIR` 또는 `~/.pi/agent`입니다.
+Pi 패키지는 `subagent`, `subagent_log`, `wait_for_jobs`, `parallel_status`, `cancel_task`, `/ps`를 등록합니다. 각 `subagent` 호출은 `OMAGENTS_PI_ROLE=subagent`로 독립적인 `pi` 자식 프로세스를 시작하고 즉시 반환하므로 하나의 assistant 메시지에서 여러 lane을 시작할 수 있습니다. 레코드는 `<config-dir>/omagents/job-board.json`에 영구 저장되며, config 디렉터리는 `PI_CODING_AGENT_DIR` 또는 `~/.pi/agent`입니다. 또한 승인된 유계 자식 트랜스크립트를 읽는`subagent_log`를 등록하고, 실패한 작업의 Board note와 `wait_for_jobs`에 짧은 실패 추적을 추가하며, TUI 편집기 위에 비모달 실시간 활동을 표시합니다. `/ps <jobRef>`는 작업을 고정하고 `/ps history <jobRef>`는 트랜스크립트 오버레이를 엽니다. 트랜스크립트는 유계 파생 아티팩트이며(원본 stdout/stderr 아티팩트가 계속 정본), 실시간 활동은 실행 프로세스에만 국한되고 완료된 신뢰 연구 작업은 트랜스크립트를 메모리에만 유지합니다.
 
 `wait_for_jobs`는 현재 세션의 jobs를 기다리며 기본 제한 시간은 120000밀리초이고 `settled`, `timeout`, `aborted`, `no-active`를 반환합니다. 제한 시간 초과가 자식 작업의 실패를 뜻하지는 않습니다. Board 변경과 15초 heartbeat는 partial result로 도구 행을 갱신하며 이 갱신은 대화에 들어가지 않습니다. 결과 본문은 계속 Board note로 전달됩니다. 대기를 중단해도 자식은 취소되지 않습니다. 명시적 join에 사용하거나 TUI에서 턴을 끝내고 wake-on-idle이 워크플로를 재개하도록 할 수 있습니다. 네이티브 `agent_start`/`agent_settled`는 pending outcomes가 있는 유휴 TUI 부모에게만 중복 없는 경량 `omagents-board-wakeup` 하나를 보냅니다. 여기에는 별칭과 상태만 있고 결과 본문은 없습니다. 바쁘거나 대기 중인 부모는 일반 Board note를 사용하며 비TUI 세션과 시작 조정은 자동으로 깨우지 않습니다. `sleep` 폴링은 항상 금지됩니다.
 

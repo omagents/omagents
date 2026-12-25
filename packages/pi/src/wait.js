@@ -1,4 +1,9 @@
+import { truncateUtf8Bytes } from "./transcript.js"
+
 const ACTIVE = new Set(["running", "cancelling"])
+const FAILED = new Set(["failed", "cancelled", "interrupted"])
+const WAIT_DIGEST_TEXT_MAX_BYTES = 2400
+const WAIT_DIGEST_DETAILS_MAX_BYTES = 4096
 const DEFAULT_TIMEOUT_MS = 120000
 const MIN_TIMEOUT_MS = 1000
 const MAX_TIMEOUT_MS = 900000
@@ -53,7 +58,10 @@ function formatResult(details, { waiting, elapsedSeconds, timeoutSeconds }) {
   }
 
   const jobLines = details.jobs.map(
-    (job) => `  ${job.alias}  ${job.executionState}  ${job.elapsedSeconds}s`
+    (job) =>
+      `  ${job.alias}  ${job.executionState}  ${job.elapsedSeconds}s${
+        job.activity ? `  · ${job.activity}` : ""
+      }`
   )
   const available = Math.max(0, MAX_STATUS_LINES - lines.length)
   if (jobLines.length <= Math.min(MAX_JOB_ROWS, available)) {
@@ -61,6 +69,23 @@ function formatResult(details, { waiting, elapsedSeconds, timeoutSeconds }) {
   } else if (available > 0) {
     const shown = Math.min(MAX_JOB_ROWS, available - 1)
     lines.push(...jobLines.slice(0, shown), `  +${jobLines.length - shown} more`)
+  }
+
+  if (!waiting && details.reason === "settled") {
+    let used = 0
+    const digestLines = []
+    for (const job of details.jobs) {
+      if (!job.failureDigest) continue
+      const remaining = WAIT_DIGEST_TEXT_MAX_BYTES - used
+      if (remaining <= 32) break
+      const bounded = truncateUtf8Bytes(job.failureDigest, remaining).text
+      digestLines.push(
+        `  ${job.alias} failure trace:`,
+        ...bounded.split("\n").map((line) => `    ${line}`)
+      )
+      used += Buffer.byteLength(bounded, "utf8") + 1
+    }
+    if (digestLines.length > 0) lines.push(...digestLines)
   }
 
   return lines.join("\n")
@@ -81,6 +106,7 @@ export async function waitForJobs({
   signal,
   onUpdate,
   timers = globalThis,
+  transcript,
 }) {
   if (!core?.buildScopedJobStatus) throw new TypeError("waitForJobs requires Core presenters")
   if (!board?.board) throw new TypeError("waitForJobs requires a Pi Board adapter")
@@ -103,14 +129,26 @@ export async function waitForJobs({
   const readDetails = (reason) => {
     const status = readStatus()
     const byId = new Map(status.tasks.map((job) => [job.id, job]))
+    let digestBudget = WAIT_DIGEST_DETAILS_MAX_BYTES
     const jobs = selectedIds.map((id) => {
       const job = byId.get(id)
       if (!job) throw new Error(`Selected job is no longer retained: ${id}`)
-      return {
+      const entry = {
         alias: job.alias,
         executionState: job.executionState,
         elapsedSeconds: job.elapsedSeconds,
       }
+      const activity = transcript?.activityFor?.(id)
+      if (activity) entry.activity = activity
+      if (FAILED.has(job.executionState) && transcript?.failureDigestFor && digestBudget > 0) {
+        const digest = transcript.failureDigestFor(id)
+        if (digest) {
+          const bounded = truncateUtf8Bytes(digest, Math.min(1200, digestBudget)).text
+          entry.failureDigest = bounded
+          digestBudget -= Buffer.byteLength(bounded, "utf8") + 1
+        }
+      }
+      return entry
     })
     return {
       reason,
@@ -123,7 +161,7 @@ export async function waitForJobs({
     }
   }
 
-  const unsubscribe = board.board.subscribe(() => {
+  const onRevision = () => {
     if (done) return
     const details = readDetails("waiting")
     if (selectedIds.length > 0 && details.stillRunning.length === 0) {
@@ -135,7 +173,9 @@ export async function waitForJobs({
       coalesce = undefined
       if (!done) emit("waiting", true)
     }, COALESCE_MS)
-  })
+  }
+  const unsubscribe = board.board.subscribe(onRevision)
+  const unsubscribeActivity = transcript?.subscribe?.(onRevision) ?? (() => {})
 
   let emit = () => {}
   try {
@@ -222,6 +262,7 @@ export async function waitForJobs({
   } finally {
     done = true
     unsubscribe()
+    unsubscribeActivity()
     if (deadline !== undefined) clock.clearTimeout(deadline)
     if (heartbeat !== undefined) clock.clearInterval(heartbeat)
     if (coalesce !== undefined) clock.clearTimeout(coalesce)

@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { JobBoard } from "../src/index.js"
+import { createTrustedResultWriter, JobBoard } from "../src/index.js"
 
 class MemoryStore {
   constructor() {
@@ -733,4 +733,27 @@ test("Core package has the aligned version and no host runtime dependencies", as
   for (const dependency of Object.keys(packageJson.dependencies || {})) {
     assert.doesNotMatch(dependency, /opencode|codex|dsh|cordis|react/i)
   }
+})
+
+test("markTerminal refreshes legacy projection execution state without a result summary", async () => {
+  const board = new JobBoard({
+    profileId: "profile-a",
+    clock: () => 1_000,
+    idGenerator: () => "job-projection",
+  })
+  const job = board.registerLaunch({
+    host: "host-a",
+    hostTaskId: "host-task-1",
+    parentSessionId: "parent-1",
+    agent: "explore",
+    description: "record result before terminal",
+  })
+  const writer = createTrustedResultWriter({ host: "host-a", profileId: "profile-a" })
+  await board.recordResult(job.id, { summary: "typed summary" }, { writer })
+  await board.markTerminal(job.id, { state: "failed", error: { code: "CHILD_EXIT", message: "1" } })
+  const stored = board.get(job.id)
+  assert.equal(stored.executionState, "failed")
+  assert.equal(stored.result.legacyProjection.executionState, "failed")
+  assert.equal(stored.result.summary, "typed summary")
+  assert.equal(stored.notificationState, "pending")
 })

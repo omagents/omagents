@@ -251,7 +251,7 @@ DSHパッケージは、skillsだけのpluginではなく、完全なHostとWeb 
 
 ## Pi Job Boardの動作
 
-Piパッケージは`subagent`、`wait_for_jobs`、`parallel_status`、`cancel_task`、`/ps`を登録します。各`subagent`呼び出しは`OMAGENTS_PI_ROLE=subagent`で独立した`pi`子プロセスを起動して即座に返るため、1つのassistantメッセージから複数のlaneを開始できます。レコードは`<config-dir>/omagents/job-board.json`に永続化されます。configディレクトリは`PI_CODING_AGENT_DIR`または`~/.pi/agent`です。
+Piパッケージは`subagent`、`subagent_log`、`wait_for_jobs`、`parallel_status`、`cancel_task`、`/ps`を登録します。各`subagent`呼び出しは`OMAGENTS_PI_ROLE=subagent`で独立した`pi`子プロセスを起動して即座に返るため、1つのassistantメッセージから複数のlaneを開始できます。レコードは`<config-dir>/omagents/job-board.json`に永続化されます。configディレクトリは`PI_CODING_AGENT_DIR`または`~/.pi/agent`です。また、有界で認可された子トランスクリプトを読む`subagent_log`を登録し、失敗ジョブのBoard noteと`wait_for_jobs`に短い失敗トレースを追加し、TUIエディタ上部に非モーダルのライブ活動を表示します。`/ps <jobRef>`でジョブを固定し、`/ps history <jobRef>`でトランスクリプトのオーバーレイを開きます。トランスクリプトは有界な派生artifact（生のstdout/stderr artifactが引き続き正本）で、ライブ活動は起動プロセス内に限られ、完了した信頼済み研究ジョブはトランスクリプトをメモリにのみ保持します。
 
 `wait_for_jobs`は現在のセッションのjobsを待機し、既定のタイムアウトは120000ミリ秒で、`settled`、`timeout`、`aborted`、`no-active`を返します。タイムアウトは子タスクの失敗ではありません。Boardの変化と15秒のheartbeatがpartial resultでツール行を更新しますが、それらは会話に入らず、結果本文は引き続きBoard noteで配信されます。待機を中止しても子プロセスはキャンセルされません。明示的なjoinに使うことも、TUIでターンを終了してwake-on-idleにワークフローの再開を任せることもできます。ネイティブの`agent_start`/`agent_settled`は、pending outcomesがあるアイドル状態のTUI親にだけ、重複しない軽量な`omagents-board-wakeup`を1件送ります。内容はエイリアスと状態だけで結果本文は含みません。busyまたは待機中の親は通常のBoard noteを使い、非TUIと起動時の照合では自動wakeしません。`sleep`ポーリングは常に禁止です。
 

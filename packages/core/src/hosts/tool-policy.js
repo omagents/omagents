@@ -46,6 +46,7 @@ const TOOL_OPERATIONS = Object.freeze({
   status: null,
   cancel: "cancel",
   "read-artifact": "artifact-write",
+  transcript: null,
   research: "keyed-dispatch",
   lsp: "lsp",
   "human-view": null,
@@ -92,6 +93,8 @@ const SHARED_TOOL_LINES = Object.freeze({
     "`cancel_task` cancels one lane; only an authoritative terminal outcome confirms the cancellation.",
   "read-artifact":
     "`read_artifact` reads one authorized result artifact by opaque ID with byte offsets, at most 65536 bytes per call.",
+  transcript:
+    "`subagent_log` reads a bounded authorized transcript slice for one job (default last 12 entries; page with `beforeSeq`); failure outcomes include a short trace, and missing transcripts report unavailable rather than invent output.",
   lsp: "`lsp` is registered only when this workspace resolves a language server; when it is absent, no server exists and there is nothing to call.",
   "human-view": "`/ps` prints the human Job Board view.",
 })
@@ -103,6 +106,7 @@ const TOOL_NAME_KEYS = Object.freeze({
   status: "parallel_status",
   cancel: "cancel_task",
   "read-artifact": "read_artifact",
+  transcript: "subagent_log",
   research: "research_dispatch",
   lsp: "lsp",
   "human-view": "human_view",

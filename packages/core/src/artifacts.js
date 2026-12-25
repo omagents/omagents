@@ -586,7 +586,7 @@ export function createArtifactStore({
     return record
   }
 
-  function enforceQuotas(next, owner, metadataBytes) {
+  function enforceQuotas(next, owner, metadataBytes, reservationBytes = store.limits.maxBlobBytes) {
     const usage = aggregateUsage(next, owner)
     if (usage.inFlight >= store.limits.maxInFlightReservations) {
       throw quotaError("maxInFlightReservations", "Artifact reservation capacity is exhausted", {
@@ -603,7 +603,7 @@ export function createArtifactStore({
         usage,
       })
     }
-    const reservedBytes = store.limits.maxBlobBytes
+    const reservedBytes = reservationBytes
     if (usage.jobBytes + reservedBytes + metadataBytes > store.limits.maxJobBytes) {
       throw quotaError("maxJobBytes", "This job has reached its artifact byte limit", { usage })
     }
@@ -620,8 +620,22 @@ export function createArtifactStore({
     return usage
   }
 
-  async function reserve({ owner, importKey, mediaType, metadataBytes = 0, sourceBytes = null }) {
+  async function reserve({
+    owner,
+    importKey,
+    mediaType,
+    metadataBytes = 0,
+    sourceBytes = null,
+    reservationBytes = store.limits.maxBlobBytes,
+  }) {
     const normalizedOwner = normalizeOwner(owner)
+    if (
+      !Number.isSafeInteger(reservationBytes) ||
+      reservationBytes < 1 ||
+      reservationBytes > store.limits.maxBlobBytes
+    ) {
+      throw new ArtifactStoreError(ARTIFACT_CODES.INVALID_INPUT, "reservationBytes is invalid")
+    }
     if (!isNonEmptyString(mediaType)) {
       throw new ArtifactStoreError(ARTIFACT_CODES.INVALID_INPUT, "mediaType is required")
     }
@@ -648,9 +662,9 @@ export function createArtifactStore({
       }
       if (existing.state === "aborted" || existing.state === "unreferenced") {
         // A retry re-enters `reserved`, so it must pass every quota again.
-        enforceQuotas(next, normalizedOwner, metadataBytes)
+        enforceQuotas(next, normalizedOwner, metadataBytes, reservationBytes)
         existing.state = "reserved"
-        existing.reservedBytes = store.limits.maxBlobBytes
+        existing.reservedBytes = reservationBytes
         existing.metadataBytes = metadataBytes
         existing.sourceBytes = sourceBytes
         existing.sha256 = undefined
@@ -667,8 +681,8 @@ export function createArtifactStore({
       return { artifactId, record: existing, reused: true, retry: false }
     }
 
-    enforceQuotas(next, normalizedOwner, metadataBytes)
-    const reservedBytes = store.limits.maxBlobBytes
+    enforceQuotas(next, normalizedOwner, metadataBytes, reservationBytes)
+    const reservedBytes = reservationBytes
 
     const timestamp = store.now()
     const record = {
@@ -833,6 +847,7 @@ export function createArtifactStore({
           mediaType,
           metadataBytes,
           sourceBytes: sourceBytes === undefined ? payload.length : sourceBytes,
+          reservationBytes: Math.max(1, payload.length),
         })
         if (reservation.reused && reservation.record.state === "referenced") {
           return toPublicArtifactRef(reservation.record)

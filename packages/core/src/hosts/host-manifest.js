@@ -32,6 +32,7 @@ export const BASE_TOOL_IDS = Object.freeze([
   "status",
   "cancel",
   "read-artifact",
+  "transcript",
   "research",
   "lsp",
   "human-view",
@@ -247,6 +248,8 @@ const POLICY_DEFINITIONS = {
     unsupported: {
       research:
         "`research_dispatch` is registered only as an explicit `unsupported` capability: this host cannot prove the durable pre-start barrier.",
+      transcript:
+        "OpenCode keeps native child sessions that you can open directly, so there is no `subagent_log` tool.",
     },
   },
   "opencode-v2": {
@@ -277,6 +280,8 @@ const POLICY_DEFINITIONS = {
     unsupported: {
       research:
         "`research_dispatch` is registered only as an explicit `unsupported` capability: this host cannot prove the durable pre-start barrier.",
+      transcript:
+        "OpenCode keeps native child sessions that you can open directly, so there is no `subagent_log` tool.",
     },
   },
   codex: {
@@ -317,6 +322,7 @@ const POLICY_DEFINITIONS = {
       research:
         "Trusted research registration is not available on Codex; use the rendered deep-research skill with native subagents.",
       join: "Codex reports native completion; there is no explicit join tool.",
+      transcript: "Codex keeps native multi-agent output, so there is no `subagent_log` tool.",
       "human-view": "Codex has no `/ps` view.",
     },
   },
@@ -352,6 +358,7 @@ const POLICY_DEFINITIONS = {
     unsupported: {
       research:
         "`research_dispatch` is registered only as an explicit `unsupported` capability: this host cannot prove the durable pre-start barrier.",
+      transcript: "DSH keeps native subagent sessions, so there is no `subagent_log` tool.",
     },
   },
   pi: {
@@ -408,7 +415,17 @@ const OWN_TOOLS = {
   "opencode-v2": ["status", "cancel", "read-artifact", "lsp", "human-view"],
   codex: ["lsp"],
   dsh: ["status", "cancel", "read-artifact", "lsp", "human-view"],
-  pi: ["delegate", "join", "status", "cancel", "read-artifact", "research", "lsp", "human-view"],
+  pi: [
+    "delegate",
+    "join",
+    "status",
+    "cancel",
+    "read-artifact",
+    "transcript",
+    "research",
+    "lsp",
+    "human-view",
+  ],
 }
 
 const NATIVE_TOOLS = {
@@ -457,6 +474,7 @@ const NAMING = {
     parallel_status: "parallel_status",
     cancel_task: "cancel_task",
     read_artifact: "read_artifact",
+    subagent_log: "subagent_log",
     wait_for_jobs: "wait_for_jobs",
     lsp: "lsp",
     research_create_run: "research_create_run",

@@ -730,22 +730,23 @@ test("a completed integrated job exposes artifacts only after Board flush and re
   await waitFor(() => piBoard.board.get(job.id).executionState === "completed")
   await waitFor(() => {
     const stored = piBoard.board.get(job.id)
-    return Array.isArray(stored.result?.artifacts) && stored.result.artifacts.length === 2
+    return Array.isArray(stored.result?.artifacts) && stored.result.artifacts.length === 3
   })
   const storePath = path.join(configDir, "omagents", "artifacts", "artifacts.json")
   await waitFor(() => {
     try {
       const state = JSON.parse(fs.readFileSync(storePath, "utf8"))
       const records = Object.values(state.artifacts)
-      return records.length === 2 && records.every((record) => record.state === "referenced")
+      return records.length === 3 && records.every((record) => record.state === "referenced")
     } catch {
       return false
     }
   })
 
   const artifacts = piBoard.board.get(job.id).result.artifacts
-  assert.equal(artifacts.length, 2)
+  assert.equal(artifacts.length, 3)
   assert.ok(artifacts.every((artifact) => artifact.complete === true))
+  assert.ok(artifacts.some((artifact) => artifact.mediaType.includes("transcript")))
   await piBoard.dispose()
 })
 
@@ -952,4 +953,163 @@ test("a late exit after disposal never revives the interrupted job", async (t) =
   // The closed session records reaping evidence only; execution stays interrupted.
   assert.equal(piBoard.board.get(job.id).executionState, "interrupted")
   assert.notEqual(piBoard.board.get(job.id).executionState, "completed")
+})
+
+function invocationForParent(piBoard, parentSessionId, sessionId = parentSessionId) {
+  return core.createInvocationContext({
+    principal: { host: "pi", profileId: piBoard.profileId, sessionId, kind: "local" },
+    scope: { host: "pi", profileId: piBoard.profileId, parentSessionId },
+  })
+}
+
+test("failed jobs keep a bounded digest, transcript result, and terminal legacy projection", async (t) => {
+  const fake = createFakeRunner()
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const job = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const transcript = fake.last.options.transcript
+  transcript.record({
+    type: "tool_execution_start",
+    toolCallId: "c1",
+    toolName: "bash",
+    args: { command: "npm test" },
+  })
+  transcript.record({
+    type: "tool_execution_end",
+    toolCallId: "c1",
+    toolName: "bash",
+    result: { content: [{ type: "text", text: "3 failing tests" }] },
+    isError: true,
+  })
+  transcript.record({
+    type: "message_end",
+    message: { role: "assistant", content: [{ type: "text", text: "tests failed" }] },
+  })
+
+  await fake.last.emitExit({
+    state: "failed",
+    error: { code: "CHILD_EXIT", message: "status 1" },
+  })
+  const stored = piBoard.board.get(job.id)
+  assert.equal(stored.executionState, "failed")
+  assert.equal(stored.result.legacyProjection.executionState, "failed")
+  assert.ok(stored.result.artifacts.some((artifact) => artifact.mediaType.includes("transcript")))
+  assert.match(piBoard.failureDigestFor(job.id), /CHILD_EXIT/)
+  assert.match(piBoard.failureDigestFor(job.id), /bash/)
+  assert.match(piBoard.failureDigestFor(job.id), /subagent_log/)
+
+  const block = await piBoard.contextBlock("p1")
+  assert.match(block.text, /Failure trace:/)
+  assert.match(block.text, /CHILD_EXIT/)
+  const snapshot = await piBoard.snapshotText("p1")
+  assert.match(snapshot, /Failure trace:/)
+
+  const invocation = invocationForParent(piBoard, "p1")
+  const read = await piBoard.readTranscript(stored, invocation, { tail: 10 })
+  assert.equal(read.available, true)
+  assert.equal(read.source, "memory")
+  assert.equal(read.meta.description, "scan")
+  assert.ok(read.entries.some((entry) => entry.kind === "tool_result"))
+  assert.equal(
+    await piBoard.readTranscript(stored, invocationForParent(piBoard, "p2", "other-session"), {
+      tail: 5,
+    }),
+    undefined
+  )
+  assert.equal(piBoard.transcriptStatusFor(stored).source, "memory")
+  await piBoard.dispose()
+})
+
+test("cancel and disposal during settlement never rewrite or re-signal a settled job", async (t) => {
+  const fake = createFakeRunner()
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const job = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const pending = fake.last.emitExit({ state: "completed", resultSummary: "done" })
+  const cancelled = await piBoard.cancel(job.id)
+  await pending
+  assert.equal(cancelled.executionState, "completed")
+  assert.equal(fake.last.cancelled, 0)
+  assert.equal(piBoard.board.get(job.id).notificationState, "pending")
+
+  const second = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  const secondPending = fake.last.emitExit({ state: "completed", resultSummary: "done" })
+  const disposing = piBoard.dispose()
+  await secondPending
+  await disposing
+  assert.equal(piBoard.board.get(second.id).executionState, "completed")
+})
+
+test("pre-creation failures keep no transcript while transcript write failures stay non-fatal", async (t) => {
+  const reports = []
+  const fake = createFakeRunner()
+  const piBoard = await openBoard({
+    core,
+    configDir: makeConfigDir(t),
+    runner: fake,
+    report: (code, message) => reports.push({ code, message }),
+  })
+  const pre = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  await fake.last.emitExit({
+    state: "failed",
+    error: { code: "SPAWN_FAILED", message: "denied" },
+    direct: "not_created",
+    spawnEvidence: { schemaVersion: 1, creation: "not_created", failedSafe: false },
+  })
+  const storedPre = piBoard.board.get(pre.id)
+  assert.equal(storedPre.executionState, "failed")
+  assert.equal(storedPre.result, undefined)
+  assert.equal(piBoard.transcriptStatusFor(storedPre).available, false)
+  assert.equal(piBoard.liveTranscript(pre.id), undefined)
+
+  const original = piBoard.artifacts
+  let abandoned = 0
+  Object.assign(original, {
+    async writeArtifact() {
+      throw new Error("quota exceeded")
+    },
+    async abandonArtifact() {
+      abandoned += 1
+      return { state: "unreferenced" }
+    },
+  })
+  const job = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  await fake.last.emitExit({ state: "completed", resultSummary: "done" })
+  assert.equal(piBoard.board.get(job.id).executionState, "completed")
+  assert.ok(reports.some((entry) => entry.code === "ERR_PI_TRANSCRIPT_ARTIFACT"))
+  assert.ok(abandoned >= 1)
+  await piBoard.dispose()
+})
+
+test("a terminal transcript artifact is readable from a fresh runtime after restart", async (t) => {
+  const configDir = makeConfigDir(t)
+  const fake = createFakeRunner()
+  const first = await openBoard({ core, configDir, runner: fake })
+  const job = await first.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  fake.last.options.transcript.record({
+    type: "message_end",
+    message: { role: "assistant", content: [{ type: "text", text: "artifact result" }] },
+  })
+  await fake.last.emitExit({ state: "completed", resultSummary: "artifact result" })
+  const stored = first.board.get(job.id)
+  const ref = stored.result.artifacts.find((artifact) => artifact.mediaType.includes("transcript"))
+  assert.ok(ref)
+  await waitFor(() => {
+    try {
+      const state = JSON.parse(
+        fs.readFileSync(path.join(configDir, "omagents", "artifacts", "artifacts.json"), "utf8")
+      )
+      return state.artifacts[ref.id]?.state === "referenced"
+    } catch {
+      return false
+    }
+  })
+  await first.dispose()
+
+  const second = await openBoard({ core, configDir, runner: createFakeRunner() })
+  const invocation = invocationForParent(second, "p1")
+  const read = await second.readTranscript(second.board.get(job.id), invocation, { tail: 20 })
+  assert.equal(read.available, true)
+  assert.equal(read.source, "artifact")
+  assert.equal(read.meta.description, "scan")
+  assert.ok(read.entries.some((entry) => entry.text === "artifact result"))
+  await second.dispose()
 })
