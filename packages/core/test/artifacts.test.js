@@ -7,6 +7,7 @@ import { test } from "node:test"
 
 import {
   ARTIFACT_CODES,
+  ARTIFACT_LIMITS,
   ARTIFACT_READ_MAX_BYTES,
   ArtifactStoreError,
   artifactIdFor,
@@ -16,6 +17,12 @@ import {
 import { acquireProfileOwnership } from "../src/profile-ownership.js"
 import { createInvocationContext, createTrustedResultWriter } from "../src/authorization.js"
 import { JobBoard } from "../src/job-board/job-board.js"
+
+test("default artifact quotas leave room for a job's two stream reservations", () => {
+  assert.ok(ARTIFACT_LIMITS.maxJobBytes >= ARTIFACT_LIMITS.maxBlobBytes * 2)
+  assert.ok(ARTIFACT_LIMITS.maxParentBytes >= ARTIFACT_LIMITS.maxJobBytes * 4)
+  assert.ok(ARTIFACT_LIMITS.maxRootBytes >= ARTIFACT_LIMITS.maxParentBytes * 4)
+})
 
 const HOST = "test-host"
 const PROFILE = "profile-a"

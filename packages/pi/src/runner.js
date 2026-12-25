@@ -476,6 +476,37 @@ export function createChildRunner({
         timeoutTimer = undefined
       }
 
+      // The task deadline is a no-output deadline, not a total wall-clock cap:
+      // a child that keeps emitting Pi JSON-mode events is alive and making
+      // progress, so its deadline re-arms on every streamed chunk.
+      function armTaskTimeout() {
+        if (taskTimeout <= 0 || state.terminal || state.intent !== undefined) return
+        if (timeoutTimer !== undefined) {
+          timers.clearTimeout(timeoutTimer)
+          timeoutTimer = undefined
+        }
+        timeoutTimer = timers.setTimeout(() => {
+          timeoutTimer = undefined
+          if (state.terminal || state.intent === "cancel" || state.intent === "output") return
+          state.intent = "timeout"
+          emitTerminal({
+            state: "failed",
+            error: {
+              code: "CHILD_TIMEOUT",
+              message: `Child produced no output within ${taskTimeout} ms`,
+            },
+          })
+          startDrain()
+          requestTerminate()
+        }, taskTimeout)
+        timeoutTimer?.unref?.()
+      }
+
+      function noteChildActivity() {
+        if (timeoutTimer === undefined) return
+        armTaskTimeout()
+      }
+
       function clearExitGraceTimer() {
         if (exitGraceTimer === undefined) return
         timers.clearTimeout(exitGraceTimer)
@@ -895,6 +926,7 @@ export function createChildRunner({
         }
         const parser = name === "stdout" ? stdoutParser : stderrParser
         stream.on("data", (chunk) => {
+          noteChildActivity()
           stream.pause()
           parser
             .write(chunk)
@@ -932,23 +964,7 @@ export function createChildRunner({
       attachStream(handle?.stdout, "stdout")
       attachStream(handle?.stderr, "stderr")
 
-      if (taskTimeout > 0) {
-        timeoutTimer = timers.setTimeout(() => {
-          timeoutTimer = undefined
-          if (state.terminal || state.intent === "cancel" || state.intent === "output") return
-          state.intent = "timeout"
-          emitTerminal({
-            state: "failed",
-            error: {
-              code: "CHILD_TIMEOUT",
-              message: `Child produced no outcome within ${taskTimeout} ms`,
-            },
-          })
-          startDrain()
-          requestTerminate()
-        }, taskTimeout)
-        timeoutTimer?.unref?.()
-      }
+      armTaskTimeout()
 
       function cancel() {
         if (state.terminal) return Promise.resolve({ status: "terminal" })

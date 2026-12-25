@@ -1067,7 +1067,7 @@ test("context emits versioned request-manifest evidence at the request tail", as
   assert.ok(firstManifest.parts.mcp.servers.includes("websearch"))
   assert.match(firstManifest.parts.workspace.identity, /^[0-9a-f]{64}$/)
   assert.equal(firstManifest.parts.contract.marker, CONTRACT_MARKER)
-  assert.equal(firstManifest.parts.contract.version, 4)
+  assert.equal(firstManifest.parts.contract.version, 5)
   assert.equal(
     firstManifest.parts.contract.hash,
     createHash("sha256").update(buildPiContract()).digest("hex"),
