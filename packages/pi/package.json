@@ -6,7 +6,8 @@
   "main": "src/extension.js",
   "bin": {
     "omagents-pi": "bin/install.js",
-    "omagents-pi-doctor": "bin/doctor.js"
+    "omagents-pi-doctor": "bin/doctor.js",
+    "omagents-pi-history": "bin/history.js"
   },
   "files": [
     "bin/",

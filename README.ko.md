@@ -257,6 +257,10 @@ Pi 패키지는 `subagent`, `subagent_log`, `wait_for_jobs`, `parallel_status`, 
 
 실제 자식 프로세스 결과가 완료를 결정하며 비활성 상태만으로 작업이 완료되지 않습니다. 자식이 명시적인 `OMAGENTS_PI_TASK_TIMEOUT_MS` 기한(기본 1시간, 출력이 있으면 재설정, 0 이하는 비활성) 동안 출력을 내지 않으면 `CHILD_TIMEOUT` 실패로 기록합니다. 기한에는 `SIGTERM`이, 5초 후에는 `SIGKILL`이 실행됩니다. 취소 역시 `SIGTERM` 후 5초 뒤 `SIGKILL`로 escalate하며 자식이 종료될 때까지 `cancelling` 상태를 유지합니다. 취소 접수만으로 `cancelled`가 되지는 않습니다. profile Board는 profile별 Board Service가 소유합니다. service가 먼저 기존 `omagents/job-board.lock`을 획득하고 Core의 `omagents/profile-tenure` 디렉터리를 획득하며, 둘을 역순으로 해제합니다. 기존 lock은 소유자가 사라진 경우 인계될 수 있지만 그것만으로 영속성이 복구되지는 않습니다. 남아 있거나 읽을 수 없는 Core tenure가 있으면 모든 writer가 중지된 정지 유지보수 창을 operator가 확인하고 tenure를 명시적으로 지울 때까지 Board는 읽기 전용 `recovery_required`로 유지됩니다. 모든 Pi 세션이 중지된 상태에서 `omagents-pi-doctor --repair --yes`가 그 명시적 유지보수 작업을 수행합니다. `job-board.lock`만 삭제하는 것은 복구가 아닙니다. 두 번째 실행 중 Pi 프로세스는 같은 service에 연결해 영속 Board를 공유합니다. service가 시작하지 못하거나 profile을 소유하지 못하면 Pi는 자신의 job만 인스턴스 로컬 비영속 Board로 다룹니다. 부모 재시작은 미완료 job을 `interrupted`로 조정합니다. OmAgents는 이전 프로세스에 다시 연결하거나 성공을 추론하지 않습니다. Pi에는 acknowledgement 경계가 없으므로 종료 결과는 한 번만 주입되고 `injected`로 유지됩니다. `parallel_status`가 권위 있는 전체 읽기입니다.
 
+## Pi 세션 및 파일 기록
+
+Pi는 `OMAGENTS_PI_FILE_HISTORY=1`로 대화와 파일의 결합 전환을 선택할 수 있습니다. 관리되는 `/tree`, `/fork`, `/clone`, `/resume`는 대화 위치와 Git 작업 트리 상태를 함께 복원하며 `/new`는 새 기준선을 기록합니다. 파일 전용 복원, `/rewind`, 모델 도구는 제공하지 않습니다. 스냅샷은 워크트리별 전용 bare Git 저장소 `<config-dir>/omagents/file-history/<workspace-id>/snapshot.git`에 저장되고, 바인딩은 숨겨진 Pi custom entry와 fork 계보에 기록됩니다. 사용자 저장소의 HEAD, index, refs, stash, object database는 수정되지 않습니다. 저장소에는 평문의 민감한 로컬 데이터가 포함되며 백업이 아닙니다. 전환은 TUI 확인이 필요하며 헤드리스 복원, 비어 있지 않은 파일 복원과 분기 요약의 결합, 교차 워크트리 resume, 서브모듈, 바인딩 없는 기존 위치에서 fail closed 합니다. 사람 전용 `omagents-pi-history` CLI는 기본 dry-run인 도달 가능성 GC(`--apply --yes`는 모든 Pi 프로세스 중지 확인 필요), 명시적 `forget`, recovery inspect/accept/rollback을 제공합니다. 유지된 세션 또는 fork가 참조하는 스냅샷은 오래되었다는 이유만으로 삭제되지 않습니다.
+
 ## 아키텍처
 
 ```text

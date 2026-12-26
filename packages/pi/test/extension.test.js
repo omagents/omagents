@@ -1678,3 +1678,26 @@ test("session shutdown closes an open history overlay and clears the widget", as
   assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
   removePiTempProfile(options.configDir)
 })
+
+test("file history is opt-in and the subagent role never opens it", async (t) => {
+  const enabled = setupExtension(t, {
+    env: {
+      PATH: process.env.PATH,
+      OMAGENTS_SEARCH_PROVIDER: "auto",
+      OMAGENTS_PI_FILE_HISTORY: "1",
+      OMAGENTS_PI_ROLE: "",
+    },
+  })
+  assert.equal(typeof enabled.pi.handlers.get("session_before_tree"), "function")
+
+  const child = setupExtension(t, {
+    env: {
+      PATH: process.env.PATH,
+      OMAGENTS_SEARCH_PROVIDER: "auto",
+      OMAGENTS_PI_FILE_HISTORY: "1",
+      OMAGENTS_PI_ROLE: "subagent",
+    },
+  })
+  assert.equal(child.pi.handlers.has("session_before_tree"), false)
+  assert.equal(child.pi.handlers.has("session_before_fork"), false)
+})

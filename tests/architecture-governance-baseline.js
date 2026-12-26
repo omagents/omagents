@@ -530,6 +530,7 @@ export const SURFACE_BASELINE = {
         bin: {
           "omagents-pi": "bin/install.js",
           "omagents-pi-doctor": "bin/doctor.js",
+          "omagents-pi-history": "bin/history.js",
         },
         files: ["README.md", "bin/", "src/"],
         dependencies: {

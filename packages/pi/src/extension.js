@@ -12,6 +12,7 @@ import {
   PI_CONTRACT_VERSION,
 } from "./contract.js"
 import { createDiagnostics } from "./diagnostics.js"
+import { registerPiFileHistory } from "./file-history.js"
 import { setupPiLsp } from "./lsp.js"
 import { registerPiMcp } from "./mcp.js"
 import { createChildRunner } from "./runner.js"
@@ -747,6 +748,37 @@ export default function omagentsPiExtension(pi, options = {}) {
     return changed ? { messages } : undefined
   })
 
+  const fileHistory = isSubagent
+    ? { enabled: false, dispose: async () => {} }
+    : registerPiFileHistory(pi, {
+        configDir,
+        env,
+        diagnostics,
+        report: note,
+        platform: options.platform,
+        runProcess: options.fileHistoryRunProcess,
+        clock: options.clock,
+        hasActiveJobs: () => {
+          try {
+            if (
+              !currentBoard ||
+              currentBoard.persistence === "isolated" ||
+              typeof currentBoard.board?.list !== "function"
+            ) {
+              return true
+            }
+            const jobs = currentBoard.board.list({ parentSessionId: activeSessionId })
+            return jobs.some(
+              (job) => job.executionState === "running" || job.executionState === "cancelling"
+            )
+          } catch {
+            // A Board that cannot be read cannot prove that no writer is active.
+            return true
+          }
+        },
+        ...(options.fileHistory ?? {}),
+      })
+
   if (!isSubagent) {
     pi.on("agent_start", (_event, ctx) => {
       if (ctx?.ui) sessionCtx = ctx
@@ -944,7 +976,12 @@ export default function omagentsPiExtension(pi, options = {}) {
     }
   }
 
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (event) => {
+    try {
+      await fileHistory.dispose(event)
+    } catch {
+      // File-history disposal stays best-effort.
+    }
     wake.shutdown()
     try {
       openHistory?.component?.close?.()

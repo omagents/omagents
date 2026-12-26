@@ -228,6 +228,40 @@ startup reconciliation never auto-wake. Wake acceptance is not acknowledgement.
 - Terminal outcomes are injected once and marked `injected`. Pi has no
   acknowledgement boundary, so OmAgents never claims an outcome was `acknowledged`.
 
+## Session and File History
+
+Set `OMAGENTS_PI_FILE_HISTORY=1` to opt in to joint conversation and file
+transitions for `/tree`, `/fork`, `/clone`, and `/resume`. `/new` records a fresh
+baseline; there is no files-only restore, `/rewind`, or model tool. In a supported
+Git worktree OmAgents snapshots tracked files and non-ignored untracked files
+(excluding ignored content, untracked files over 5 MiB, Pi session files, and the
+OmAgents store) into a private bare repository at
+`<config-dir>/omagents/file-history/<workspace-id>/snapshot.git`. The user's Git
+HEAD, index, refs, stash, and object database are never modified. Bindings live in
+hidden Pi custom entries and follow session lineage; fork children materialize the
+inherited bindings they need.
+
+Transitions require TUI confirmation when files differ. Headless restores,
+branch summarization combined with a nonempty restore, cross-worktree resume,
+submodules, and unbound legacy positions are rejected. The store contains
+plaintext file content and is sensitive local data. This is a convenience
+feature, not a backup, and it does not reverse external side effects.
+
+Human-only maintenance is dry-run by default:
+
+```bash
+omagents-pi-history status --workspace /path/to/worktree
+omagents-pi-history gc --workspace /path/to/worktree
+omagents-pi-history gc --workspace /path/to/worktree --apply --yes
+omagents-pi-history forget <session-id> --workspace /path/to/worktree --yes
+omagents-pi-history recovery inspect --workspace /path/to/worktree
+omagents-pi-history recovery rollback --workspace /path/to/worktree --yes
+```
+
+`--apply` requires `--yes` and confirmation that every Pi process using the
+worktree has stopped. Snapshots referenced by retained sessions or forks are never
+deleted merely because they are old.
+
 ## Configuration
 
 | Variable                      | Effect                                                                                   |
@@ -239,13 +273,14 @@ startup reconciliation never auto-wake. Wake acceptance is not acknowledgement.
 | `GITHUB_TOKEN`                | Selects the GitHub MCP server; otherwise grep.app                                        |
 | `PI_CODING_AGENT_DIR`         | Overrides the Pi config directory                                                        |
 | `OMAGENTS_PI_TASK_TIMEOUT_MS` | Per-child no-output deadline; default one hour, re-arms on output, non-positive disables |
+| `OMAGENTS_PI_FILE_HISTORY`    | Set to `1` to opt in to joint conversation/file transitions in Git worktrees             |
 
 Automatic search routing can disclose the same query or URL to Exa, Keenable, and
 You.com as eligible attempts occur. Choose an explicit provider to opt out.
 
 ## Diagnostics
 
-Run `omagents-pi-doctor` for installation and MCP diagnostics, adding `--json` for
+Run `omagents-pi-doctor` for installation and MCP diagnostics, and `omagents-pi-history` for file-history status, GC, and recovery, adding `--json` for
 structured health output. Its `health` map uses `ready`/`degraded`/`unknown` and bounded
 `code`/`reason`/`remediation` diagnostics; unproven capabilities stay `unknown`, and raw
 paths, URIs, and credential values are removed. `parallel_status` exposes the same map.

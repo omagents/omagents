@@ -229,6 +229,7 @@ Key variables:
 - Wake-on-idle observes native `agent_start`/`agent_settled`. Only an idle TUI parent with pending outcomes receives one lightweight `omagents-board-wakeup` (`steer` + `triggerTurn`), coalesced across the pending set and deduplicated by an outcome fingerprint until Board-note delivery is confirmed. Asynchronous reads revalidate lifecycle, parent identity, operation, and TUI state after every await; pre-context aborts cannot create duplicate wake loops. The signal contains aliases/states, never result bodies; send acceptance is not acknowledgement. Busy/waiting parents use ordinary Board-note delivery, while startup reconciliation and non-TUI sessions never auto-wake. Pi guidance offers an explicit join or safe TUI turn exit and always prohibits `sleep` polling.
 - Pi has no acknowledgement boundary. A newly terminal outcome becomes `injected` only, and the adapter never claims `acknowledged`, provider inclusion, model comprehension, or human reading.
 - A child role (`OMAGENTS_PI_ROLE=subagent`) keeps skills, MCP, PATH, Python, and the routing contract, but registers no Board tools and opens no nested Board. Child environments are built from Core's allowlist: system essentials plus explicit adapter names (`OMAGENTS_*`, `PI_*`, `XDG_*`), with loader/interpreter injection variables rejected and no credential-shaped wildcard.
+- Pi file history is opt-in through `OMAGENTS_PI_FILE_HISTORY=1` and lives in `packages/pi/src/file-history*.js` plus the human-only `omagents-pi-history` CLI. Managed `/tree`, `/fork`, `/clone`, and `/resume` restore conversation and Git worktree state together; there is no files-only restore, `/rewind`, or model tool. Each canonical worktree gets a private bare store at `<config-dir>/omagents/file-history/<workspace-id>/snapshot.git`; hidden Pi custom entries bind entry IDs to snapshots and fork children materialize inherited bindings. The user repository's HEAD, index, refs, stash, and object database are never modified. Git runs through a direct sanitized `node:child_process.spawn` wrapper, never `pi.exec`, with no filters, delete-before-write restore, component-wise symlink checks, and full private object closure. Transitions require TUI confirmation; headless restores, summary plus a nonempty restore, cross-worktree resume, submodules, `/import` destinations that do not exist yet, and unbound legacy positions fail closed. Store contents are plaintext sensitive local data. Retention is reachability-based under `omagents-pi-history gc` (dry-run by default; `--apply --yes` requires a stopped-worktree attestation), never age-only deletion of referenced snapshots; `forget` and `recovery inspect|accept|rollback` are operator-only. File restoration is not a backup and does not reverse external side effects. Diagnosis flows through the `file-history` health capability and the existing footer/`/ps`/doctor channels, never stderr.
 - `npm test --workspace @omagents/omagents-pi` uses a fake Pi API and a fake child runner; it needs no model credentials or network. The packed gate additionally imports the real tarball extension and checks 31 materialized skills, MCP registration, Board tools, and the contract.
 
 ## Host Base-Tool Policy (`packages/core/src/hosts/tool-policy.js`)
@@ -364,20 +365,20 @@ For those campaigns, the loop engine provides a durable task queue stored in `.o
 
 **Commands:**
 
-| Command | Usage |
-| ------- | ----- |
-| `init <skill> '<tasks_json>'` | Create a new queue; refuse to overwrite an existing one |
-| `ensure <skill> '<tasks_json>' [--plan <plan-json>] [--max-attempts N] [--max-tasks N]` | Create or resume without resetting outcomes; reject a different plan/definition |
-| `next <skill>` | Read the next pending task (JSON or `null`); never claims it |
-| `complete <skill> <id> [result]` | Legacy free-form completion |
-| `complete <skill> <id> --evidence <result-json>` | Complete only with exact-plan, hash-matched, verified same-operation evidence |
-| `fail <skill> <id> [error]` | Legacy failure; three total failures block after two requeues |
-| `fail <skill> <id> --failure '<metadata_json>'` | Record kind/message/key/evidence and bounded history; only transient failures requeue, and a repeated key blocks early |
-| `budget <skill> [--max-attempts N] [--max-tasks N] --reason '<reason>'` | Increase a budget only after user review, without deleting pending work; the reason is a record, not approval authentication |
-| `status <skill> [--json]` | Print human stats or structured pending/blocked/budget/completion state |
-| `summary <skill>` | Print full task list with icons |
-| `reset <skill>` | Explicitly clear a queue before a different campaign |
-| `add <skill> '<task_json>'` | Add a task; use a new `task_id` plus `supersedes` for a revised blocked batch |
+| Command                                                                                 | Usage                                                                                                                        |
+| --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `init <skill> '<tasks_json>'`                                                           | Create a new queue; refuse to overwrite an existing one                                                                      |
+| `ensure <skill> '<tasks_json>' [--plan <plan-json>] [--max-attempts N] [--max-tasks N]` | Create or resume without resetting outcomes; reject a different plan/definition                                              |
+| `next <skill>`                                                                          | Read the next pending task (JSON or `null`); never claims it                                                                 |
+| `complete <skill> <id> [result]`                                                        | Legacy free-form completion                                                                                                  |
+| `complete <skill> <id> --evidence <result-json>`                                        | Complete only with exact-plan, hash-matched, verified same-operation evidence                                                |
+| `fail <skill> <id> [error]`                                                             | Legacy failure; three total failures block after two requeues                                                                |
+| `fail <skill> <id> --failure '<metadata_json>'`                                         | Record kind/message/key/evidence and bounded history; only transient failures requeue, and a repeated key blocks early       |
+| `budget <skill> [--max-attempts N] [--max-tasks N] --reason '<reason>'`                 | Increase a budget only after user review, without deleting pending work; the reason is a record, not approval authentication |
+| `status <skill> [--json]`                                                               | Print human stats or structured pending/blocked/budget/completion state                                                      |
+| `summary <skill>`                                                                       | Print full task list with icons                                                                                              |
+| `reset <skill>`                                                                         | Explicitly clear a queue before a different campaign                                                                         |
+| `add <skill> '<task_json>'`                                                             | Add a task; use a new `task_id` plus `supersedes` for a revised blocked batch                                                |
 
 **Task state machine:** `pending` -> (execute) -> `completed` (success), `pending`/retry (retryable failure), or `blocked` (permanent/interrupted/cancelled failure, a repeated no-progress key, or the attempt ceiling). `allRowsCompleted` is only a row-state observation; a successful evidence campaign requires `allRowsVerified: true`, and `next = null` or an empty queue is not completion proof. New metadata is opt-in so legacy Deep Research queue rows and its separate lease, evidence, budget, and requeue contracts remain unchanged.
 

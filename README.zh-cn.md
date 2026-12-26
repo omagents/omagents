@@ -257,6 +257,10 @@ Pi 软件包注册 `subagent`、`subagent_log`、`wait_for_jobs`、`parallel_sta
 
 实际子进程结果决定任务是否完成，空闲本身绝不会把任务标记为完成。若子进程连续在显式的 `OMAGENTS_PI_TASK_TIMEOUT_MS` 截止时间（默认一小时，有输出会重新计时，非正值禁用）内没有产生输出，则记录为 `CHILD_TIMEOUT` 失败：截止时间发送 `SIGTERM`，五秒后再发送 `SIGKILL`。取消会发送 `SIGTERM`，五秒后升级为 `SIGKILL`，并在子进程退出前保持 `cancelling`；仅接受取消请求并不等于 `cancelled`。profile Board 由每 profile 的 Board Service 拥有：它先占用旧的 `omagents/job-board.lock`，再占用 Core 的 `omagents/profile-tenure` 目录，并按相反顺序释放两者。旧的锁在持有者消失后可能被接管，但这本身绝不恢复持久性：遗留或不可读的 Core tenure 会让 Board 保持只读并进入 `recovery_required`，直到操作者在所有 writer 停止的静止维护窗口内确认并显式清除 tenure（所有 Pi 会话停止后，`omagents-pi-doctor --repair --yes` 执行这一显式维护动作）；仅删除 `job-board.lock` 不是恢复。第二个仍在运行的 Pi 进程会连接同一个 service 并共享持久 Board；若 service 无法启动或无法拥有 profile，Pi 只为自己的任务维护实例本地的非持久 Board。父进程重启会将未完成任务核对为 `interrupted`；OmAgents 绝不会重新附着旧进程或推断成功。Pi 没有确认边界，因此终态结果只注入一次并保持 `injected`；`parallel_status` 是权威完整读取接口。
 
+## Pi 会话与文件历史
+
+Pi 可通过 `OMAGENTS_PI_FILE_HISTORY=1` 选择启用会话与文件联合切换。受管的 `/tree`、`/fork`、`/clone` 和 `/resume` 会同时恢复会话位置与 Git 工作区状态，`/new` 记录新的基线；不提供仅恢复文件、`/rewind` 或模型工具。快照存放在每个工作区独立的私有裸 Git 仓库 `<config-dir>/omagents/file-history/<workspace-id>/snapshot.git` 中，绑定记录在隐藏的 Pi custom entries 和 fork 谱系中；用户仓库的 HEAD、index、refs、stash 和对象数据库永不被修改。该存储包含明文敏感本地数据，不是备份。切换需要 TUI 确认，并在无界面恢复、分支摘要伴随非空文件恢复、跨工作区 resume、子模块和未绑定旧位置时 fail closed。仅限人工使用的 `omagents-pi-history` CLI 提供默认 dry-run 的可达性 GC（`--apply --yes` 要求确认工作区已停止所有 Pi 进程）、显式 `forget`，以及 recovery 的 inspect/accept/rollback；被保留会话或 fork 引用的快照不会仅因时间久远而被删除。
+
 ## 架构
 
 ```text

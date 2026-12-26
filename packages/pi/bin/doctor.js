@@ -43,6 +43,7 @@ const HEALTH_CHECK_IDS = Object.freeze({
   process: "registration",
   research: "registration",
   "child-environment": "registration",
+  "file-history": "registration",
 })
 
 function runtimeDiagnostics(runtimeHealth) {

@@ -14,6 +14,7 @@ test("Pi package declares one extension, installer, doctor, and an exact Core de
   assert.deepEqual(pkg.bin, {
     "omagents-pi": "bin/install.js",
     "omagents-pi-doctor": "bin/doctor.js",
+    "omagents-pi-history": "bin/history.js",
   })
   assert.ok(
     pkg.keywords.includes("pi-package"),

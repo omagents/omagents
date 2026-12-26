@@ -32,6 +32,7 @@ const CAPABILITY_PREFIXES = Object.freeze([
   ["ERR_PI_REAPING", "process"],
   ["ERR_PI_RESEARCH", "research"],
   ["ERR_PI_TRANSCRIPT", "transcript"],
+  ["ERR_PI_FILE_HISTORY", "file-history"],
 ])
 
 const REMEDIATION = Object.freeze({
@@ -51,6 +52,8 @@ const REMEDIATION = Object.freeze({
     "Inspect the registered run with research_status and reconcile its existing attempt before any retry.",
   transcript:
     "Inspect the job with parallel_status and subagent_log where available, and run omagents-pi-doctor if transcript capture keeps degrading.",
+  "file-history":
+    "Stop every Pi process using this worktree, then inspect or repair the workspace with omagents-pi-history recovery inspect and the documented apply commands.",
 })
 
 function capabilityFor(code, options) {

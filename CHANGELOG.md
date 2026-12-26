@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Pi sessions can opt in to joint conversation and file-history transitions.** With `OMAGENTS_PI_FILE_HISTORY=1`, managed `/tree`, `/fork`, `/clone`, and `/resume` operations restore the conversation position and Git worktree state together, while `/new` records a fresh baseline. Snapshots live in a per-worktree private bare Git store under `<config-dir>/omagents/file-history/<workspace-id>/snapshot.git`, bindings live in hidden Pi custom entries and fork lineage, and the user's Git HEAD, index, refs, stash, and object database are untouched. There is no files-only restore or `/rewind`; transitions require TUI confirmation, fail closed on headless/summary/mismatch cases, and use direct sanitized process execution with raw no-filter Git objects. The human-only `omagents-pi-history` CLI provides dry-run-first reachability GC, explicit `forget`, and recovery inspection/accept/rollback; the store contains plaintext sensitive local data and is not a backup.
+
 ## [0.27.0] - 2026-12-25
 
 ### Added

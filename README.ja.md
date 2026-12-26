@@ -257,6 +257,10 @@ Piパッケージは`subagent`、`subagent_log`、`wait_for_jobs`、`parallel_st
 
 実際の子プロセスの結果が完了を決定し、無活動だけでタスクが完了になることはありません。子プロセスが明示的な`OMAGENTS_PI_TASK_TIMEOUT_MS`の期限（既定は1時間、出力があると再計時、0以下で無効）の間、出力を出さない場合は`CHILD_TIMEOUT`の失敗として記録されます。期限で`SIGTERM`を送り、5秒後に`SIGKILL`を送ります。キャンセルは`SIGTERM`を送り、5秒後に`SIGKILL`へ昇格し、子プロセスが終了するまで`cancelling`のままです。受理だけでは`cancelled`になりません。profile BoardはprofileごとのBoard Serviceが所有します。serviceがまず従来の`omagents/job-board.lock`を取得し、次にCoreの`omagents/profile-tenure`ディレクトリを取得し、両方を逆順に解放します。従来lockは所有者が消えた場合に引き継がれることがありますが、それだけでは永続性は回復しません。残存または読み取れないCore tenureがある場合、すべてのwriterが停止した静止メンテナンスウィンドウをoperatorが確認してtenureを明示的にクリアするまで、Boardは読み取り専用の`recovery_required`のままです。すべてのPiセッションが停止している状態で、`omagents-pi-doctor --repair --yes`がその明示的なメンテナンス操作を実行します。`job-board.lock`だけを削除しても回復ではありません。2つ目の稼働中Piプロセスは同じserviceに接続して永続Boardを共有します。serviceが起動できない、またはprofileを所有できない場合、Piは自分のjobだけをインスタンスローカルの非永続Boardで扱います。親の再起動は未完了jobを`interrupted`に照合します。OmAgentsは古いプロセスへ再接続したり、成功を推測したりしません。Piにはacknowledgement境界がないため、終端結果は一度だけ注入され`injected`のままです。`parallel_status`が権威ある完全な読み取り手段です。
 
+## Pi のセッションとファイル履歴
+
+Pi は `OMAGENTS_PI_FILE_HISTORY=1` で会話とファイルの統合遷移をオプトインできます。管理対象の `/tree`、`/fork`、`/clone`、`/resume` は会話位置と Git ワークツリー状態を同時に復元し、`/new` は新しいベースラインを記録します。ファイルのみの復元、`/rewind`、モデルツールはありません。スナップショットはワークツリーごとのプライベートな bare Git リポジトリ `<config-dir>/omagents/file-history/<workspace-id>/snapshot.git` に保存され、バインディングは隠し Pi custom entry と fork 系譜に保持されます。ユーザーリポジトリの HEAD、index、refs、stash、object database は変更されません。ストアには平文の機密性あるローカルデータが含まれ、バックアップではありません。遷移は TUI 確認が必要で、ヘッドレス復元、空でないファイル復元を伴う要約、クロスワークツリー resume、サブモジュール、未バインドの旧位置では fail closed になります。人間専用の `omagents-pi-history` CLI は dry-run 既定の到達可能性 GC（`--apply --yes` は全 Pi プロセス停止の確認が必要）、明示的な `forget`、recovery の inspect/accept/rollback を提供します。保持されたセッションや fork から参照されるスナップショットは、古いだけでは削除されません。
+
 ## アーキテクチャ
 
 ```text
