@@ -7,7 +7,7 @@
 
   outputs = { nixpkgs, ... }:
     let
-      system = "x86_64-linux";
+      system = builtins.currentSystem;
       pkgs = nixpkgs.legacyPackages.${system};
 
       # Keep the release-gate runtime pinned to the exact version used by CI.
@@ -32,7 +32,7 @@
 
         installPhase = ''
           mkdir -p $out
-          cp -r bin $out/
+          cp -r node-v${version}-linux-*/{bin,lib,share} $out/
         '';
 
         meta = with pkgs.lib; {
