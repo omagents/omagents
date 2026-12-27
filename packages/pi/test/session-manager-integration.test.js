@@ -75,8 +75,12 @@ test("materialized fork loads through the real Pi SessionManager.open()", async 
     t.skip("Pi SessionManager is unavailable in this offline test environment")
     return
   }
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "omagents-pi-session-open-"))
-  t.after(async () => fs.rm(root, { recursive: true, force: true }))
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), "omagents-pi-session-open-"))
+  )
+  t.after(async () =>
+    fs.rm(root, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 })
+  )
   const store = createPiSessionStore({ configDir: root })
   const parent = path.join(root, "parent.jsonl")
   await fs.writeFile(

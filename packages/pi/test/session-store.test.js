@@ -8,10 +8,12 @@ import { createPiSessionStore } from "../src/session-store.js"
 import { buildChildArgs } from "../src/runner.js"
 
 async function fixture(t) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "omagents-session-store-"))
+  const root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), "omagents-session-store-"))
+  )
   const store = createPiSessionStore({ configDir: root })
   t.after(async () => {
-    await fs.rm(root, { recursive: true, force: true })
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 })
   })
   return { root, store }
 }
