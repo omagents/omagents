@@ -6,6 +6,8 @@ import { test } from "node:test"
 
 import { platformPath } from "@omagents/core"
 
+import { removePiTempProfile } from "./remove-temp-profile.js"
+
 import { registerPiFileHistory } from "../src/file-history.js"
 import { openFileHistoryStore } from "../src/file-history-git.js"
 import { buildGitEnvironment } from "../src/file-history-process.js"
@@ -15,7 +17,7 @@ const path = platformPath(process.platform)
 
 function tempDir(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(dir))
   return dir
 }
 

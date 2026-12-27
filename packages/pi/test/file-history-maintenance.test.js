@@ -6,6 +6,8 @@ import { test } from "node:test"
 
 import { platformPath } from "@omagents/core"
 
+import { removePiTempProfile } from "./remove-temp-profile.js"
+
 import {
   applyGc,
   applyRecovery,
@@ -27,7 +29,7 @@ const CLI = path.resolve(import.meta.dirname, "..", "bin", "history.js")
 
 function tempDir(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  t.after(() => removePiTempProfile(dir))
   return dir
 }
 

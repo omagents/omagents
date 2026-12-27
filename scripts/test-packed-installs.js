@@ -893,7 +893,7 @@ const historyCode = await runHistoryCli(["status", "--workspace", historyWorkspa
 })
 assert.equal(historyCode, 0)
 const historyEvidence = JSON.parse(historyStatus)
-assert.equal(historyEvidence.workspace, fs.realpathSync(historyWorkspace))
+assert.equal(historyEvidence.workspace, fs.realpathSync.native(historyWorkspace))
 
 console.log(
   JSON.stringify({

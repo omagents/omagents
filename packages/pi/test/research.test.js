@@ -193,7 +193,9 @@ pinnedTest(
   "Pi research dispatch reuses one job per attempt and opens a fresh generation",
   async (t) => {
     const configDir = makeConfigDir(t)
-    const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-")))
+    const project = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-"))
+    )
     t.after(() => removePiTempProfile(project))
     const runner = createFakeRunner()
     const piBoard = await createPiBoard({ core, configDir, parentSessionId: PARENT, runner })
@@ -423,7 +425,9 @@ pinnedTest(
 
 pinnedTest("Pi rejects a default or project-root research workspace", async (t) => {
   const configDir = makeConfigDir(t)
-  const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-")))
+  const project = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-"))
+  )
   t.after(() => removePiTempProfile(project))
   const piBoard = await createPiBoard({
     core,
@@ -469,7 +473,9 @@ pinnedTest("a real Python run reconciles a Pi terminal failure into generation 2
     path.resolve(import.meta.dirname, "..", "..", "core", "skills", "deep-research", "scripts")
   )
   const configDir = makeConfigDir(t)
-  const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-")))
+  const project = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-"))
+  )
   t.after(() => removePiTempProfile(project))
   const runner = createFakeRunner()
   const piBoard = await createPiBoard({ core, configDir, parentSessionId: PARENT, runner })

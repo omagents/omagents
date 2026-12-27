@@ -201,7 +201,8 @@ export function registerPiFileHistory(pi, options = {}) {
     if (!optimisticCapture) {
       optimisticCapture = (async () => {
         const opened = await ensureStore(ctx)
-        return opened ? opened.capture() : null
+        if (disposed || !opened) return null
+        return opened.capture()
       })().catch((error) => {
         note("ERR_PI_FILE_HISTORY_CAPTURE", `File snapshot failed: ${error.message}`)
         return null
@@ -1197,7 +1198,9 @@ export function registerPiFileHistory(pi, options = {}) {
   async function dispose(event) {
     if (event?.reason === "quit" || event?.reason === "reload" || !event?.reason) {
       disposed = true
+      const pendingCapture = optimisticCapture
       optimisticCapture = null
+      await Promise.allSettled([pendingCapture, storePromise])
     }
   }
 
