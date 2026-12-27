@@ -79,7 +79,8 @@ test("live widget renders all active lanes, queued state, and no pin or jobRef h
     lines.some((line) => line.includes('{"')),
     false
   )
-  assert.ok(lines.every((line) => displayWidth(line) <= 60))
+  const visibleWidth = (line) => displayWidth(line.replace(/\[\/?[a-zA-Z]+\]/g, ""))
+  assert.ok(lines.every((line) => visibleWidth(line) <= 60))
   assert.deepEqual(formatWidgetLines({}, 40, theme), [])
 })
 

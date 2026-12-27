@@ -588,7 +588,7 @@ export default function omagentsPiExtension(pi, options = {}) {
       const end = Number.isFinite(attempt.terminalAt) ? attempt.terminalAt : now
       const entry = {
         id: lane.id,
-        alias: lane.name,
+        alias: attempt.alias ?? lane.alias ?? lane.name,
         childName: lane.name,
         executionState:
           lane.state === "orphaned"

@@ -1,5 +1,6 @@
 import { Type } from "typebox"
 
+import { toolCallRenderer, toolResultRenderer } from "./tool-render.js"
 import { formatTranscriptEntry, truncateUtf8Bytes } from "./transcript.js"
 import { waitForJobs } from "./wait.js"
 
@@ -173,7 +174,14 @@ function cancellationText(job) {
 export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimers, diagnostics }) {
   if (typeof pi?.registerTool !== "function") return []
 
-  pi.registerTool({
+  const registerTool = (definition) =>
+    pi.registerTool({
+      ...definition,
+      renderCall: toolCallRenderer(definition.name),
+      renderResult: toolResultRenderer(definition.name),
+    })
+
+  registerTool({
     name: "subagent",
     label: "Subagent",
     description:
@@ -225,7 +233,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     },
   })
 
-  pi.registerTool({
+  registerTool({
     name: "subagent_fork",
     label: "Subagent fork",
     description:
@@ -286,7 +294,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     },
   })
 
-  pi.registerTool({
+  registerTool({
     name: "send_message",
     label: "Send message",
     description:
@@ -332,7 +340,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     },
   })
 
-  pi.registerTool({
+  registerTool({
     name: "parallel_status",
     label: "Parallel status",
     description:
@@ -412,7 +420,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     },
   })
 
-  pi.registerTool({
+  registerTool({
     name: "cancel_task",
     label: "Cancel task",
     description:
@@ -455,7 +463,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     },
   })
 
-  pi.registerTool({
+  registerTool({
     name: "read_artifact",
     label: "Read artifact",
     description:
@@ -508,7 +516,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     },
   })
 
-  pi.registerTool({
+  registerTool({
     name: "subagent_log",
     label: "Subagent log",
     description:
@@ -608,7 +616,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     },
   })
 
-  pi.registerTool({
+  registerTool({
     name: "wait_for_jobs",
     label: "Wait for jobs",
     description:

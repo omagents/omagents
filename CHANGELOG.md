@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Pi live lanes and tool rows now use aligned Antigravity-style rendering.** The above-editor widget keeps a fixed glyph/name/state/elapsed column layout with a 250 ms braille spinner, stable ellipsis truncation instead of scrolling marquee text, launch-order lanes, the public alias, and a tree-connected `└` hint; `/agents` and `/ps` rosters share the aligned row formatter. The eight background tools register custom `renderCall`/`renderResult` components: `wait_for_jobs` shows a compact waiting/settled/timeout/aborted header, aligned job table, `└` hints, hanging-indent word-wrapped expansion, and failure traces; `parallel_status` renders an aligned table instead of raw JSON; subagent, follow-up, cancel, artifact, and log outputs use the same compact header/hint/indented-block style.
+
 ## [0.28.0] - 2026-12-27
 
 ### Added

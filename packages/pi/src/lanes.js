@@ -195,10 +195,12 @@ export function projectPiLanes(
       return {
         id: group.id,
         name: root?.childName ?? latest?.childName ?? root?.alias ?? latest?.alias,
+        alias: root?.alias ?? latest?.alias,
         attemptIds: attempts.map((job) => job.id),
         activeAttemptId: active?.id,
         queuedAttemptIds: queued,
         latestJobId: latest.id,
+        launchedAt: Number(root?.launchedAt ?? latest?.launchedAt ?? 0),
         state:
           orphaned.length > 0
             ? "orphaned"
@@ -230,7 +232,10 @@ export function projectPiLanes(
           : {}),
       }
     })
-    .sort((left, right) => left.id.localeCompare(right.id))
+    .sort((left, right) => {
+      const byLaunch = Number(left.launchedAt ?? 0) - Number(right.launchedAt ?? 0)
+      return byLaunch !== 0 ? byLaunch : left.id.localeCompare(right.id)
+    })
 }
 
 export function resolveLaneReference(jobs, reference) {

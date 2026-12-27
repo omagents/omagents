@@ -29,44 +29,109 @@ function color(theme, token, text) {
   }
 }
 
-function statusParts(state, frame) {
+const SPINNER_FRAMES = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
+const STATE_LABELS = Object.freeze({
+  running: "Running",
+  cancelling: "Cancelling",
+  queued: "Queued",
+  completed: "Done",
+  failed: "Failed",
+  cancelled: "Cancelled",
+  interrupted: "Interrupted",
+  orphaned: "Failed",
+  unknown: "Unknown",
+})
+
+export function stateLabel(state) {
+  return STATE_LABELS[state] ?? "Unknown"
+}
+
+/** Shared state glyph and theme token used by every live lane surface. */
+export function stateGlyph(state, frame = 0) {
   if (state === "running" || state === "cancelling") {
-    const frames = ["◐", "◓", "◑", "◒"]
-    return { glyph: frames[Math.abs(frame) % frames.length], token: "accent" }
+    const frames = SPINNER_FRAMES
+    return {
+      glyph: frames[Math.abs(Math.trunc(frame)) % frames.length],
+      token: "accent",
+    }
   }
   if (state === "queued") return { glyph: "◌", token: "dim" }
   if (state === "completed") return { glyph: "●", token: "success" }
   if (state === "failed") return { glyph: "●", token: "error" }
+  if (state === "cancelled" || state === "interrupted") return { glyph: "●", token: "warning" }
   return { glyph: "●", token: "dim" }
 }
 
-function fitLine(prefixColored, plainPrefixWidth, rest, width) {
-  const remaining = Math.max(0, width - plainPrefixWidth)
-  return `${prefixColored}${truncateToWidth(rest, remaining)}`
+function padPlainEnd(text, width) {
+  const value = String(text ?? "")
+  return `${value}${" ".repeat(Math.max(0, width - displayWidth(value)))}`
 }
 
-function jobLine(job, width, theme, frame) {
-  const { glyph, token } = statusParts(job.executionState, frame)
-  const name = truncateToWidth(job.childName ?? job.alias ?? "lane", 20)
-  const elapsed = `${job.elapsedSeconds ?? 0}s`
+function padPlainStart(text, width) {
+  const value = String(text ?? "")
+  return `${" ".repeat(Math.max(0, width - displayWidth(value)))}${value}`
+}
+
+function paint(theme, token, text, selected = false) {
+  const value = selected ? background(theme, "selectedBg", String(text ?? "")) : String(text ?? "")
+  return color(theme, token, value)
+}
+
+function laneLabel(job) {
+  return job.alias ?? job.childName ?? job.name ?? "lane"
+}
+
+function laneActivity(job) {
   const terminal = !["running", "cancelling", "queued"].includes(job.executionState)
-  const finalTextValue = terminal
+  const raw = terminal
     ? [job.toolName, job.finalMessage ?? job.resultSummary].filter(Boolean).join(" ")
-    : job.activity
-  const finalText = terminal ? finalTextValue.replace(/\s+/g, " ").trim() : finalTextValue
-  const showElapsed = !terminal || !finalText
-  const prefixText = `${glyph} ${name}${showElapsed ? ` ${elapsed}` : ""}`
-  const prefixWidth = displayWidth(prefixText)
-  const activityWidth = width - prefixWidth - 2
-  const activity =
-    finalText && activityWidth >= 4
-      ? terminal
-        ? `  ${finalText}`
-        : `  ${marqueeActivity(finalText, frame, activityWidth)}`
-      : ""
-  const colored = color(theme, token, glyph)
-  const prefix = `${colored} ${name}${showElapsed ? ` ${elapsed}` : ""}`
-  return fitLine(prefix, prefixWidth, activity, width)
+    : (job.activity ?? "")
+  return String(raw ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+function laneColumns(jobs, width) {
+  const showState = width >= 56
+  const maxName = width >= 72 ? 16 : 12
+  const longestName = Math.max(
+    1,
+    ...jobs.map((job) => displayWidth(truncateToWidth(laneLabel(job), maxName)))
+  )
+  const nameWidth = Math.max(Math.min(6, maxName), Math.min(maxName, longestName))
+  const stateWidth = showState
+    ? Math.max(...jobs.map((job) => displayWidth(stateLabel(job.executionState))))
+    : 0
+  const elapsedWidth = Math.max(
+    3,
+    ...jobs.map((job) => displayWidth(`${job.elapsedSeconds ?? 0}s`))
+  )
+  return { showState, nameWidth, stateWidth, elapsedWidth }
+}
+
+function jobLine(job, width, theme, frame, columns) {
+  const { glyph, token } = stateGlyph(job.executionState, frame)
+  const terminal = !["running", "cancelling", "queued"].includes(job.executionState)
+  const name = padPlainEnd(truncateToWidth(laneLabel(job), columns.nameWidth), columns.nameWidth)
+  const stateText = columns.showState
+    ? padPlainEnd(stateLabel(job.executionState), columns.stateWidth)
+    : ""
+  const elapsed = padPlainStart(`${job.elapsedSeconds ?? 0}s`, columns.elapsedWidth)
+  const prefixWidth =
+    2 +
+    columns.nameWidth +
+    2 +
+    (columns.showState ? columns.stateWidth + 2 : 0) +
+    columns.elapsedWidth +
+    2
+  const activityWidth = Math.max(0, width - prefixWidth)
+  const activityText = laneActivity(job)
+  const activity = activityWidth >= 4 ? truncateToWidth(activityText, activityWidth) : ""
+  const statePart = columns.showState ? `${paint(theme, token, stateText)}  ` : ""
+  const terminalToken = terminal ? token : undefined
+  return `${paint(theme, token, glyph)} ${name}  ${statePart}${paint(theme, "dim", elapsed)}${
+    activity ? `  ${terminalToken ? paint(theme, terminalToken, activity) : activity}` : ""
+  }`
 }
 
 /** One moving activity window per shared 250 ms frame; short text stays still. */
@@ -93,10 +158,11 @@ function buildWidgetLines(model = {}, width = 80, theme, { maxLines } = {}) {
   const retained = Array.isArray(model.retained) ? model.retained.slice(0, 3) : []
   const jobs = [...active, ...retained]
   if (jobs.length === 0) return { lines: [], targets: [] }
-  const body = jobs.map((job) => jobLine(job, width, theme, frame))
+  const columns = laneColumns(jobs, width)
+  const body = jobs.map((job) => jobLine(job, width, theme, frame, columns))
   const targets = jobs.map((job) => job.id)
   const footer = truncateToWidth(
-    jobs.length > 3 ? "  ↑/↓ or click to inspect · /agents" : "  /agents · Enter details",
+    jobs.length > 3 ? "└ ↑/↓ or click to inspect · /agents" : "└ /agents · Enter details",
     width
   )
   const limit = Math.max(1, maxLines ?? WIDGET_LINE_BUDGET)
@@ -107,12 +173,12 @@ function buildWidgetLines(model = {}, width = 80, theme, { maxLines } = {}) {
   const lines = body.slice(0, bodySlots)
   const lineTargets = targets.slice(0, bodySlots)
   if (limit >= 2) {
-    lines.push(truncateToWidth(`  +${hidden} more`, width))
+    lines.push(truncateToWidth(`└ +${hidden} more`, width))
     lineTargets.push(undefined)
     lines.push(footer)
     lineTargets.push(undefined)
   } else {
-    lines.push(truncateToWidth(`  +${hidden} more`, width))
+    lines.push(truncateToWidth(`└ +${hidden} more`, width))
     lineTargets.push(undefined)
   }
   return { lines, targets: lineTargets }

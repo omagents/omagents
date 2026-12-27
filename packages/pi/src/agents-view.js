@@ -1,4 +1,4 @@
-import { displayWidth, marqueeActivity, truncateToWidth, wrapToWidth } from "./viewer.js"
+import { displayWidth, stateGlyph, stateLabel, truncateToWidth, wrapToWidth } from "./viewer.js"
 
 const RESET = "\u001b[0m"
 
@@ -22,8 +22,12 @@ function padAnsi(text, width) {
   return `${text}${" ".repeat(Math.max(0, width - displayWidth(text)))}`
 }
 
+const FULL_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+
 function laneName(lane) {
-  return lane?.childName ?? lane?.name ?? lane?.alias ?? "lane"
+  const alias = lane?.alias
+  if (alias && !FULL_UUID.test(alias)) return alias
+  return lane?.childName ?? lane?.name ?? alias ?? "lane"
 }
 
 function displayState(lane) {
@@ -32,25 +36,40 @@ function displayState(lane) {
   return lane?.executionState ?? "unknown"
 }
 
-function glyphFor(lane) {
+function glyphFor(lane, frame = 0) {
+  return stateGlyph(displayState(lane), frame)
+}
+
+function laneActivity(lane) {
   const state = displayState(lane)
-  if (state === "queued") return ["◌", "dim"]
-  if (state === "running" || state === "cancelling") return ["◐", "accent"]
-  if (state === "completed") return ["●", "success"]
-  if (state === "failed" || state === "orphaned") return ["●", "error"]
-  return ["●", "dim"]
+  const terminal = !["running", "cancelling", "queued"].includes(state)
+  const raw = terminal
+    ? [lane.toolName, lane.finalMessage ?? lane.resultSummary].filter(Boolean).join(" ")
+    : (lane.activity ?? "")
+  return String(raw ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+function padPlain(text, width, align = "end") {
+  const value = String(text ?? "")
+  const fill = " ".repeat(Math.max(0, width - displayWidth(value)))
+  return align === "start" ? `${fill}${value}` : `${value}${fill}`
 }
 
 function laneRow(lane, width, selected, theme, frame, nameCells) {
-  const [glyph, token] = glyphFor(lane)
-  const name = truncateToWidth(laneName(lane), Math.max(1, nameCells))
-  const elapsed = `${lane.elapsedSeconds ?? 0}s`
-  const activityWidth = Math.max(0, width - nameCells - displayWidth(elapsed) - 5)
-  const activity =
-    lane.activity && activityWidth >= 4
-      ? ` ${marqueeActivity(lane.activity, frame, activityWidth)}`
-      : ""
-  const row = truncateToWidth(`${glyph} ${padAnsi(name, nameCells)} ${elapsed}${activity}`, width)
+  const { glyph, token } = glyphFor(lane, frame)
+  const safeNameCells = Math.max(1, nameCells)
+  const name = padPlain(truncateToWidth(laneName(lane), safeNameCells), safeNameCells)
+  const elapsed = padPlain(`${lane.elapsedSeconds ?? 0}s`, 5, "start")
+  const prefixWidth = 2 + safeNameCells + 1 + 5 + 2
+  const activityWidth = Math.max(0, width - prefixWidth)
+  const activityText = laneActivity(lane)
+  const activity = activityWidth >= 4 ? truncateToWidth(activityText, activityWidth) : ""
+  const row = truncateToWidth(
+    `${glyph} ${name} ${elapsed}${activity ? `  ${activity}` : ""}`,
+    width
+  )
   return color(theme, token, selected ? background(theme, "selectedBg", row) : row)
 }
 
@@ -85,7 +104,9 @@ function listTranscriptGeometry(width) {
 function laneSummary(lane) {
   const resumable = lane.resumable === true ? "resumable" : "not resumable"
   const queued = lane.queuedAttemptIds?.length ?? 0
-  return `${laneName(lane)} · ${displayState(lane)} · attempt ${lane.attemptIds?.length ?? 1} · ${resumable} · queued ${queued}`
+  const name = laneName(lane)
+  const childName = lane.childName && lane.childName !== name ? ` · name ${lane.childName}` : ""
+  return `${name}${childName} · ${displayState(lane)} · attempt ${lane.attemptIds?.length ?? 1} · ${resumable} · queued ${queued}`
 }
 
 function selectedLane(model) {
@@ -126,12 +147,22 @@ export function formatPlainRosterLines(model) {
   )
   const lines = [`Subagents · ${active} active · ${queued} queued`, "Roster"]
   if (lanes.length === 0) lines.push("No background subagents.")
+  const nameWidth = Math.max(6, Math.min(16, ...lanes.map((lane) => displayWidth(laneName(lane)))))
+  const stateWidth = Math.max(
+    7,
+    ...lanes.map((lane) => displayWidth(stateLabel(displayState(lane))))
+  )
+  const elapsedWidth = Math.max(
+    3,
+    ...lanes.map((lane) => displayWidth(`${lane.elapsedSeconds ?? 0}s`))
+  )
   for (const lane of lanes) {
-    const [glyph] = glyphFor(lane)
-    const activity = lane.activity ? ` · ${lane.activity}` : ""
-    lines.push(
-      `${glyph} ${laneName(lane)} · ${displayState(lane)} · ${lane.elapsedSeconds ?? 0}s${activity}`
-    )
+    const { glyph } = glyphFor(lane)
+    const name = padPlain(truncateToWidth(laneName(lane), nameWidth), nameWidth)
+    const state = padPlain(stateLabel(displayState(lane)), stateWidth)
+    const elapsed = padPlain(`${lane.elapsedSeconds ?? 0}s`, elapsedWidth, "start")
+    const activity = laneActivity(lane)
+    lines.push(`${glyph} ${name}  ${state}  ${elapsed}${activity ? `  ${activity}` : ""}`)
   }
   return lines
 }
@@ -182,7 +213,7 @@ export function formatRosterLines(
     for (let index = 0; index < rowCount; index += 1) {
       const lane = lanes[index]
       const left = lane
-        ? laneRow(lane, rosterWidth, lane.id === selectedId, theme, frame, 14)
+        ? laneRow(lane, rosterWidth, lane.id === selectedId, theme, frame, 12)
         : index === 0 && lanes.length === 0
           ? color(theme, "dim", "No background subagents.")
           : ""

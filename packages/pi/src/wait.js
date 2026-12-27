@@ -29,6 +29,15 @@ function timerApi(timers) {
   }
 }
 
+function withTiming(details, { waiting, elapsedSeconds, timeoutSeconds }) {
+  return {
+    ...details,
+    waiting: Boolean(waiting),
+    elapsedSeconds: Math.max(0, Math.floor(Number(elapsedSeconds) || 0)),
+    timeoutSeconds,
+  }
+}
+
 function formatResult(details, { waiting, elapsedSeconds, timeoutSeconds }) {
   const active = details.activeAttemptCount ?? details.stillRunning.length
   const observed = details.observedAttemptCount ?? details.jobs.length
@@ -334,26 +343,22 @@ export async function waitForJobs({
     if (initial.activeAttemptCount === 0) {
       const details = confirmIdle(jobIds === undefined ? "no-active" : "settled")
       if (details) {
-        const text = formatResult(details, {
-          waiting: false,
-          elapsedSeconds: 0,
-          timeoutSeconds: timeout / 1000,
-        })
-        onUpdate?.({ content: [{ type: "text", text }], details })
-        return { text, details }
+        const timing = { waiting: false, elapsedSeconds: 0, timeoutSeconds: timeout / 1000 }
+        const text = formatResult(details, timing)
+        const resultDetails = withTiming(details, timing)
+        onUpdate?.({ content: [{ type: "text", text }], details: resultDetails })
+        return { text, details: resultDetails }
       }
     }
 
     initialized = true
     if (signal?.aborted) {
       const details = readDetails("aborted")
-      const text = formatResult(details, {
-        waiting: false,
-        elapsedSeconds: 0,
-        timeoutSeconds: timeout / 1000,
-      })
-      onUpdate?.({ content: [{ type: "text", text }], details })
-      return { text, details }
+      const timing = { waiting: false, elapsedSeconds: 0, timeoutSeconds: timeout / 1000 }
+      const text = formatResult(details, timing)
+      const resultDetails = withTiming(details, timing)
+      onUpdate?.({ content: [{ type: "text", text }], details: resultDetails })
+      return { text, details: resultDetails }
     }
 
     return await new Promise((resolve, reject) => {
@@ -363,16 +368,14 @@ export async function waitForJobs({
       emit = (reason, waiting) => {
         const details = readDetails(reason)
         const elapsedSeconds = Math.floor((clock.now() - startedAt) / 1000)
-        const text = formatResult(details, {
-          waiting,
-          elapsedSeconds,
-          timeoutSeconds: timeout / 1000,
-        })
+        const timing = { waiting, elapsedSeconds, timeoutSeconds: timeout / 1000 }
+        const text = formatResult(details, timing)
+        const resultDetails = withTiming(details, timing)
         if (text !== lastText) {
           lastText = text
-          onUpdate?.({ content: [{ type: "text", text }], details })
+          onUpdate?.({ content: [{ type: "text", text }], details: resultDetails })
         }
-        return { text, details }
+        return { text, details: resultDetails }
       }
 
       finish = (reason) => {
