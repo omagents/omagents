@@ -9,7 +9,6 @@ import { Context } from "@deepseek-ai/cordis"
 import CommandRuntime from "@deepseek-ai/dsh-commands"
 import { validateJsonSchemaValue } from "@deepseek-ai/dsh-tools"
 import {
-  acquireProfileOwnership,
   createArtifactStore,
   createTrustedResultWriter,
   fingerprintCurrentOutcome,
@@ -309,8 +308,8 @@ test("native read_artifact authorizes each read, bounds bytes, and accepts nulla
   )
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-dsh-artifacts-"))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  const ownership = await acquireProfileOwnership({ lockDirectory: path.join(root, "ownership") })
-  t.after(() => ownership.close().catch(() => {}))
+  const ownership = { assertOwned() {}, async close() {} }
+  t.after(() => ownership.close())
   const store = createArtifactStore({
     root: path.join(root, "artifacts"),
     ownership,
@@ -385,6 +384,20 @@ test("native read_artifact authorizes each read, bounds bytes, and accepts nulla
     validateJsonSchemaValue(registry.definitions.get("parallel_status").output.schema, status),
     []
   )
+})
+
+test("native read_artifact without an artifact source reports the canonical not-found", async () => {
+  const { board } = createBoard()
+  const registry = createToolRegistry()
+  const dispose = registerDshTools({ tools: registry }, board, undefined, healthyRecords())
+  const read = registry.definitions.get("read_artifact")
+
+  for (const artifactId of ["missing", "f".repeat(64)]) {
+    await assert.rejects(read.execute({ artifactId }, {}), {
+      message: "No authorized artifact exists for the supplied identity",
+    })
+  }
+  dispose()
 })
 
 test("a model-driven parallel_status call cannot widen its scope with session_id", async () => {

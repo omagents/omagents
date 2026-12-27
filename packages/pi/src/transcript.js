@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto"
 
+import { tailGraphemes, truncateToWidth as truncateGraphemeWidth } from "./unicode.js"
+
 export const TRANSCRIPT_SCHEMA_VERSION = 1
 export const TRANSCRIPT_MEDIA_TYPE = "application/x-omagents-transcript+ndjson"
 export const MAX_TRANSCRIPT_DOCUMENT_BYTES = 512 * 1024
@@ -284,7 +286,7 @@ export function createTranscriptHandle({
   function setTextActivity() {
     const source = streamingText || streamingThinking
     bumpActivity({
-      text: source.slice(Math.max(0, source.length - ACTIVITY_MAX_CHARS)),
+      text: tailGraphemes(source, ACTIVITY_MAX_CHARS),
       isError: false,
     })
   }
@@ -331,7 +333,7 @@ export function createTranscriptHandle({
     })
     assistantMessageSeen = true
     clearStreaming()
-    bumpActivity({ text: text.slice(Math.max(0, text.length - ACTIVITY_MAX_CHARS)) })
+    bumpActivity({ text: tailGraphemes(text, ACTIVITY_MAX_CHARS) })
   }
 
   function handleUserMessage(message) {
@@ -347,18 +349,21 @@ export function createTranscriptHandle({
   }
 
   function handleToolStart(record) {
-    const args = boundedField(argsText(record.args), MAX_TRANSCRIPT_TOOL_ARGS_BYTES)
+    const rawArgs = argsText(record.args)
+    const args = boundedField(rawArgs, MAX_TRANSCRIPT_TOOL_ARGS_BYTES)
+    const summary = boundedField(humanizeToolArguments(rawArgs), 400)
     append({
       kind: "tool_call",
       toolCallId: record.toolCallId,
       toolName: record.toolName,
       args: args.value,
+      ...(summary.value ? { summary: summary.value } : {}),
       ...(args.truncated ? { truncated: true, originalArgsBytes: args.originalBytes } : {}),
     })
     bumpActivity({
       toolName: record.toolName,
       toolCallId: record.toolCallId,
-      text: args.value.slice(Math.max(0, args.value.length - ACTIVITY_MAX_CHARS)),
+      text: summary.value || humanizeToolArguments(rawArgs),
     })
   }
 
@@ -376,7 +381,7 @@ export function createTranscriptHandle({
     bumpActivity({
       toolName: record.toolName,
       toolCallId: record.toolCallId,
-      text: output.value.slice(Math.max(0, output.value.length - ACTIVITY_MAX_CHARS)),
+      text: tailGraphemes(output.value, ACTIVITY_MAX_CHARS),
       isError: record.isError === true,
     })
   }
@@ -387,12 +392,12 @@ export function createTranscriptHandle({
     switch (event.type) {
       case "text_delta":
         if (typeof event.delta === "string")
-          streamingText = (streamingText + event.delta).slice(-4096)
+          streamingText = tailGraphemes(streamingText + event.delta, 4096)
         setTextActivity()
         break
       case "thinking_delta":
         if (typeof event.delta === "string") {
-          streamingThinking = (streamingThinking + event.delta).slice(-4096)
+          streamingThinking = tailGraphemes(streamingThinking + event.delta, 4096)
         }
         setTextActivity()
         break
@@ -420,7 +425,7 @@ export function createTranscriptHandle({
         bumpActivity({
           toolName: active.toolName,
           toolCallId: active.id,
-          text: active.args.slice(Math.max(0, active.args.length - ACTIVITY_MAX_CHARS)),
+          text: humanizeToolArguments(active.args),
         })
         break
       }
@@ -439,9 +444,7 @@ export function createTranscriptHandle({
         bumpActivity({
           toolName: active.toolName,
           toolCallId: active.id,
-          text: (active.args ?? "").slice(
-            Math.max(0, (active.args ?? "").length - ACTIVITY_MAX_CHARS)
-          ),
+          text: humanizeToolArguments(active.args ?? ""),
         })
         break
       }
@@ -893,14 +896,119 @@ export function formatTranscriptEntry(record) {
   }
 }
 
+/** Format an ISO timestamp for a human transcript without changing its bytes. */
+export function formatClockTime(value) {
+  const timestamp = Number(value)
+  if (!Number.isFinite(timestamp)) return "--:--:--"
+  return new Date(timestamp).toISOString().slice(11, 19)
+}
+
+function humanArgumentObject(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  for (const key of [
+    "command",
+    "path",
+    "pattern",
+    "query",
+    "description",
+    "url",
+    "message",
+    "content",
+    "text",
+  ]) {
+    const candidate = value[key]
+    if (typeof candidate === "string" && candidate.length > 0) return `${key}=${candidate}`
+  }
+  const entries = Object.entries(value).slice(0, 3)
+  if (entries.length === 0) return "arguments unavailable"
+  return entries
+    .map(([key, item]) => {
+      if (typeof item === "string") return `${key}=${item}`
+      if (Array.isArray(item)) return `${key}=[${item.length} items]`
+      if (item && typeof item === "object")
+        return `${key}={${Object.keys(item).slice(0, 3).join(",")}}`
+      return `${key}=${String(item)}`
+    })
+    .join(" ")
+}
+
+function redactJobIds(value) {
+  return String(value ?? "").replace(
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
+    "[job]"
+  )
+}
+
+function humanizeToolArgumentsUnsafe(args) {
+  if (args === undefined || args === null || args === "") return ""
+  if (typeof args === "string") {
+    const trimmed = args.trim()
+    if (trimmed.startsWith("{")) {
+      try {
+        return humanArgumentObject(JSON.parse(trimmed)) ?? "arguments unavailable"
+      } catch {
+        return "arguments truncated/unavailable"
+      }
+    }
+    return sanitizeTranscriptText(oneLine(args))
+  }
+  return humanArgumentObject(args) ?? "arguments unavailable"
+}
+
+/** Humanize tool arguments without ever echoing malformed or truncated JSON. */
+export function humanizeToolArguments(args) {
+  const value = humanizeToolArgumentsUnsafe(args)
+  if (typeof args === "string" && args.trim().startsWith("[")) return "arguments unavailable"
+  return redactJobIds(sanitizeTranscriptText(oneLine(value)))
+}
+
 /** Render one live activity snapshot as a bounded display string. */
 export function formatActivity(activity, maxChars = ACTIVITY_MAX_CHARS) {
   if (!activity) return ""
   const name = activity.toolName ? `${activity.toolName} ` : ""
-  const text = sanitizeTranscriptText(oneLine(activity.text ?? ""))
+  const text = humanizeToolArguments(activity.text ?? "")
   const combined = `${name}${text}`.trim()
-  const limit = Math.max(8, maxChars)
-  return combined.length <= limit ? combined : `${combined.slice(0, limit - 1)}…`
+  return truncateGraphemeWidth(combined, Math.max(8, maxChars))
+}
+
+/** Human rendering of one transcript record: timestamp plus readable summary. */
+export function formatTranscriptEntryHuman(record) {
+  const time = formatClockTime(record?.ts)
+  const bounded = (text, max = 400) =>
+    truncateGraphemeWidth(redactJobIds(sanitizeTranscriptText(oneLine(text))), max)
+  switch (record?.kind) {
+    case "user":
+      return `${time} user ${bounded(record.text)}`
+    case "message":
+      return `${time} assistant ${bounded(record.text, 512)}${
+        record.thinking ? ` [thinking: ${bounded(record.thinking, 160)}]` : ""
+      }${record.stopReason ? ` (stop=${record.stopReason})` : ""}${
+        record.errorMessage ? ` error=${bounded(record.errorMessage, 200)}` : ""
+      }`
+    case "tool_call":
+      return `${time} ${record.toolName ?? "tool"} ${bounded(
+        record.summary ?? humanizeToolArguments(record.args),
+        400
+      )}`
+    case "tool_result":
+      return `${time} ${record.toolName ?? "tool"} ${record.isError ? "error" : "ok"} ${bounded(
+        record.output,
+        400
+      )}`
+    case "stderr":
+      return `${time} stderr ${bounded(record.text)}`
+    case "error":
+      return `${time} error ${record.code ?? "ERROR"}: ${bounded(record.message, 500)}`
+    case "lifecycle":
+      if (record.event === "parser_problem") {
+        return `${time} problem ${record.code ?? "PROBLEM"}: ${bounded(record.message, 400)}`
+      }
+      return `${time} lifecycle ${record.event ?? "event"}${
+        record.reason ? ` (${record.reason})` : ""
+      }${record.success === true ? " ok" : ""}${record.success === false ? " failed" : ""}`
+    default:
+      return `${time} ${record?.kind ?? "entry"} ${bounded(record?.text ?? record?.message ?? "")}`
+  }
 }
 
 /** Deterministic bounded failure digest built from local transcript entries. */
@@ -936,7 +1044,11 @@ export function formatFailureDigest(snapshot, error) {
     if (lastCall)
       add(`last tool: ${lastCall.toolName ?? "tool"} ${truncateString(lastCall.args ?? "", 180)}`)
   }
-  const lastStderr = [...entries].reverse().find((record) => record.kind === "stderr")
+  const lastStderr = [...entries].reverse().find((record) => {
+    if (record.kind !== "stderr") return false
+    const text = stripTerminalControls(oneLine(record.text))
+    return !/^Warning: No project session found .*creating .*$/i.test(text)
+  })
   if (lastStderr) add(`stderr: ${truncateString(lastStderr.text ?? "", 220)}`)
   const lastAssistant = [...entries]
     .reverse()

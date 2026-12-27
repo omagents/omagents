@@ -295,18 +295,7 @@ for (const invalidRoot of [
 }
 
 const openCodePackage = installed("@omagents/omagents")
-const openCodeDurableModules = {
-  "src/durable-v2/checkpoint-adapter.js": { createCheckpointAdapter: "function" },
-  "src/durable-v2/controller.js": { createDurableV2Controller: "function" },
-  "src/durable-v2/host-port.js": { assertCandidateHostPort: "function" },
-  "src/durable-v2/instructions.js": { DURABLE_V2_SYSTEM_PROMPT: "string" },
-  "src/durable-v2/request-proof.js": {
-    classifyCandidateFailure: "function",
-    hashRequestMessage: "function",
-    readCandidateRequestMessage: "function",
-    readSuccessfulPrimaryProof: "function",
-  },
-}
+const openCodeDurableModules = {}
 const openCodeDurableImports = []
 for (const [relativePath, expectedExports] of Object.entries(openCodeDurableModules)) {
   const imported = await import(pathToFileURL(path.join(openCodePackage, relativePath)).href)
@@ -644,8 +633,9 @@ assert.ok(tools.has("parallel_status"))
 assert.ok(commands.has("ps"))
 const job = await runtime.board.registerLaunch({ host: "dsh", hostTaskId: "packed-loader", parentSessionId: "packed-parent", childName: "packed-loader", agent: "spawn", description: "Packed Loader smoke" })
 await runtime.board.flush()
-const persisted = JSON.parse(fs.readFileSync(path.join(smokeProfile, "omagents", "job-board.json"), "utf8"))
-assert.equal(persisted.jobs[0].id, job.id)
+assert.equal(runtime.board.get(job.id).id, job.id)
+assert.equal(runtime.board.list().some((entry) => entry.id === job.id), true)
+assert.equal(fs.existsSync(path.join(smokeProfile, "omagents", "job-board.json")), false)
 
 const clientArtifact = path.join(profileDirectory, "node_modules", "@omagents", "omagents-dsh", "dist", "client.js")
 server = http.createServer((request, response) => {
@@ -675,6 +665,7 @@ console.log(JSON.stringify({ realLoader: true, skills: listedSkills.length, clie
 
 const PI_PROBE = String.raw`
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 
@@ -741,7 +732,9 @@ assert.deepEqual(Object.keys(tools).sort(), [
   "research_dispatch",
   "research_seal_run",
   "research_status",
+  "send_message",
   "subagent",
+  "subagent_fork",
   "subagent_log",
   "wait_for_jobs",
 ])
@@ -789,6 +782,119 @@ const status = JSON.parse(
 assert.equal(status.total, 0)
 await handlers.get("session_shutdown")({ reason: "quit" }, ctx)
 
+// Exercise the packed human CLI and one real Git-backed joint transition in an
+// isolated workspace, not only the extension's registration surface.
+const { runHistoryCli } = await import("@omagents/omagents-pi/bin/history.js")
+const { registerPiFileHistory } = await import("@omagents/omagents-pi/src/file-history.js")
+const historyWorkspace = path.join(process.cwd(), "history-workspace")
+const historyConfig = path.join(process.cwd(), "history-agent")
+fs.mkdirSync(historyWorkspace, { recursive: true })
+fs.mkdirSync(historyConfig, { recursive: true })
+function git(...args) {
+  const result = spawnSync("git", args, { cwd: historyWorkspace, encoding: "utf8" })
+  assert.equal(result.status, 0, result.stderr)
+}
+git("init", "-q")
+git("config", "user.email", "packed@example.test")
+git("config", "user.name", "Packed Probe")
+fs.writeFileSync(path.join(historyWorkspace, "a.txt"), "before\n")
+git("add", "a.txt")
+git("commit", "-qm", "initial")
+const historySessionFile = path.join(historyConfig, "session.jsonl")
+const historySession = {
+  file: historySessionFile,
+  leaf: null,
+  entries: [],
+  getEntries() { return [...this.entries] },
+  getBranch(fromId = this.leaf) {
+    const byId = new Map(this.entries.map((entry) => [entry.id, entry]))
+    const result = []
+    let current = fromId ? byId.get(fromId) : undefined
+    while (current) {
+      result.push(current)
+      current = current.parentId ? byId.get(current.parentId) : undefined
+    }
+    return result.reverse()
+  },
+  getLeafId() { return this.leaf },
+  getEntry(id) { return this.entries.find((entry) => entry.id === id) },
+  getSessionId() { return "packed-history" },
+  getSessionFile() { return this.file },
+  getSessionDir() { return historyConfig },
+  getCwd() { return historyWorkspace },
+  getHeader() { return { type: "session", version: 3, id: "packed-history", cwd: historyWorkspace } },
+  appendMessage(role) {
+    const entry = {
+      type: "message",
+      id: "u1",
+      parentId: this.leaf,
+      timestamp: new Date().toISOString(),
+      message: { role, content: [{ type: "text", text: "prompt" }], timestamp: Date.now() },
+    }
+    this.entries.push(entry)
+    this.leaf = entry.id
+    this.persist()
+  },
+  persist() {
+    fs.writeFileSync(this.file, [JSON.stringify(this.getHeader()), ...this.entries.map((entry) => JSON.stringify(entry))].join("\n") + "\n")
+  },
+}
+historySession.persist()
+const historyPi = {
+  handlers: new Map(),
+  on(event, handler) { this.handlers.set(event, handler) },
+  appendEntry(customType, data) {
+    const entry = {
+      type: "custom",
+      id: "ledger-" + (historySession.entries.length + 1),
+      parentId: historySession.leaf,
+      timestamp: new Date().toISOString(),
+      customType,
+      data,
+    }
+    historySession.entries.push(entry)
+    historySession.leaf = entry.id
+    historySession.persist()
+  },
+}
+const historyController = registerPiFileHistory(historyPi, {
+  configDir: historyConfig,
+  env: { ...process.env },
+  enabled: true,
+  report() {},
+})
+const historyCtx = {
+  cwd: historyWorkspace,
+  hasUI: true,
+  isIdle: () => true,
+  sessionManager: historySession,
+  ui: { confirm: async () => true, notify() {} },
+}
+await historyPi.handlers.get("session_start")({ reason: "startup" }, historyCtx)
+await historyPi.handlers.get("before_agent_start")({ type: "before_agent_start" }, historyCtx)
+historySession.appendMessage("user")
+await historyPi.handlers.get("context")({ type: "context", messages: [] }, historyCtx)
+fs.writeFileSync(path.join(historyWorkspace, "a.txt"), "after\n")
+await historyPi.handlers.get("agent_settled")({ type: "agent_settled", aborted: false }, historyCtx)
+await historyPi.handlers.get("session_before_tree")({
+  type: "session_before_tree",
+  preparation: { targetId: "u1", oldLeafId: "u1", userWantsSummary: false },
+}, historyCtx)
+assert.equal(fs.readFileSync(path.join(historyWorkspace, "a.txt"), "utf8"), "before\n")
+historySession.leaf = null
+await historyPi.handlers.get("session_tree")({ type: "session_tree", newLeafId: null, oldLeafId: "u1" }, historyCtx)
+assert.equal(historyController._debug.pendingTransition, null)
+await historyController.dispose({ reason: "quit" })
+let historyStatus = ""
+const historyCode = await runHistoryCli(["status", "--workspace", historyWorkspace, "--json"], {
+  configDir: historyConfig,
+  env: { ...process.env },
+  stdout: (text) => { historyStatus += text },
+})
+assert.equal(historyCode, 0)
+const historyEvidence = JSON.parse(historyStatus)
+assert.equal(historyEvidence.workspace, fs.realpathSync.native(historyWorkspace))
+
 console.log(
   JSON.stringify({
     piExtension: true,
@@ -796,6 +902,8 @@ console.log(
     mcpServers: Object.keys(registered).length,
     board: true,
     contract: true,
+    fileHistory: true,
+    historyCli: true,
   })
 )
 `
@@ -865,7 +973,7 @@ test(
         openCodeV1: true,
         openCodeV2: true,
         coreDurableModules: 2,
-        openCodeDurableModules: 5,
+        openCodeDurableModules: 0,
         openCodeCandidateRootExports: 0,
         openCodeCli: true,
         codexCli: true,

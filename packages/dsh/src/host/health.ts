@@ -71,7 +71,7 @@ const HEALTH_RECORD_KEYS = [
 const REMEDIATION: Record<HealthCapability, string> = {
   host: "Reload the OmAgents Host through DSH's explicit Loader flow, then inspect native health again.",
   persistence:
-    "Stop the other writer or repair profile storage during an approved maintenance window, then restart DSH; confirm with /ps or omagents-dsh-doctor.",
+    "Reload the OmAgents Host for a fresh process-local Job Board and inspect native tracking health with /ps or omagents-dsh-doctor.",
   skills:
     "Reinstall OmAgents through the explicit DSH installer, reload the skill providers, and retry native skill discovery.",
   mcp: "Correct the DSH MCP configuration, reload MCP registration, and confirm with omagents-dsh-doctor.",

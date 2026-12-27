@@ -1,17 +1,18 @@
 # @omagents/omagents-dsh
 
-**A durable Job Board for real DeepSeek Harness subagents — in the Web UI and the terminal.**
+**A process-local Job Board for real DeepSeek Harness subagents — in the Web UI and the terminal.**
 
 [![npm version](https://img.shields.io/npm/v/@omagents/omagents-dsh.svg)](https://www.npmjs.com/package/@omagents/omagents-dsh)
 [![DSH profile](https://img.shields.io/badge/dsh-0.3%20profile-8B5CF6)](https://github.com/omagents/omagents/tree/main/packages/dsh#readme)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 OmAgents for [DeepSeek Harness](https://github.com/deepseek-ai/dsh) tracks native asynchronous
-subagent sessions in one durable Board and renders them in a native React panel inside the DSH
-Web UI. Cancellation is reported by the Host, never guessed; the Board is rebuilt from disk after
-a restart. One install also adds 31 skills, the shared MCP catalog, and first-use Python.
+subagent sessions in one process-local Board per Host runtime and renders them in a native React
+panel inside the DSH Web UI. Cancellation is reported by the Host, never guessed; a restart begins
+with a fresh in-memory Board rather than restoring a profile snapshot. One install also adds 31
+skills, the shared MCP catalog, and first-use Python.
 
-![OmAgents for DeepSeek Harness — a durable Job Board for real subagents](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/dsh/dsh-package-cover.png)
+![OmAgents for DeepSeek Harness — a Job Board for real subagents](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/dsh/dsh-package-cover.png)
 
 ## Installation
 
@@ -58,16 +59,16 @@ layer without replacing native DSH execution.
   `subagent/end`, and typed tool results — not from prompt parsing or inactivity guesses.
 - **Cancellation you can trust.** Admission shows `cancelling`; only authoritative native
   settlement produces `cancelled`, `completed`, `failed`, or `interrupted`.
-- **Restart-safe by design.** The Board lives at
-  `$DSH_HOME/profiles/<profile>/omagents/job-board.json`; a restart reconciles unfinished jobs
-  to `interrupted` unless active work is still observable, never to a fake success.
+- **Process-local by design.** The Board is an in-memory Core `JobBoard` owned by the current
+  Host runtime. It writes no profile snapshot, starts no service, and never blocks native
+  `subagent` or `subagent_fork` because legacy storage is corrupt or unavailable.
 
 ## Included Capabilities
 
 - **31 skills**: 16 OmAgents plus 15 Superpowers, listed through native lazy providers and rendered on demand with DSH-native tool and delegation semantics.
 - **Native background execution**: asynchronous `subagent` without an OpenCode `background` argument, authoritative lifecycle tracking, committed snapshot injection, native `agent/turn-stopping` acknowledgement, and idempotent handling of repeated events.
-- **Shared status and control**: `/ps`, `parallel_status`, idempotent `cancel_task`, and `read_artifact` use the same Core Board as the Web UI. `read_artifact` reads one authorized opaque artifact ID with byte offsets and at most 64 KiB per call, re-checking scope every time and returning the same not-found for missing and out-of-scope IDs. `research_dispatch` is registered only to report an explicit `unsupported` capability, because DSH cannot prove the durable pre-start research barrier.
-- **Durable state**: profile-scoped `job-board.json`, restart reconciliation, pending-outcome recovery, and visible degraded-health diagnostics.
+- **Shared status and control**: `/ps`, `parallel_status`, idempotent `cancel_task`, and `read_artifact` use the same Core Board as the Web UI. DSH does not create a profile artifact store; `read_artifact` returns the canonical not-found when no authorized source or ID exists. A supplied artifact source retains byte offsets, the 64 KiB read limit, per-call authorization, and the same not-found for missing and out-of-scope IDs. `research_dispatch` is registered only to report an explicit `unsupported` capability, because DSH cannot prove the durable pre-start research barrier.
+- **Process-local state**: synchronous in-memory tracking, native-runtime reconciliation for current records, pending-outcome delivery, and visible capability-health diagnostics.
 - **Built-in integrations**: Core MCP resolution with native on-demand tool loading for large catalogs (`agentmemory`, `github`), a small resident Superpowers routing contract with full lazy skill bodies, deep research, hyperplan, and on-demand Python project overlays. Small and research-critical servers stay eager; user-defined profile rows keep precedence and can set their own `toolLoading`.
 
 - **Native LSP tool**: the shared Core engine as one `lsp` tool, registered only when the host
@@ -82,16 +83,11 @@ layer without replacing native DSH execution.
   navigation, hover, symbols, diagnostics verification, reload synchronization, and every edit
   preview or apply return `unsupported` on macOS and Windows rather than a pathname fallback.
 
-Within one process, DSH shares one refcounted runtime per profile path, so a second loader joins
-the same durable Board. A runtime that cannot acquire Core's tenure — typically another process —
-keeps an instance-local Board for unkeyed children with bounded inline results; it never writes
-the shared Board or artifacts and never starts keyed or research work. A crash or unreadable owner
-leaves durable state read-only in `recovery_required`; there is no automatic stale recovery, and
-an operator-confirmed quiescent maintenance window must explicitly clear the tenure; with every DSH
-host stopped, `omagents-dsh-doctor --repair --yes` performs that explicit maintenance action and
-refuses with `ERR_BOARD_SERVICE_RECOVERY_BUSY` while a live service still owns the profile. Terminal
-state is not proof of process-tree reclamation, and a retried launch reuses its recorded attempt
-rather than claiming exactly-once execution.
+Each `createDshRuntime()` owns an independent in-memory Board. It does not consult or modify
+legacy `job-board.json`, writer-marker, tenure, or Board Service files, and two runtimes never share
+records implicitly. Disposing a runtime closes only its own Board. There is no Board repair action:
+the doctor uses exported runtime health and otherwise reports the process-local Board as not
+checked. Terminal state is not proof of process-tree reclamation.
 
 ## Native Web Job Board
 
@@ -118,25 +114,19 @@ A cancellation request asks the Host to interrupt the run. Admission changes the
 
 Repeated cancellation requests return current state without duplicate Host interrupts. Unknown jobs and failed native admission return structured errors rather than fabricated settlement.
 
-## Recovery
+## Recovery and restart semantics
 
-The Board persists beneath the active DSH profile at:
-
-```text
-$DSH_HOME/profiles/<active-profile>/omagents/job-board.json
-```
-
-Recovery triggers are startup after live-Agent and Session-query capabilities activate, manual refresh through `listJobs`, every new `watchJobs` stream (including reconnection), and authoritative lifecycle events. Startup reconciliation waits for those query capabilities; Remote refreshes and initial/reconnect baselines reconcile only authorized active jobs, while lifecycle events apply their native outcomes directly. Cold Remote queries also defer until the query capabilities are available. There is no periodic running-job poll:
+Recovery applies to records in the current process-local Board. Recovery triggers are startup after live-Agent and Session-query capabilities activate, manual refresh through `listJobs`, every new `watchJobs` stream (including reconnection), and authoritative lifecycle events. Startup reconciliation waits for those query capabilities; Remote refreshes and initial/reconnect baselines reconcile only authorized active jobs, while lifecycle events apply their native outcomes directly. Cold Remote queries also defer until the query capabilities are available. There is no periodic running-job poll:
 
 - Still-active work remains `running` or `cancelling`.
 - Readable completed outcomes become the appropriate terminal state.
 - Missing or unreadable outcomes become `interrupted` with an explicit reason only when no active run is authoritatively observable, never successful completion.
 - An observed active external run remains active on a cold session-not-found instead of being misclassified as `interrupted`.
-- Terminal jobs with pending parent outcomes remain eligible for delivery after restart.
+- Terminal jobs with pending parent outcomes remain eligible for delivery while their runtime is alive.
 
 A recovered pending outcome becomes `injected` only when its complete ID and detail block are present in the runtime snapshot committed to the owning parent segment. The parent's native `agent/turn-stopping` boundary then acknowledges it, so the next parent turn does not repeat it. Direct native settlement retains its existing `injected` semantics, and one parent's delivery never acknowledges another parent's outcomes.
 
-Repeated events do not duplicate parent notifications. The durable Board lives in the per-profile Board Service, which is the profile's only durable writer, so every DSH process on the profile shares one Board through a revisioned RPC mirror instead of contending for a local file. When the service cannot start or cannot own the profile, DSH fails closed: no host-local in-memory Board is created, persistence health reports `ERR_DSH_BOARD_UNAVAILABLE` (or `ERR_DSH_BOARD_RECOVERY_REQUIRED` after a crash), and Board and Remote operations are unavailable. A corrupt or newer snapshot is preserved and never replaced by an empty Board. Persistence, tracking, and other capability failures appear as independent degraded health instead of being hidden behind an overall success claim.
+Repeated events do not duplicate parent notifications. The Board itself is volatile: disposing or restarting the Host discards its records, and a later Remote baseline contains only jobs tracked by the new runtime. Run-scoped research or review queues may requeue their original task and start a fresh native attempt; they do not restore the old Board record. Legacy Board files are read-only ignored data, never migrated or repaired. Persistence, tracking, and other capability failures remain independent health records and never become a native-launch admission denial.
 
 ## Authorization and Security
 
@@ -154,9 +144,9 @@ The browser keeps an ephemeral view, not an independent job database. Remote res
 | Symptom                                    | Checks and action                                                                                                                                                                                                                                                                                                                                                                                                   |
 | :----------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Host or sidebar panel is missing           | Confirm DSH and Node versions, restart DSH, and verify the bare `@omagents/omagents-dsh` Loader row is enabled. Do not add a separate Client row.                                                                                                                                                                                                                                                                   |
-| Jobs do not load or show permission denied | Check access to the parent session and the active profile. Use an authorized DSH Web identity; do not copy another profile's `job-board.json`.                                                                                                                                                                                                                                                                      |
+| Jobs do not load or show permission denied | Check access to the parent session and the active profile. Use an authorized DSH Web identity; a legacy `job-board.json` is not loaded or copied into the process-local Board.                                                                                                                                                                                                                                      |
 | Panel is stale or disconnected             | Use **Reconnect**. The Client opens a fresh baseline stream; the last authorized set remains visibly stale until synchronization resumes.                                                                                                                                                                                                                                                                           |
-| A job is `interrupted` after restart       | Inspect the recovery reason and native Session outcome. `interrupted` means the result could not be confirmed, not that the job succeeded.                                                                                                                                                                                                                                                                          |
+| Jobs disappear after Host restart          | This is expected process-local behavior. Reconnect for a fresh baseline and use the native Session or run-scoped queue to start a new attempt; the old Board record is not restored.                                                                                                                                                                                                                                |
 | Cancellation stays `cancelling`            | Wait for authoritative native settlement. Remember that local descendants continue and external one-shot runs cannot resume.                                                                                                                                                                                                                                                                                        |
 | A capability is degraded                   | Read the independent Host, persistence, tracking, skills, MCP, Python, tools, commands, and context diagnostics in the panel, `/ps`, or `parallel_status`. Each diagnostic names its capability, `code`, `reason`, and `remediation`; unproven capabilities stay `unknown`. One failed capability does not prove the others failed. In-memory operation after a persistence failure is not proof of durable writes. |
 | Installation or MCP diagnostics are needed | Run `omagents-dsh-doctor` (add `--json` for structured health output, or `--runtime-health <path>` to read exported native health). The standalone doctor/health CLI is read-only and offline by default; no model-invocable diagnostic skill is required.                                                                                                                                                          |

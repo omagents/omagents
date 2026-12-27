@@ -5,7 +5,7 @@ import path from "node:path"
 import { test } from "node:test"
 
 import { JobBoard } from "../src/index.js"
-import { JsonJobStore } from "../src/storage/json-job-store.js"
+import { MemoryStore } from "./memory-store.js"
 
 const STDOUT_ID = "a".repeat(64)
 const STDERR_ID = "b".repeat(64)
@@ -172,7 +172,7 @@ test("a future reaping sub-version stays opaque and cannot be modified", async (
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-core-reaping-"))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
   const filePath = path.join(dir, "job-board.json")
-  const seedStore = new JsonJobStore({ filePath, clock: () => 5_000 })
+  const seedStore = new MemoryStore({ filePath, clock: () => 5_000 })
   const seed = await JobBoard.open({ store: seedStore, clock: () => 5_000, idGenerator: nextId })
   const job = launch(seed, "attempt-future")
   await seed.flush()
@@ -181,10 +181,10 @@ test("a future reaping sub-version stays opaque and cannot be modified", async (
 
   const future = { schemaVersion: 2, future: { evidence: "opaque" } }
   snapshot.jobs.find((entry) => entry.id === job.id).reaping = future
-  fs.writeFileSync(filePath, `${JSON.stringify(snapshot, null, 2)}\n`)
+  seedStore.snapshot = structuredClone(snapshot)
 
   const reopened = await JobBoard.open({
-    store: new JsonJobStore({ filePath, clock: () => 5_000 }),
+    store: new MemoryStore(snapshot),
     clock: () => 5_000,
   })
   await assert.rejects(

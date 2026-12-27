@@ -1388,10 +1388,8 @@ test("CI repeats concurrency-sensitive Board tests in a dedicated Ubuntu stress 
   assert.match(stressJob, /runs-on: ubuntu-latest/)
   assert.match(stressJob, /for round in 1 2 3 4 5/, "the stress job must repeat, not run once")
   for (const file of [
-    "packages/core/test/board-service-lock-race.test.js",
-    "packages/core/test/board-service.test.js",
-    "packages/core/test/board-service-multiprocess.test.js",
-    "packages/core/test/profile-ownership.test.js",
+    "packages/pi/test/session-board.test.js",
+    "packages/pi/test/board.test.js",
     "packages/core/test/launch-idempotency.test.js",
   ]) {
     assert.ok(stressJob.includes(file), `${file} must run in the stress job`)

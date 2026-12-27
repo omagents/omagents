@@ -2,11 +2,6 @@ import fs from "node:fs"
 import os from "node:os"
 
 import { platformPath } from "../platform-path.js"
-import {
-  BOARD_SERVICE_RECOVERY_CODES,
-  recoverBoardServiceProfile,
-} from "../board-service/operator-recovery.js"
-import { classifyBoardServiceRecovery } from "../board-service/recovery.js"
 import { validateJobSnapshot } from "../storage/schema.js"
 
 const path = platformPath(process.platform)
@@ -217,268 +212,58 @@ function pidIsLiveOnHost(value, { hostname, processAlive }) {
   }
 }
 
-/**
- * Inspect the Board Service lifecycle evidence beside a Board snapshot. A clean
- * `stopped` record and a live `running` generation are healthy; an unresolved
- * crash or an unreadable record is the sticky `recovery_required` state that
- * only an explicit operator maintenance action clears.
- */
-function inspectBoardServiceLifecycle(directory, { hostname, processAlive, fileSystem }) {
-  const lifecycle = readJsonIfPresent(
-    path.join(directory, "board-service", "lifecycle.json"),
-    fileSystem
-  )
-  const evidence = {
-    exists: lifecycle.exists,
-    readable: lifecycle.readable,
-    validJson: lifecycle.validJson,
-    ...(lifecycle.errorStage ? { errorStage: lifecycle.errorStage } : {}),
-    ...(lifecycle.errorCode ? { errorCode: lifecycle.errorCode } : {}),
-  }
-  if (!lifecycle.exists) {
-    return { evidence, recovery: classifyBoardServiceRecovery(null) }
-  }
-  const value = lifecycle.validJson ? lifecycle.value : undefined
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    if (typeof value.state === "string") evidence.state = value.state
-    if (typeof value.serviceId === "string") evidence.serviceId = value.serviceId
-    if (Number.isInteger(value.pid)) evidence.pid = value.pid
-  }
-  let recovery = classifyBoardServiceRecovery(
-    lifecycle.validJson ? lifecycle.value : { unreadable: true }
-  )
-  if (
-    recovery.requiresReconciliation === true &&
-    value?.recovery?.requiresReconciliation !== true &&
-    value?.state === "running" &&
-    pidIsLiveOnHost(value, { hostname, processAlive })
-  ) {
-    recovery = { status: "clean", effects: "none", requiresReconciliation: false }
-  }
-  return { evidence, recovery }
-}
-
-/**
- * Inspect the profile tenure beside a Board snapshot. A live owner is the
- * normal durable writer; a dead owner, a missing/unreadable owner record, or an
- * unreadable directory is the stale state that never self-heals.
- */
-function inspectProfileTenure(directory, { hostname, processAlive, fileSystem }) {
-  const tenureDirectory = path.join(directory, "profile-tenure")
-  let stats
-  try {
-    stats = fileSystem.statSync(tenureDirectory)
-  } catch (error) {
-    if (error?.code === "ENOENT") return { status: "free" }
-    return { status: "unreadable", errorStage: "stat", errorCode: error.code ?? "STAT_FAILED" }
-  }
-  if (typeof stats?.isDirectory === "function" && !stats.isDirectory()) {
-    return {
-      status: "unreadable",
-      errorStage: "stat",
-      errorCode: "ERR_PROFILE_OWNERSHIP_NOT_DIRECTORY",
-    }
-  }
-  const owner = readJsonIfPresent(path.join(tenureDirectory, "owner.json"), fileSystem)
-  if (!owner.exists) return { status: "unreadable", reason: "owner_missing" }
-  if (!owner.validJson) {
-    return {
-      status: "unreadable",
-      errorStage: owner.errorStage ?? "parse",
-      ...(owner.errorCode ? { errorCode: owner.errorCode } : {}),
-    }
-  }
-  const value = owner.value
-  const validOwner =
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    Number.isInteger(value.pid) &&
-    value.pid > 0 &&
-    typeof value.hostname === "string" &&
-    value.hostname.length > 0 &&
-    typeof value.acquiredAt === "string" &&
-    value.acquiredAt.length > 0 &&
-    typeof value.token === "string" &&
-    value.token.length > 0
-  if (!validOwner) return { status: "unreadable", reason: "owner_invalid" }
-  const foreignHost = value.hostname !== hostname
-  let alive
-  if (!foreignHost) {
-    try {
-      alive = Boolean(processAlive(value.pid))
-    } catch {
-      alive = undefined
-    }
-  }
-  return {
-    status: alive === false ? "stale" : "held",
-    pid: value.pid,
-    hostname: value.hostname,
-    acquiredAt: value.acquiredAt,
-    probeable: !foreignHost,
-    ...(alive === undefined ? {} : { alive }),
-  }
-}
-
-export function createFileBoardProbe({
-  filePath,
-  lockPath,
-  hostname = os.hostname(),
-  processAlive = defaultProcessAlive,
-  fileSystem = fs,
-} = {}) {
+/** Inspect a legacy snapshot or the current Session event schema without repairing it. */
+export function createFileBoardProbe({ filePath }) {
   if (!filePath) throw new TypeError("createFileBoardProbe requires filePath")
   return () => {
-    const board = readJsonIfPresent(filePath, fileSystem)
-    const lock = lockPath ? readJsonIfPresent(lockPath, fileSystem) : null
-    validateBoard(board)
-    validateLock(lock)
-
-    let ownership = { status: lockPath ? "unavailable" : "not_exposed" }
-    let ownershipProbeFailed = false
-    if (lock?.schemaValid) {
-      const owner = lock.value
-      const foreignHost = owner.hostname !== hostname
-      let held
-      if (foreignHost) held = true
-      else {
-        try {
-          held = Boolean(processAlive(owner.pid))
-        } catch (error) {
-          ownershipProbeFailed = true
-          ownership = {
-            status: "unavailable",
-            errorStage: "probe",
-            errorCode: error.code ?? "PROCESS_PROBE_FAILED",
-            pid: owner.pid,
-            hostname: owner.hostname,
-            acquiredAt: owner.acquiredAt,
-            probeable: true,
-          }
-        }
-      }
-      if (!ownershipProbeFailed) {
-        ownership = {
-          status: held ? "held" : "not_held",
-          pid: owner.pid,
-          hostname: owner.hostname,
-          acquiredAt: owner.acquiredAt,
-          probeable: !foreignHost,
-        }
-      }
-    } else if (lock?.exists) {
-      ownership = {
-        status: lock.errorStage === "schema" ? "invalid" : "unreadable",
-        ...(lock.errorStage ? { errorStage: lock.errorStage } : {}),
-        ...(lock.errorCode ? { errorCode: lock.errorCode } : {}),
-      }
-    } else if (lock) {
-      ownership = { status: "unavailable", reason: "lock_absent" }
-    }
-
-    const directory = path.dirname(filePath)
-    const lifecycle = inspectBoardServiceLifecycle(directory, {
-      hostname,
-      processAlive,
-      fileSystem,
-    })
-    const tenure = inspectProfileTenure(directory, { hostname, processAlive, fileSystem })
-    const requiresReconciliation = lifecycle.recovery.requiresReconciliation === true
-    const staleTenure = tenure.status === "stale" || tenure.status === "unreadable"
-    const serviceBlocked = requiresReconciliation || staleTenure
-    const anythingExists =
-      board.exists || Boolean(lock?.exists) || lifecycle.evidence.exists || tenure.status !== "free"
-    const valid =
-      board.schemaValid && (!lockPath || !lock?.exists || lock.schemaValid) && !serviceBlocked
-    const status = !anythingExists
-      ? "unavailable"
-      : ownershipProbeFailed
-        ? "unavailable"
-        : valid
-          ? "pass"
-          : "fail"
-    return {
-      status,
-      evidence: {
-        filePath,
-        lockPath: lockPath ?? null,
-        persistence: {
-          exists: board.exists,
-          readable: board.readable,
-          validJson: board.validJson,
-          schemaValid: board.schemaValid,
-          ...(board.errorStage ? { errorStage: board.errorStage } : {}),
-          ...(board.errorCode ? { errorCode: board.errorCode } : {}),
-          ...(board.message ? { message: board.message } : {}),
-        },
-        ownership,
-        service: {
-          lifecycle: lifecycle.evidence,
-          recovery: lifecycle.recovery,
-          tenure,
-        },
-      },
-      remediation: serviceBlocked
-        ? "This profile's durable Board is fail-closed: stop every host that can use it, then run this host's doctor with --repair --yes to archive the Board Service recovery evidence and clear stale profile tenure. Diagnosis never rewrites either state."
-        : valid
-          ? null
-          : "Inspect the reported Board or lock manually. Diagnosis never removes, claims, or rewrites either file.",
-    }
-  }
-}
-
-/**
- * Native doctor repair for the durable Board profile: the explicit,
- * operator-confirmed maintenance action that clears the sticky Board Service
- * `recovery_required` evidence and a stale profile tenure. A live service still
- * holding the profile kernel lock is reported `fail` with
- * `ERR_BOARD_SERVICE_RECOVERY_BUSY` instead of being recovered underneath.
- */
-export function createBoardServiceRecoveryRepair({
-  boardPath,
-  executable = "omagents-doctor",
-} = {}) {
-  if (!boardPath) throw new TypeError("createBoardServiceRecoveryRepair requires boardPath")
-  const profileRoot = path.dirname(path.dirname(boardPath))
-  return async () => {
+    let text
     try {
-      const result = await recoverBoardServiceProfile({
-        profileRoot,
-        confirmQuiescent: true,
-        operator: `${executable} --repair`,
-      })
+      text = fs.readFileSync(filePath, "utf8")
+    } catch (error) {
+      return {
+        status: "unavailable",
+        evidence: { readable: false, errorCode: error.code ?? "READ_FAILED" },
+        remediation: "Open the Session Board through normal host work; no repair flow is required.",
+      }
+    }
+    if (text.trim().length === 0) {
       return {
         status: "pass",
-        evidence: {
-          profileRoot,
-          recovered: result.recovered === true,
-          ...(result.reason ? { reason: result.reason } : {}),
-          archivedLifecyclePath: result.archivedLifecyclePath,
-          tenure: {
-            recovered: result.tenure?.recovered === true,
-            ...(result.tenure?.reason ? { reason: result.tenure.reason } : {}),
-          },
-          ...(result.unreadableLifecycle
-            ? { unreadableLifecycle: result.unreadableLifecycle }
-            : {}),
-        },
-        remediation:
-          result.recovered === true
-            ? "Restart the affected host sessions so a fresh Board Service opens the durable Board."
-            : null,
+        evidence: { readable: true, validJson: true, schemaValid: true },
+        remediation: null,
+      }
+    }
+    try {
+      const parsed = JSON.parse(text)
+      validateJobSnapshot(parsed)
+      return {
+        status: "pass",
+        evidence: { readable: true, validJson: true, schemaValid: true },
+        remediation: null,
       }
     } catch (error) {
-      const busy = error?.code === BOARD_SERVICE_RECOVERY_CODES.BUSY
-      return {
-        status: "fail",
-        evidence: {
-          profileRoot,
-          code: error?.code ?? "ERR_BOARD_SERVICE_RECOVERY_FAILED",
-        },
-        remediation: busy
-          ? "Stop every host that can use this profile, wait for its Board Service to exit, and rerun this doctor with --repair --yes."
-          : "Board Service profile recovery did not complete; keep every host stopped and inspect the reported state before retrying.",
+      try {
+        for (const line of text.split("\n").filter(Boolean)) {
+          const event = JSON.parse(line)
+          if (event.v !== 1) throw new Error("ERR_PI_SESSION_REPLAY")
+        }
+        return {
+          status: "pass",
+          evidence: { readable: true, validJson: true, schemaValid: true },
+          remediation: null,
+        }
+      } catch {
+        return {
+          status: "fail",
+          evidence: {
+            readable: true,
+            validJson: false,
+            schemaValid: false,
+            errorCode: error.code ?? "ERR_PI_SESSION_REPLAY",
+          },
+          remediation:
+            "The session event schema is unsupported; preserve the file for diagnosis and start a fresh session instead of running a repair.",
+        }
       }
     }
   }

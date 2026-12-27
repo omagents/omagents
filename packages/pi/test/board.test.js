@@ -8,6 +8,7 @@ import { test } from "node:test"
 import * as core from "@omagents/core"
 
 import { createPiBoard, JOB_BOARD_LOCK } from "../src/board.js"
+import { openSessionBoard } from "../src/session-board.js"
 import { createChildRunner } from "../src/runner.js"
 import { createFakeSupervisor } from "./fixtures/fake-supervisor.js"
 
@@ -56,18 +57,24 @@ function jsonl(records) {
   return `${records.map((record) => JSON.stringify(record)).join("\n")}\n`
 }
 
-/**
- * Every temp profile owns exactly one Board Service. Stopping it before the
- * directory is removed keeps the suite deterministic: services never accumulate
- * across tests, and no later test can connect to a previous test's service.
- */
+/** Each temp config contains independent parent Session directories and locks. */
 function makeConfigDir(t) {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-board-"))
   t.after(async () => {
-    await core.stopBoardService?.({ profileRoot: configDir }).catch(() => {})
     fs.rmSync(configDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 })
   })
   return configDir
+}
+
+function writePersistentSession(configDir, rootJobId, cwd = process.cwd()) {
+  const directory = path.join(configDir, "omagents", "sessions", "p1", "subagents")
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const file = path.join(directory, `2026-01-01T00-00-00-000Z_${rootJobId}.jsonl`)
+  fs.writeFileSync(
+    file,
+    `${JSON.stringify({ type: "session", version: 3, id: rootJobId, timestamp: new Date().toISOString(), cwd })}\n`
+  )
+  return file
 }
 
 function createFakeRunner() {
@@ -92,7 +99,7 @@ function createFakeRunner() {
         },
       }
       started.push(entry)
-      return { cancel: () => entry.cancel() }
+      return { pid: 222, cancel: () => entry.cancel() }
     },
   }
 }
@@ -173,19 +180,9 @@ test("restart marks running jobs interrupted and never completed", async (t) => 
 
 test("a persisted running job is interrupted when the next runtime opens", async (t) => {
   const configDir = makeConfigDir(t)
-  const store = new core.JsonJobStore({
-    filePath: path.join(configDir, "omagents", "job-board.json"),
-  })
-  const board = await core.JobBoard.open({ store })
-  const job = board.registerLaunch({
-    host: "pi",
-    hostTaskId: "stale-1",
-    parentSessionId: "p1",
-    agent: "pi",
-    description: "stale",
-  })
-  await board.flush()
-  await board.close()
+  const seed = await openSessionBoard({ configDir, parentSessionId: "p1" })
+  await seed.recordLaunch({ jobId: "stale-1", rootJobId: "stale-1", alias: "pi-1" })
+  await seed.close()
 
   const terminal = []
   const refreshed = await openBoard({
@@ -194,9 +191,9 @@ test("a persisted running job is interrupted when the next runtime opens", async
     runner: createFakeRunner(),
     onTerminal: (job) => terminal.push(job),
   })
-  assert.equal(refreshed.board.get(job.id).executionState, "interrupted")
+  assert.equal(refreshed.board.get("stale-1").executionState, "interrupted")
   assert.equal(terminal.length, 0, "startup reconciliation must not trigger a wake")
-  assert.match(refreshed.board.get(job.id).error.message, /HOST_RESTARTED/)
+  assert.match(refreshed.board.get("stale-1").error.message, /HOST_RESTARTED/)
   await refreshed.dispose()
 })
 
@@ -221,20 +218,27 @@ test("persists the board beneath the Pi config directory", async (t) => {
   await fake.last.emitExit({ state: "completed", resultSummary: "done" })
   await piBoard.dispose()
 
-  const stored = JSON.parse(
-    fs.readFileSync(path.join(configDir, "omagents", "job-board.json"), "utf8")
+  const events = fs
+    .readFileSync(path.join(configDir, "omagents", "sessions", "p1", "board.jsonl"), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  assert.equal(
+    events.find((event) => event.type === "terminal" && event.jobId === job.id).state,
+    "completed"
   )
-  assert.equal(stored.jobs.find((entry) => entry.id === job.id).executionState, "completed")
 })
 
-test("the shared service is the only durable writer and Pi never writes the legacy lock", async (t) => {
+test("the session store owns its writes and never creates a legacy profile lock", async (t) => {
   const configDir = makeConfigDir(t)
   const legacyLock = path.join(configDir, "omagents", JOB_BOARD_LOCK)
   const piBoard = await openBoard({ core, configDir, runner: createFakeRunner() })
 
-  // Durability is owned by the per-profile service, not by a per-process file.
   assert.equal(piBoard.persistence, "durable")
-  assert.equal(fs.existsSync(piBoard.lockPath), true)
+  assert.equal(
+    fs.existsSync(path.join(configDir, "omagents", "sessions", "p1", "session.lock")),
+    true
+  )
   assert.equal(fs.existsSync(legacyLock), false)
 
   const job = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
@@ -242,10 +246,15 @@ test("the shared service is the only durable writer and Pi never writes the lega
   await piBoard.dispose()
   assert.equal(fs.existsSync(legacyLock), false)
 
-  const stored = JSON.parse(
-    fs.readFileSync(path.join(configDir, "omagents", "job-board.json"), "utf8")
+  const events = fs
+    .readFileSync(path.join(configDir, "omagents", "sessions", "p1", "board.jsonl"), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  assert.equal(
+    events.find((event) => event.type === "terminal" && event.jobId === job.id).state,
+    "interrupted"
   )
-  assert.equal(stored.jobs.find((entry) => entry.id === job.id).executionState, "interrupted")
 })
 
 test("disposal surfaces a flush failure while the durable Board stays intact", async (t) => {
@@ -259,199 +268,151 @@ test("disposal surfaces a flush failure while the durable Board stays intact", a
   }
 
   await assert.rejects(piBoard.dispose(), /flush boom/)
-  // The durable writer is the service, so one host's failed flush cannot strand
-  // the profile: a fresh client still gets a durable Board.
-  const fresh = await core.createBoardServiceClient({ profileRoot: configDir, host: "pi" })
-  assert.equal(fresh.durable, true)
-  await fresh.dispose()
+  const eventFile = path.join(configDir, "omagents", "sessions", "p1", "board.jsonl")
+  assert.equal(fs.existsSync(eventFile), true)
+  const fresh = await openSessionBoard({ configDir, parentSessionId: "p1" })
+  assert.equal(fresh.readOnly, true)
+  assert.doesNotThrow(() => fresh.list())
+  await fresh.close()
 })
 
-test("two Pi instances in one process share one durable Board", async (t) => {
+test("a second Pi instance is read-only while the first keeps ownership", async (t) => {
   const configDir = makeConfigDir(t)
   const first = await openBoard({ core, configDir, runner: createFakeRunner() })
   const second = await openBoard({ core, configDir, runner: createFakeRunner() })
 
   assert.equal(first.persistence, "durable")
-  assert.equal(second.persistence, "durable")
-  assert.equal(second.lockError, null)
+  assert.equal(second.persistence, "isolated")
+  assert.ok(second.lockError instanceof Error)
 
   const job = await first.launch({ parentSessionId: "p1", description: "first", prompt: "go" })
   await first.board.flush()
-  await second.board.refresh?.()
-  assert.ok(
-    second.board.list().some((candidate) => candidate.id === job.id),
-    "a second instance sees the first instance's job"
-  )
-
-  // Disposing one client never stops the shared service for the other.
+  await second.board.refresh()
+  assert.ok(second.board.list().some((candidate) => candidate.id === job.id))
   await second.dispose()
-  assert.equal(fs.existsSync(first.lockPath), true)
+  assert.equal(
+    fs.existsSync(path.join(configDir, "omagents", "sessions", "p1", "session.lock")),
+    true
+  )
   assert.equal(first.board.get(job.id).executionState, "running")
 
-  const own = await first.launch({ parentSessionId: "p2", description: "second", prompt: "go" })
-  assert.equal(first.board.get(own.id).executionState, "running")
+  const other = await openBoard({
+    core,
+    configDir,
+    parentSessionId: "p2",
+    runner: createFakeRunner(),
+  })
+  const own = await other.launch({ parentSessionId: "p2", description: "second", prompt: "go" })
+  assert.equal(other.board.get(own.id).executionState, "running")
   await first.dispose()
+  await other.dispose()
 })
 
-test("a live legacy lock is preserved and the service still provides durability", async (t) => {
+test("legacy global files stay untouched while a session store recovers", async (t) => {
   const configDir = makeConfigDir(t)
   const legacyLock = path.join(configDir, "omagents", JOB_BOARD_LOCK)
-  const boardPath = path.join(configDir, "omagents", "job-board.json")
-  const store = new core.JsonJobStore({ filePath: boardPath })
-  const seed = await core.JobBoard.open({ store })
-  const job = seed.registerLaunch({
-    host: "pi",
-    hostTaskId: "live-1",
-    parentSessionId: "p1",
-    agent: "pi",
-    description: "still running",
-  })
-  await seed.flush()
+  const legacyContent = `${JSON.stringify({ pid: 424242, hostname: os.hostname(), acquiredAt: "now" })}\n`
+  fs.mkdirSync(path.dirname(legacyLock), { recursive: true })
+  fs.writeFileSync(legacyLock, legacyContent)
+  const seed = await openSessionBoard({ configDir, parentSessionId: "p1" })
+  await seed.recordLaunch({ jobId: "live-1", rootJobId: "live-1", alias: "pi-1" })
   await seed.close()
-
-  // A lock file from an older release. It is history, not liveness evidence.
-  const lockContent = `${JSON.stringify({ pid: 424242, hostname: os.hostname(), acquiredAt: "now" })}\n`
-  fs.writeFileSync(legacyLock, lockContent)
 
   const piBoard = await openBoard({ core, configDir, runner: createFakeRunner() })
   assert.equal(piBoard.persistence, "durable")
-  // The orphaned job belongs to a finished host generation, so a fresh service
-  // settles it instead of leaving it running forever.
-  assert.equal(piBoard.board.get(job.id).executionState, "interrupted")
-  assert.match(piBoard.board.get(job.id).error.message, /HOST_RESTARTED/)
+  assert.equal(piBoard.board.get("live-1").executionState, "interrupted")
+  assert.match(piBoard.board.get("live-1").error.message, /HOST_RESTARTED/)
 
-  const own = await piBoard.launch({ parentSessionId: "p2", description: "other", prompt: "go" })
-  assert.equal(piBoard.board.get(own.id).executionState, "running")
+  const other = await openBoard({
+    core,
+    configDir,
+    parentSessionId: "p2",
+    runner: createFakeRunner(),
+  })
+  const own = await other.launch({ parentSessionId: "p2", description: "other", prompt: "go" })
+  assert.equal(other.board.get(own.id).executionState, "running")
   await piBoard.dispose()
-
-  const stored = JSON.parse(fs.readFileSync(boardPath, "utf8"))
-  assert.equal(stored.jobs.find((entry) => entry.id === job.id).executionState, "interrupted")
-  assert.equal(stored.jobs.find((entry) => entry.id === own.id).executionState, "interrupted")
-  assert.equal(fs.readFileSync(legacyLock, "utf8"), lockContent)
+  await other.dispose()
+  const events = fs
+    .readFileSync(path.join(configDir, "omagents", "sessions", "p1", "board.jsonl"), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  assert.equal(
+    events.find((event) => event.type === "terminal" && event.jobId === "live-1").state,
+    "interrupted"
+  )
+  const otherEvents = fs
+    .readFileSync(path.join(configDir, "omagents", "sessions", "p2", "board.jsonl"), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  assert.equal(
+    otherEvents.find((event) => event.type === "terminal" && event.jobId === own.id).state,
+    "interrupted"
+  )
+  assert.equal(fs.readFileSync(legacyLock, "utf8"), legacyContent)
 })
 
-test("an orphaned running job is settled by a fresh service generation", async (t) => {
+test("an orphaned running job is settled by a fresh session open", async (t) => {
   const configDir = makeConfigDir(t)
-  const boardPath = path.join(configDir, "omagents", "job-board.json")
   const legacyLock = path.join(configDir, "omagents", JOB_BOARD_LOCK)
-  const store = new core.JsonJobStore({ filePath: boardPath })
-  const seed = await core.JobBoard.open({ store })
-  const job = seed.registerLaunch({
-    host: "pi",
-    hostTaskId: "orphan-1",
-    parentSessionId: "p1",
-    agent: "pi",
-    description: "orphaned",
-  })
-  await seed.flush()
+  const seed = await openSessionBoard({ configDir, parentSessionId: "p1" })
+  await seed.recordLaunch({ jobId: "orphan-1", rootJobId: "orphan-1", alias: "pi-1" })
   await seed.close()
 
   const recovered = await openBoard({ core, configDir, runner: createFakeRunner() })
   assert.equal(recovered.persistence, "durable")
-  assert.equal(recovered.board.get(job.id).executionState, "interrupted")
-  assert.match(recovered.board.get(job.id).error.message, /HOST_RESTARTED/)
+  assert.equal(recovered.board.get("orphan-1").executionState, "interrupted")
+  assert.match(recovered.board.get("orphan-1").error.message, /HOST_RESTARTED/)
   assert.equal(fs.existsSync(legacyLock), false, "no legacy lock file is created")
   await recovered.dispose()
 })
 
-test("a service start failure degrades to an isolated in-memory Board", async (t) => {
-  const configDir = makeConfigDir(t)
+test("an unusable session directory degrades to an isolated in-memory Board", async (t) => {
+  const parent = makeConfigDir(t)
+  const configDir = path.join(parent, "blocked")
+  fs.writeFileSync(configDir, "not a directory")
   const fake = createFakeRunner()
-  const brokenCore = {
-    ...core,
-    createBoardServiceClient: async () => {
-      const error = new Error("service boom")
-      error.code = "ERR_BOARD_SERVICE_START_FAILED"
-      throw error
-    },
-  }
-
-  const piBoard = await openBoard({ core: brokenCore, configDir, runner: fake })
+  const piBoard = await openBoard({ core, configDir, runner: fake })
   assert.equal(piBoard.persistence, "isolated")
-  assert.equal(piBoard.lockError?.message, "service boom")
+  assert.ok(piBoard.lockError instanceof Error)
 
   const job = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   assert.equal(piBoard.board.get(job.id).executionState, "running")
   assert.equal(fake.last.options.artifacts, undefined)
   assert.equal(fake.last.options.owner, undefined)
   await piBoard.dispose()
-
-  assert.equal(
-    fs.existsSync(path.join(configDir, "omagents", "job-board.json")),
-    false,
-    "an isolated Board never writes the durable profile file"
-  )
+  assert.equal(fs.existsSync(path.join(configDir, "omagents", "job-board.json")), false)
 })
 
-test("a restart reconciliation failure is reported and never blocks the Board", async (t) => {
-  const configDir = makeConfigDir(t)
-  const reports = []
-  const wrappedCore = {
-    ...core,
-    createBoardServiceClient: async (options) => {
-      const client = await core.createBoardServiceClient(options)
-      client.board.reconcileHostRestart = async () => {
-        throw new Error("reconcile boom")
-      }
-      return client
-    },
-  }
-
-  const piBoard = await createPiBoard({
-    core: wrappedCore,
-    configDir,
-    runner: createFakeRunner(),
-    report: (code, message) => reports.push({ code, message }),
-  })
-  assert.equal(piBoard.persistence, "durable")
-  assert.ok(
-    reports.some((entry) => entry.code === "ERR_PI_RECONCILE_RESTART"),
-    "the failed restart reconciliation is reported once"
-  )
-
+test("a session open failure is reported and does not block an in-memory Board", async (t) => {
+  const parent = makeConfigDir(t)
+  const configDir = path.join(parent, "blocked")
+  fs.writeFileSync(configDir, "not a directory")
+  const piBoard = await openBoard({ core, configDir, runner: createFakeRunner() })
+  assert.equal(piBoard.persistence, "isolated")
+  assert.ok(piBoard.lockError instanceof Error)
   const job = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   assert.equal(piBoard.board.get(job.id).executionState, "running")
   await piBoard.dispose()
 })
 
-test("losing the service connection withdraws durable admission and artifact writes", async (t) => {
+test("a read-only session observer cannot mutate or write artifacts", async (t) => {
   const configDir = makeConfigDir(t)
-  const runner = createFakeRunner()
-  const piBoard = await openBoard({
-    core,
-    configDir,
-    runner,
-    hostVersion: "1.10.0",
-    supervisorCapabilities: { group: true, direct: false, supported: true },
-  })
-  const job = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
-  await piBoard.board.flush()
-  assert.equal(piBoard.capabilities.board.status, "durable")
-  assert.equal(piBoard.capabilities.capabilities["artifact-write"].status, "supported")
-
-  // Drop the RPC connection: the mirror keeps its last read, and every later
-  // durable operation fails closed instead of writing the shared Board.
-  await piBoard.client.dispose()
-
-  // Losing the durable writer is persistence evidence: durable capabilities are
-  // withdrawn and a later launch can no longer take shared artifacts.
-  assert.equal(piBoard.capabilities.board.status, "inline")
-  assert.equal(piBoard.capabilities.capabilities["keyed-dispatch"].status, "unsupported")
-  assert.equal(piBoard.capabilities.capabilities["artifact-write"].status, "unsupported")
-  // Without a durable writer a new launch is refused instead of starting an
-  // untracked child, and the shared Board file is never written by this host.
-  const startedBefore = runner.started.length
-  await assert.rejects(piBoard.launch({ parentSessionId: "p1", description: "after-loss" }), {
-    code: "ERR_BOARD_SERVICE_DEGRADED",
-  })
-  assert.equal(runner.started.length, startedBefore)
-
-  await assert.rejects(piBoard.dispose())
-  const persisted = JSON.parse(
-    fs.readFileSync(path.join(configDir, "omagents", "job-board.json"), "utf8")
+  const first = await openBoard({ core, configDir, runner: createFakeRunner() })
+  const observer = await openBoard({ core, configDir, runner: createFakeRunner() })
+  const job = await first.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
+  await first.board.flush()
+  await observer.board.refresh()
+  assert.equal(observer.board.get(job.id).executionState, "running")
+  await assert.rejects(
+    observer.launch({ parentSessionId: "p1", description: "blocked", prompt: "go" }),
+    /ERR_PI_SESSION_READ_ONLY/
   )
-  assert.equal(persisted.jobs.find((entry) => entry.id === job.id).executionState, "running")
-  assert.equal(piBoard.board.get(job.id).executionState, "running")
+  await assert.rejects(observer.cancel(job.id), /ERR_PI_SESSION_READ_ONLY/)
+  await first.dispose()
+  await observer.dispose()
 })
 
 test("an unusable config directory degrades to the in-memory board", async (t) => {
@@ -492,13 +453,13 @@ test("launch persists the hostAttemptId and passes that exact identity to the ru
   })
 
   await piBoard.board.flush()
-  const persisted = JSON.parse(
-    fs.readFileSync(path.join(configDir, "omagents", "job-board.json"), "utf8")
-  )
-  assert.equal(
-    persisted.jobs.find((entry) => entry.id === job.id).launch.hostAttemptId,
-    stored.hostTaskId
-  )
+  const events = fs
+    .readFileSync(path.join(configDir, "omagents", "sessions", "p1", "board.jsonl"), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  const launch = events.find((event) => event.type === "launch" && event.jobId === job.id)
+  assert.equal(launch.hostAttemptId, stored.hostTaskId)
 
   await piBoard.dispose()
 })
@@ -705,7 +666,11 @@ test("an artifact failure during a cancel stays failed at the Board", async (t) 
   await piBoard.cancel(job.id)
   await waitFor(() => piBoard.board.get(job.id).executionState === "cancelling")
   await new Promise((resolve) => setTimeout(resolve, 10))
-  entry.writeStdout(jsonl(OK_RECORDS))
+  entry.writeStdout(
+    jsonl(
+      OK_RECORDS.map((record) => (record.type === "session" ? { ...record, id: job.id } : record))
+    )
+  )
   entry.exit(0, "SIGTERM")
   entry.close()
   await waitFor(() => piBoard.board.get(job.id).executionState !== "cancelling")
@@ -723,7 +688,11 @@ test("a completed integrated job exposes artifacts only after Board flush and re
   const job = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   const entry = supervisor.starts.at(-1)
   entry.spawn()
-  entry.writeStdout(jsonl(OK_RECORDS))
+  entry.writeStdout(
+    jsonl(
+      OK_RECORDS.map((record) => (record.type === "session" ? { ...record, id: job.id } : record))
+    )
+  )
   entry.exit(0)
   entry.close()
 
@@ -732,16 +701,20 @@ test("a completed integrated job exposes artifacts only after Board flush and re
     const stored = piBoard.board.get(job.id)
     return Array.isArray(stored.result?.artifacts) && stored.result.artifacts.length === 3
   })
-  const storePath = path.join(configDir, "omagents", "artifacts", "artifacts.json")
-  await waitFor(() => {
-    try {
-      const state = JSON.parse(fs.readFileSync(storePath, "utf8"))
-      const records = Object.values(state.artifacts)
-      return records.length === 3 && records.every((record) => record.state === "referenced")
-    } catch {
-      return false
-    }
-  })
+  await waitFor(() =>
+    ["stdout", "stderr", "transcript"].every((kind) =>
+      fs.existsSync(
+        path.join(
+          configDir,
+          "omagents",
+          "sessions",
+          "p1",
+          "transcripts",
+          kind === "transcript" ? `${job.id}.jsonl` : `${job.id}.${kind}.jsonl`
+        )
+      )
+    )
+  )
 
   const artifacts = piBoard.board.get(job.id).result.artifacts
   assert.equal(artifacts.length, 3)
@@ -756,7 +729,11 @@ test("late output after a terminal Board outcome leaves execution and notificati
   const job = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   const entry = supervisor.starts.at(-1)
   entry.spawn()
-  entry.writeStdout(jsonl(OK_RECORDS))
+  entry.writeStdout(
+    jsonl(
+      OK_RECORDS.map((record) => (record.type === "session" ? { ...record, id: job.id } : record))
+    )
+  )
   entry.exit(0)
   entry.close()
   await waitFor(() => piBoard.board.get(job.id).executionState === "completed")
@@ -779,7 +756,11 @@ test("an ambiguous post-spawn failure is terminal at the Board and cleans up the
   const job = await piBoard.launch({ parentSessionId: "p1", description: "scan", prompt: "go" })
   const entry = supervisor.starts.at(-1)
   entry.spawn()
-  entry.writeStdout(jsonl(OK_RECORDS))
+  entry.writeStdout(
+    jsonl(
+      OK_RECORDS.map((record) => (record.type === "session" ? { ...record, id: job.id } : record))
+    )
+  )
   entry.spawnError({ code: "EIO", message: "post-spawn", created: true })
 
   await waitFor(() => piBoard.board.get(job.id).executionState === "failed")
@@ -838,75 +819,31 @@ test("a synchronous terminal start failure leaves no stale cancellable handle", 
   assert.equal(cancelCalls, 0)
 })
 
-test("an unresolved recovery state keeps Pi in-memory and admits no mutation", async (t) => {
-  const configDir = makeConfigDir(t)
-  const boardPath = path.join(configDir, "omagents", "job-board.json")
-  const store = new core.JsonJobStore({ filePath: boardPath })
-  const seed = await core.JobBoard.open({ store })
-  const job = seed.registerLaunch({
-    host: "pi",
-    hostTaskId: "crash-1",
-    parentSessionId: "p1",
-    agent: "pi",
-    description: "survives a crashed writer",
-  })
-  await seed.flush()
-  await seed.close()
-  const before = fs.readFileSync(boardPath, "utf8")
-
-  // A service lifecycle record left in `running` state means the previous
-  // writer died without settling its effects. That requires an explicit
-  // operator reconciliation and is never retried or taken over automatically.
-  const profileId = createHash("sha256").update(path.resolve(configDir)).digest("hex")
-  const serviceDirectory = path.join(configDir, "omagents", "board-service")
-  fs.mkdirSync(serviceDirectory, { recursive: true })
-  fs.writeFileSync(
-    path.join(serviceDirectory, "lifecycle.json"),
-    JSON.stringify({
-      schemaVersion: 1,
-      protocol: core.BOARD_SERVICE_PROTOCOL,
-      profileId,
-      serviceId: "crashed-service",
-      pid: 424242,
-      state: "running",
-    })
-  )
-
-  const fake = createFakeRunner()
-  const piBoard = await openBoard({ core, configDir, runner: fake })
-  assert.equal(piBoard.persistence, "isolated")
-  assert.match(piBoard.lockError.message, /reconcil|recovery/i)
-  assert.equal(piBoard.artifacts, undefined)
-
-  const own = await piBoard.launch({ parentSessionId: "p1", description: "own", prompt: "go" })
-  assert.equal(piBoard.board.get(own.id).executionState, "running")
-  assert.equal(
-    piBoard.board.get(job.id),
-    undefined,
-    "an unresolved recovery is never read as a durable Board"
-  )
-  await piBoard.dispose()
-  assert.equal(fs.readFileSync(boardPath, "utf8"), before, "unresolved bytes stay untouched")
-})
-
-test("a second Pi instance joins the running service without interrupting live jobs", async (t) => {
+test("a live session lock makes the second instance read-only", async (t) => {
   const configDir = makeConfigDir(t)
   const first = await openBoard({ core, configDir, runner: createFakeRunner() })
-  const running = await first.launch({
-    parentSessionId: "p1",
-    description: "live child",
-    prompt: "go",
-  })
-
   const second = await openBoard({ core, configDir, runner: createFakeRunner() })
-  assert.equal(second.persistence, "durable")
-
-  // The second instance starts on an already-running service generation, so it
-  // must never treat the first instance's live job as an orphan.
-  assert.equal(second.board.get(running.id).executionState, "running")
-  assert.equal(first.board.get(running.id).executionState, "running")
+  assert.equal(second.persistence, "isolated")
+  await assert.rejects(
+    second.launch({ parentSessionId: "p1", description: "blocked", prompt: "go" }),
+    /ERR_PI_SESSION_READ_ONLY/
+  )
+  await first.dispose()
   await second.dispose()
-  assert.equal(first.board.get(running.id).executionState, "running")
+})
+
+test("disposing a read-only observer never interrupts the owning session", async (t) => {
+  const configDir = makeConfigDir(t)
+  const first = await openBoard({ core, configDir, runner: createFakeRunner() })
+  const second = await openBoard({ core, configDir, runner: createFakeRunner() })
+  const job = await first.launch({ parentSessionId: "p1", description: "first", prompt: "go" })
+  await second.board.refresh()
+  await second.dispose()
+  assert.equal(first.board.get(job.id).executionState, "running")
+  assert.equal(
+    fs.existsSync(path.join(configDir, "omagents", "sessions", "p1", "session.lock")),
+    true
+  )
   await first.dispose()
 })
 
@@ -1092,16 +1029,11 @@ test("a terminal transcript artifact is readable from a fresh runtime after rest
   const stored = first.board.get(job.id)
   const ref = stored.result.artifacts.find((artifact) => artifact.mediaType.includes("transcript"))
   assert.ok(ref)
-  await waitFor(() => {
-    try {
-      const state = JSON.parse(
-        fs.readFileSync(path.join(configDir, "omagents", "artifacts", "artifacts.json"), "utf8")
-      )
-      return state.artifacts[ref.id]?.state === "referenced"
-    } catch {
-      return false
-    }
-  })
+  await waitFor(() =>
+    fs.existsSync(
+      path.join(configDir, "omagents", "sessions", "p1", "transcripts", `${job.id}.jsonl`)
+    )
+  )
   await first.dispose()
 
   const second = await openBoard({ core, configDir, runner: createFakeRunner() })
@@ -1112,4 +1044,325 @@ test("a terminal transcript artifact is readable from a fresh runtime after rest
   assert.equal(read.meta.description, "scan")
   assert.ok(read.entries.some((entry) => entry.text === "artifact result"))
   await second.dispose()
+})
+
+test("idle follow-up resumes the same lane and queued attempts drain in FIFO order", async (t) => {
+  const configDir = makeConfigDir(t)
+  const fake = createFakeRunner()
+  const terminal = []
+  const piBoard = await openBoard({
+    core,
+    configDir,
+    runner: fake,
+    onTerminal: (job) => terminal.push(job),
+  })
+  const root = await piBoard.launch({ parentSessionId: "p1", description: "root", prompt: "root" })
+  writePersistentSession(configDir, root.id)
+  await fake.last.emitExit({
+    state: "completed",
+    resultSummary: "root done",
+    reaping: { schemaVersion: 1, direct: "exited" },
+  })
+
+  const first = await piBoard.sendMessage({
+    parentSessionId: "p1",
+    reference: root.id,
+    message: "second",
+  })
+  assert.equal(first.delivery, "started")
+  assert.equal(first.job.launch.previousJobId, root.id)
+  const second = await piBoard.sendMessage({
+    parentSessionId: "p1",
+    reference: root.id,
+    message: "third",
+  })
+  assert.equal(second.delivery, "queued")
+  assert.equal(fake.started.length, 2)
+
+  await fake.last.emitExit({
+    state: "completed",
+    resultSummary: "second done",
+    reaping: { schemaVersion: 1, direct: "exited" },
+  })
+  await waitFor(() => fake.started.length === 3)
+  assert.equal(fake.started[2].options.prompt, "third")
+  assert.equal(
+    terminal.some((job) => job.id === first.job.id),
+    false,
+    "a queued follow-up does not wake early"
+  )
+  await fake.last.emitExit({
+    state: "completed",
+    resultSummary: "third done",
+    reaping: { schemaVersion: 1, direct: "exited" },
+  })
+  assert.equal(
+    terminal.some((job) => job.id === first.job.id),
+    true
+  )
+  await piBoard.dispose()
+})
+
+test("a read-only second instance cannot queue a follow-up", async (t) => {
+  const configDir = makeConfigDir(t)
+  const fake = createFakeRunner()
+  const first = await openBoard({ core, configDir, runner: fake })
+  const second = await openBoard({ core, configDir, runner: fake })
+  const root = await first.launch({ parentSessionId: "p1", description: "root", prompt: "root" })
+  writePersistentSession(configDir, root.id)
+  await fake.last.emitExit({
+    state: "completed",
+    resultSummary: "root done",
+    reaping: { schemaVersion: 1, direct: "exited" },
+  })
+  await first.sendMessage({ parentSessionId: "p1", reference: root.id, message: "from first" })
+  await assert.rejects(
+    second.sendMessage({ parentSessionId: "p1", reference: root.id, message: "from second" }),
+    /ERR_PI_SESSION_READ_ONLY/
+  )
+  await first.dispose()
+  await second.dispose()
+})
+
+test("late reaping exit unblocks a lane wait, while proof exhaustion fails queued attempts closed", async (t) => {
+  const configDir = makeConfigDir(t)
+  const fake = createFakeRunner()
+  const piBoard = await openBoard({ core, configDir, runner: fake })
+  const root = await piBoard.launch({ parentSessionId: "p1", description: "root", prompt: "root" })
+  writePersistentSession(configDir, root.id)
+  await fake.last.emitExit({
+    state: "completed",
+    resultSummary: "root done",
+    reaping: { schemaVersion: 1, direct: "exited" },
+  })
+  const first = await piBoard.sendMessage({
+    parentSessionId: "p1",
+    reference: root.id,
+    message: "second",
+  })
+  const queued = await piBoard.sendMessage({
+    parentSessionId: "p1",
+    reference: first.job.id,
+    message: "third",
+  })
+  assert.equal(queued.delivery, "queued")
+
+  await fake.last.emitExit({
+    state: "completed",
+    resultSummary: "second done",
+    reaping: { schemaVersion: 1, direct: "exited" },
+  })
+  await fake.last.options.onReaping({ direct: "exited" })
+  await fake.last.options.onReapingClosed({ direct: "exited" })
+  await waitFor(() => fake.started.length === 3)
+  assert.equal(fake.started[2].options.prompt, "third")
+  await fake.last.emitExit({
+    state: "completed",
+    resultSummary: "third done",
+    reaping: { schemaVersion: 1, direct: "exited" },
+  })
+
+  const failedPredecessor = await piBoard.sendMessage({
+    parentSessionId: "p1",
+    reference: queued.job.id,
+    message: "fourth",
+  })
+  const doomed = await piBoard.sendMessage({
+    parentSessionId: "p1",
+    reference: failedPredecessor.job.id,
+    message: "fifth",
+  })
+  assert.equal(doomed.delivery, "queued")
+  await piBoard.board.recordTerminal(failedPredecessor.job.id, {
+    state: "interrupted",
+    error: { code: "HOST_RESTARTED", message: "proof exhausted" },
+    writerSafe: false,
+  })
+  await piBoard.board.recordReaped(failedPredecessor.job.id, {
+    writerSafe: false,
+    direct: "unknown",
+  })
+  await fake.last.options.onReapingClosed({ direct: "unknown" })
+  await waitFor(() => piBoard.board.get(doomed.job.id).executionState === "failed")
+  assert.equal(piBoard.board.get(doomed.job.id).error.code, "ERR_PI_LANE_RECONCILE_REQUIRED")
+  assert.equal(piBoard.board.get(doomed.job.id).launch.nativeProcess, "not_created")
+  assert.equal(fake.started.length, 4)
+  await piBoard.dispose()
+})
+
+test("session materialization failures settle failed with not_created evidence", async (t) => {
+  const piBoard = await openBoard({
+    core,
+    configDir: makeConfigDir(t),
+    runner: createFakeRunner(),
+  })
+  const result = await piBoard.launch({
+    parentSessionId: "p1",
+    description: "bad session",
+    prompt: "do it",
+    sessionFactory: async () => {
+      throw new Error("cannot materialize")
+    },
+  })
+  assert.equal(result.executionState, "failed")
+  assert.equal(result.launch.nativeProcess, "not_created")
+  assert.equal(result.reaping.direct, "not_created")
+  assert.equal(piBoard.board.get(result.id).executionState, "failed")
+  await piBoard.dispose()
+})
+
+test("resume uses the persisted session cwd and queued cancellation removes the exact attempt", async (t) => {
+  const configDir = makeConfigDir(t)
+  const fake = createFakeRunner()
+  const piBoard = await openBoard({ core, configDir, runner: fake })
+  const root = await piBoard.launch({ parentSessionId: "p1", description: "root", prompt: "root" })
+  writePersistentSession(configDir, root.id, "/original")
+  await fake.last.emitExit({
+    state: "completed",
+    resultSummary: "root done",
+    reaping: { schemaVersion: 1, direct: "exited" },
+  })
+
+  const second = await piBoard.sendMessage({
+    parentSessionId: "p1",
+    reference: root.id,
+    message: "second",
+    cwd: "/different",
+  })
+  assert.equal(second.delivery, "started")
+  assert.equal(fake.last.options.cwd, "/original")
+
+  const queued = await piBoard.sendMessage({
+    parentSessionId: "p1",
+    reference: root.id,
+    message: "third",
+  })
+  assert.equal(queued.delivery, "queued")
+  const cancelled = await piBoard.cancel(queued.job.id)
+  assert.equal(cancelled.executionState, "cancelled")
+  assert.equal(cancelled.launch.nativeProcess, "not_created")
+  const lanes = await piBoard.laneStatuses("p1")
+  assert.equal(lanes[0].queuedAttemptIds.includes(queued.job.id), false)
+  assert.equal(piBoard.board.get(second.job.id).executionState, "running")
+  await piBoard.dispose()
+})
+
+test("a read-only prepared attempt cannot be cancelled by the observer", async (t) => {
+  const configDir = makeConfigDir(t)
+  const first = await openBoard({ core, configDir, runner: createFakeRunner() })
+  const second = await openBoard({ core, configDir, runner: createFakeRunner() })
+  const prepared = await first.launch({
+    parentSessionId: "p1",
+    description: "orphan",
+    prompt: "go",
+  })
+  await assert.rejects(second.cancel(prepared.id), /ERR_PI_SESSION_READ_ONLY/)
+  assert.equal(first.board.get(prepared.id).executionState, "running")
+  await first.dispose()
+  await second.dispose()
+})
+
+test("contextBlock labels prepared follow-ups as queued", async (t) => {
+  const fake = createFakeRunner()
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: fake })
+  const root = await piBoard.launch({ parentSessionId: "p1", description: "root", prompt: "root" })
+  const queued = await piBoard.sendMessage({
+    parentSessionId: "p1",
+    reference: root.id,
+    message: "next",
+  })
+  const block = await piBoard.contextBlock("p1")
+  assert.match(block.text, /#### Queued/)
+  assert.match(block.text, new RegExp(`${queued.job.alias} / ${queued.job.id} / pi / queued`))
+  await piBoard.dispose()
+})
+
+test("synchronous runner.start failure settles without reentrant lane-lock deadlock", async (t) => {
+  const configDir = makeConfigDir(t)
+  const fake = createFakeRunner()
+  const piBoard = await openBoard({ core, configDir, runner: fake })
+  const root = await piBoard.launch({ parentSessionId: "p1", description: "root", prompt: "root" })
+  writePersistentSession(configDir, root.id)
+  await fake.last.emitExit({
+    state: "completed",
+    resultSummary: "root done",
+    reaping: { schemaVersion: 1, direct: "exited" },
+  })
+  fake.start = () => {
+    throw new Error("runner boom")
+  }
+  await assert.rejects(
+    piBoard.sendMessage({ parentSessionId: "p1", reference: root.id, message: "next" }),
+    /runner boom/
+  )
+  const failed = piBoard.board.list().at(-1)
+  assert.equal(failed.executionState, "failed")
+  assert.equal(failed.launch.admission, "unknown")
+  assert.equal(failed.launch.nativeProcess, "unknown")
+  await Promise.race([
+    piBoard.dispose(),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("dispose deadlocked")), 2000)),
+  ])
+})
+
+test("two same-tick idle follow-ups spawn once and queue the second, and dispose settles queued work", async (t) => {
+  const configDir = makeConfigDir(t)
+  const fake = createFakeRunner()
+  const piBoard = await openBoard({ core, configDir, runner: fake })
+  const root = await piBoard.launch({ parentSessionId: "p1", description: "root", prompt: "root" })
+  writePersistentSession(configDir, root.id)
+  await fake.last.emitExit({
+    state: "completed",
+    resultSummary: "root done",
+    reaping: { schemaVersion: 1, direct: "exited" },
+  })
+
+  const [first, second] = await Promise.all([
+    piBoard.sendMessage({ parentSessionId: "p1", reference: root.id, message: "first" }),
+    piBoard.sendMessage({ parentSessionId: "p1", reference: root.id, message: "second" }),
+  ])
+  assert.equal(first.delivery, "started")
+  assert.equal(second.delivery, "queued")
+  assert.equal(fake.started.length, 2)
+
+  const third = await piBoard.sendMessage({
+    parentSessionId: "p1",
+    reference: second.job.id,
+    message: "third",
+  })
+  assert.equal(third.delivery, "queued")
+  await piBoard.dispose()
+  assert.equal(piBoard.board.get(second.job.id).executionState, "interrupted")
+  assert.equal(piBoard.board.get(second.job.id).launch.nativeProcess, "not_created")
+  assert.equal(piBoard.board.get(third.job.id).executionState, "interrupted")
+  assert.equal(piBoard.board.get(third.job.id).launch.nativeProcess, "not_created")
+  assert.equal(fake.started.length, 2)
+})
+
+test("exact queued cancellation removes the queued projection and permits outcome delivery", async (t) => {
+  const piBoard = await openBoard({ core, configDir: makeConfigDir(t), runner: createFakeRunner() })
+  const first = await piBoard.launch({
+    parentSessionId: "p1",
+    childName: "alpha",
+    description: "active",
+    prompt: "go",
+  })
+  const queued = await piBoard.sendMessage({
+    parentSessionId: "p1",
+    reference: first.id,
+    message: "next",
+  })
+  assert.equal(queued.delivery, "queued")
+  const before = await piBoard.laneStatuses("p1")
+  assert.deepEqual(before[0].queuedAttemptIds, [queued.job.id])
+  const result = await piBoard.cancelExactAttempt({
+    attemptId: queued.job.id,
+    laneId: first.id,
+    executionState: "running",
+    queueState: "queued",
+  })
+  assert.equal(result.accepted, true)
+  const after = await piBoard.laneStatuses("p1")
+  assert.deepEqual(after[0].queuedAttemptIds, [])
+  await piBoard.dispose()
 })

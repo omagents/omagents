@@ -16,6 +16,22 @@ const SUBAGENT_PARAMETERS = Type.Object({
       description: "Optional working directory. Defaults to the caller's working directory.",
     })
   ),
+  name: Type.Optional(
+    Type.String({
+      description:
+        "Optional worker name: lowercase letters, digits, and hyphens, starting with a letter (max 32). Unique among your lanes.",
+    })
+  ),
+})
+
+const SEND_MESSAGE_PARAMETERS = Type.Object({
+  agent: Type.String({
+    description: "Lane root ID, attempt ID, alias, or unique childName to send the next turn to.",
+  }),
+  message: Type.String({
+    description:
+      "The next turn for the same child session, including any new requirements or feedback.",
+  }),
 })
 
 const CANCEL_PARAMETERS = Type.Object({
@@ -59,7 +75,26 @@ function textResult(text, details = {}, isError = false) {
   return { content: [{ type: "text", text }], details, isError }
 }
 
-function invocationFor(core, board, parentSessionId) {
+function failedJobResult(core, job, action) {
+  if (job?.executionState !== "failed") return undefined
+  const error = new Error(
+    `${action} failed: ${job.error?.message ?? "the attempt could not start"}`
+  )
+  return textResult(
+    sanitizeHostError(core, error),
+    {
+      jobId: job.id,
+      laneId: job.rootJobId ?? job.launch?.rootJobId ?? job.id,
+      attemptId: job.id,
+      executionState: job.executionState,
+      delivery: "failed",
+      replay: "never",
+    },
+    true
+  )
+}
+
+function invocationFor(core, board, parentSessionId, trustedRoot) {
   const profileId = board?.board?.profileId ?? board?.profileId
   if (!parentSessionId || !profileId || typeof core?.createInvocationContext !== "function") {
     return undefined
@@ -72,6 +107,7 @@ function invocationFor(core, board, parentSessionId) {
       kind: "local",
     },
     scope: { host: "pi", profileId, parentSessionId },
+    trustedRoot,
   })
 }
 
@@ -146,7 +182,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
       let board
       try {
-        board = await ensureBoard()
+        board = await ensureBoard(sessionIdFrom(ctx, getSessionId()))
       } catch (failure) {
         return boardUnavailableResult(core, failure)
       }
@@ -162,7 +198,11 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
         cwd: params.cwd ?? ctx?.cwd,
         model: ctx?.model,
         thinking: ctx?.thinkingLevel,
+        childName: params.name,
       })
+
+      const failed = failedJobResult(core, job, "Subagent launch")
+      if (failed) return failed
 
       const inlineOnly =
         board.durable === false
@@ -172,12 +212,123 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
         `Started background subagent ${job.alias} (${job.id}). It runs in its own Pi process. Continue independent work. For a join, call \`wait_for_jobs\`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call \`wait_for_jobs\` before ending the turn. Never use \`sleep\` to poll. Check \`parallel_status\` before relying on its result.${inlineOnly}`,
         {
           jobId: job.id,
+          laneId: job.id,
+          attemptId: job.id,
           alias: job.alias,
+          childName: job.childName ?? null,
           executionState: job.executionState,
+          resumable: board.durable === true,
           persistence: board.persistence,
           replay: "never",
         }
       )
+    },
+  })
+
+  pi.registerTool({
+    name: "subagent_fork",
+    label: "Subagent fork",
+    description:
+      "Start a background Pi child that inherits the parent session's completed turns, not the current in-flight turn. Use this only when warm context is useful; the child gets a new persistent session and can accept follow-ups through send_message.",
+    parameters: SUBAGENT_PARAMETERS,
+    async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
+      let board
+      try {
+        board = await ensureBoard(sessionIdFrom(ctx, getSessionId()))
+      } catch (failure) {
+        return boardUnavailableResult(core, failure)
+      }
+      const parentSessionId = sessionIdFrom(ctx, getSessionId())
+      if (!parentSessionId) {
+        return textResult("Cannot fork a subagent before the Pi session is initialized.", {}, true)
+      }
+      const parentSessionFile = ctx?.sessionManager?.getSessionFile?.()
+      if (!parentSessionFile) {
+        return textResult(
+          "Cannot fork an ephemeral parent session: no persisted session file exists.",
+          {},
+          true
+        )
+      }
+      let job
+      try {
+        job = await board.launchFork({
+          parentSessionId,
+          isPersisted: ctx?.sessionManager?.isPersisted?.() !== false,
+          parentSessionFile,
+          branchEntries: ctx?.sessionManager?.getBranch?.() ?? [],
+          description: params.description,
+          prompt: params.prompt,
+          cwd: params.cwd ?? ctx?.cwd,
+          model: ctx?.model,
+          thinking: ctx?.thinkingLevel,
+          childName: params.name,
+        })
+      } catch (error) {
+        return textResult(sanitizeHostError(core, error), {}, true)
+      }
+      const failed = failedJobResult(core, job, "Fork launch")
+      if (failed) return failed
+      return textResult(
+        `Started forked background subagent ${job.alias} (${job.id}); it inherits completed parent turns only. Continue independent work. For a join, call \`wait_for_jobs\`. Check \`parallel_status\` before relying on its result.`,
+        {
+          jobId: job.id,
+          laneId: job.id,
+          attemptId: job.id,
+          alias: job.alias,
+          childName: job.childName ?? null,
+          executionState: job.executionState,
+          resumable: board.durable === true,
+          persistence: board.persistence,
+          replay: "never",
+        }
+      )
+    },
+  })
+
+  pi.registerTool({
+    name: "send_message",
+    label: "Send message",
+    description:
+      "Send the next turn to an existing child lane. An idle lane resumes its persisted session immediately; an active lane admits a prepared follow-up that starts after the current attempt settles. This is not mid-process steering. Returns the new attempt's Job Board ID immediately.",
+    parameters: SEND_MESSAGE_PARAMETERS,
+    async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
+      let board
+      try {
+        board = await ensureBoard(sessionIdFrom(ctx, getSessionId()))
+      } catch (failure) {
+        return boardUnavailableResult(core, failure)
+      }
+      const parentSessionId = sessionIdFrom(ctx, getSessionId())
+      if (!parentSessionId) {
+        return textResult("Cannot send a follow-up before the Pi session is initialized.", {}, true)
+      }
+      try {
+        const result = await board.sendMessage({
+          parentSessionId,
+          reference: params.agent,
+          message: params.message,
+          model: ctx?.model,
+          thinking: ctx?.thinkingLevel,
+          cwd: ctx?.cwd,
+        })
+        const failed = failedJobResult(core, result.job, "Follow-up")
+        if (failed) return failed
+        return textResult(
+          `Accepted follow-up ${result.job.alias} (${result.job.id}) for lane ${result.rootJobId}; delivery: ${result.delivery}. It uses the same child session, not a fresh context. Continue independent work.`,
+          {
+            jobId: result.job.id,
+            laneId: result.rootJobId,
+            attemptId: result.job.id,
+            alias: result.job.alias,
+            delivery: result.delivery,
+            executionState: result.job.executionState,
+            replay: "never",
+          }
+        )
+      } catch (error) {
+        return textResult(sanitizeHostError(core, error), {}, true)
+      }
     },
   })
 
@@ -190,7 +341,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       let board
       try {
-        board = await ensureBoard()
+        board = await ensureBoard(sessionIdFrom(ctx, getSessionId()))
       } catch (failure) {
         const result = boardUnavailableResult(core, failure)
         const health = diagnostics?.health?.() ?? {}
@@ -209,9 +360,11 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
           true
         )
       }
+      await board.board.refresh?.()
       const status = core.buildScopedJobStatus(board.board, invocation, {
         now: board.board.now(),
       })
+      const lanes = await board.laneStatuses(parentSessionId)
       // Runtime capability evidence travels with the authoritative read so a
       // caller can see what this host can actually prove right now, and the
       // Board's own persistence mode travels with it so "are these jobs saved?"
@@ -224,10 +377,9 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
               reason:
                 typeof core.sanitizePublicText === "function"
                   ? core.sanitizePublicText(
-                      board.lockError?.message ??
-                        "the profile Board Service is unavailable or not admitting mutations"
+                      board.lockError?.message ?? "the Session Board is read-only or memory-only"
                     )
-                  : "the profile Board Service is unavailable or not admitting mutations",
+                  : "the Session Board is read-only or memory-only",
             }
           : {}),
       }
@@ -244,11 +396,18 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
       }
       return textResult(
         JSON.stringify(
-          { ...status, capabilities: board.capabilities ?? null, persistence, health, transcripts },
+          {
+            ...status,
+            capabilities: board.capabilities ?? null,
+            persistence,
+            health,
+            transcripts,
+            lanes,
+          },
           null,
           2
         ),
-        { ...status, persistence, health, transcripts }
+        { ...status, persistence, health, transcripts, lanes }
       )
     },
   })
@@ -262,7 +421,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
       let board
       try {
-        board = await ensureBoard()
+        board = await ensureBoard(sessionIdFrom(ctx, getSessionId()))
       } catch (failure) {
         return boardUnavailableResult(core, failure)
       }
@@ -275,7 +434,12 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
         // identities return the same error.
         return textResult(`Unknown job: ${params.jobId}`, { jobId: params.jobId }, true)
       }
-      const job = await board.cancel(params.jobId)
+      let job
+      try {
+        job = await board.cancel(params.jobId)
+      } catch (error) {
+        return boardUnavailableResult(core, error)
+      }
       // Post-side-effect authorization must fail closed; a revoked response is
       // never replaced with the pre-cancellation snapshot.
       const projected = toPublic(core, job, invocation)
@@ -308,12 +472,12 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
       let board
       try {
-        board = await ensureBoard()
+        board = await ensureBoard(sessionIdFrom(ctx, getSessionId()))
       } catch (failure) {
         return boardUnavailableResult(core, failure)
       }
       const parentSessionId = sessionIdFrom(ctx, getSessionId())
-      const invocation = invocationFor(core, board, parentSessionId)
+      const invocation = invocationFor(core, board, parentSessionId, ctx?.cwd)
       if (!invocation || !board.artifacts) {
         return textResult("Artifact reads are unavailable for this runtime.", {}, true)
       }
@@ -353,7 +517,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
       let board
       try {
-        board = await ensureBoard()
+        board = await ensureBoard(sessionIdFrom(ctx, getSessionId()))
       } catch (failure) {
         return boardUnavailableResult(core, failure)
       }
@@ -453,7 +617,7 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
     async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
       let board
       try {
-        board = await ensureBoard()
+        board = await ensureBoard(sessionIdFrom(ctx, getSessionId()))
       } catch (failure) {
         return boardUnavailableResult(core, failure)
       }
@@ -500,6 +664,8 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
 
   return [
     "subagent",
+    "subagent_fork",
+    "send_message",
     "parallel_status",
     "cancel_task",
     "read_artifact",

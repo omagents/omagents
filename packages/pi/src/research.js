@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
+import fs from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 
 import { platformPath } from "@omagents/core"
@@ -9,9 +10,9 @@ const path = platformPath(process.platform)
 /**
  * Trusted Deep Research runtime for Pi.
  *
- * A durable profile owner registers runs, seals profile-owned plan bytes,
- * dispatches one immutable action per attempt through the keyed Pi launch, and
- * ingests deterministic completion evidence through the trusted result writer.
+ * A Session/run owner registers runs, seals run-scoped plan bytes, dispatches
+ * one immutable action per attempt through the keyed Pi launch, and ingests
+ * deterministic completion evidence through the trusted result writer.
  * The model only ever supplies a run identity and dispatch identity; prompts,
  * bindings, and manifests come from Core and the Deep Research skill.
  */
@@ -61,6 +62,7 @@ export function createPiResearch({
   }
   const sessionRoots = new Map()
   let runtimePromise
+  let runtimeBoard
 
   function trustedRootFor(ctx, parentSessionId) {
     return ctx?.cwd ?? sessionRoots.get(parentSessionId) ?? process.cwd()
@@ -109,6 +111,291 @@ export function createPiResearch({
     ].join(" ")
   }
 
+  function artifactIdFor(runId, dispatchId, taskId, leaseGeneration) {
+    const identity =
+      leaseGeneration === undefined
+        ? `run:${runId}:${dispatchId}:${taskId}`
+        : `run:${runId}:${dispatchId}:${leaseGeneration}:${taskId}`
+    return createHash("sha256").update(identity).digest("hex")
+  }
+
+  function artifactReference(runId, dispatchId, taskId, mediaType, bytes, sha256, leaseGeneration) {
+    return {
+      schemaVersion: 1,
+      id: artifactIdFor(runId, dispatchId, taskId, leaseGeneration),
+      mediaType,
+      sha256,
+      sourceBytes: bytes.length,
+      storedBytes: bytes.length,
+      complete: true,
+    }
+  }
+
+  function notFound() {
+    const error = new Error("Artifact not found")
+    error.code = "ERR_ARTIFACT_NOT_FOUND"
+    return error
+  }
+
+  function createRunArtifacts(registrations, trustedRootFor) {
+    const index = new Map()
+    const notFoundCode = core.RESEARCH_ERROR_CODES?.NOT_FOUND ?? "ERR_RESEARCH_NOT_FOUND"
+    const invocationFor = (owner) =>
+      core.createInvocationContext({
+        principal: {
+          host: owner.host,
+          profileId: owner.profileId,
+          sessionId: owner.parentSessionId,
+          kind: "local",
+        },
+        scope: {
+          host: owner.host,
+          profileId: owner.profileId,
+          parentSessionId: owner.parentSessionId,
+        },
+        trustedRoot: trustedRootFor(undefined, owner.parentSessionId),
+      })
+    const generationFor = (registration, importKey) => {
+      const dispatch = registration.dispatches?.[importKey.dispatchId]
+      for (const [generation, attempt] of Object.entries(dispatch?.generations ?? {})) {
+        if (attempt?.leaseAttempts?.[importKey.taskId] === importKey.leaseAttempt) {
+          return generation
+        }
+      }
+      return importKey.leaseGeneration ?? importKey.leaseAttempt ?? "0"
+    }
+    const prefixFor = (dispatchId, leaseGeneration) =>
+      createHash("sha256").update(`${dispatchId}:${leaseGeneration}`).digest("hex").slice(0, 32)
+    const taskFile = (registration, taskId, dispatchId, leaseGeneration) => {
+      if (typeof taskId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(taskId)) {
+        throw new Error("Invalid research artifact task identity")
+      }
+      const runDir = core.resolveRegisteredLayout(registration).runDir
+      return path.join(
+        runDir,
+        "artifacts",
+        `${prefixFor(dispatchId, leaseGeneration)}.${taskId}.json`
+      )
+    }
+    const invocationWithRoot = (invocation, projectRoot) => {
+      if (invocation.trustedRoot) return invocation
+      return core.createInvocationContext({
+        principal: {
+          host: invocation.principal.host,
+          profileId: invocation.principal.profileId,
+          sessionId: invocation.principal.sessionId,
+          kind: invocation.principal.kind,
+        },
+        scope: {
+          host: invocation.scope.host,
+          profileId: invocation.scope.profileId,
+          parentSessionId: invocation.scope.parentSessionId,
+        },
+        manageAll: invocation.manageAll,
+        trustedRoot: projectRoot ?? trustedRootFor(undefined, invocation.scope.parentSessionId),
+      })
+    }
+    const authorizedFile = async (record, invocation) => {
+      try {
+        await registrations.getRun({
+          invocation: invocationWithRoot(invocation, record.projectRoot),
+          runId: record.runId,
+        })
+      } catch (error) {
+        if (error?.code === notFoundCode) throw notFound()
+        throw error
+      }
+      return record.file
+    }
+    const find = async (artifactId, invocation) => {
+      const cached = index.get(artifactId)
+      if (cached) return authorizedFile(cached, invocation)
+      const root = registrations.root
+      let names
+      try {
+        names = await fs.readdir(path.join(root, "runs"), { withFileTypes: true })
+      } catch (error) {
+        if (error.code === "ENOENT") throw notFound()
+        throw error
+      }
+      for (const entry of names) {
+        if (!entry.isDirectory()) continue
+        let registration
+        try {
+          let projectRoot
+          if (!invocation.trustedRoot) {
+            const state = JSON.parse(
+              await fs
+                .readFile(path.join(root, "runs", entry.name, "state.json"), "utf8")
+                .catch(() => "{}")
+            )
+            projectRoot = state.runs?.[entry.name]?.projectRoot ?? state.projectRoot
+          }
+          registration = await registrations.getRun({
+            invocation: invocationWithRoot(invocation, projectRoot),
+            runId: entry.name,
+          })
+        } catch (error) {
+          if (error?.code === notFoundCode) continue
+          throw error
+        }
+        const artifactDir = path.join(
+          core.resolveRegisteredLayout(registration).runDir,
+          "artifacts"
+        )
+        const files = await fs.readdir(artifactDir).catch(() => [])
+        for (const [dispatchId, dispatch] of Object.entries(registration.dispatches ?? {})) {
+          const generations = Object.keys(dispatch.generations ?? {}).sort(
+            (left, right) => Number(right) - Number(left)
+          )
+          const preferred = dispatch.currentGeneration ?? generations[0]
+          for (const leaseGeneration of [
+            preferred,
+            ...generations.filter((id) => id !== preferred),
+          ]) {
+            const prefix = `${prefixFor(dispatchId, leaseGeneration)}.`
+            for (const fileName of files) {
+              if (!fileName.startsWith(prefix) || !fileName.endsWith(".json")) continue
+              const taskId = fileName.slice(prefix.length, -5)
+              if (
+                artifactIdFor(registration.runId, dispatchId, taskId, leaseGeneration) !==
+                artifactId
+              ) {
+                continue
+              }
+              const record = {
+                file: taskFile(registration, taskId, dispatchId, leaseGeneration),
+                runId: registration.runId,
+                dispatchId,
+                leaseGeneration,
+                taskId,
+                projectRoot: registration.projectRoot,
+              }
+              index.set(artifactId, record)
+              return record.file
+            }
+          }
+        }
+      }
+      throw notFound()
+    }
+    return {
+      async importArtifact(owner, importKey, input = {}) {
+        const registration = await registrations.getRun({
+          invocation: invocationFor(owner),
+          runId: importKey.runId,
+        })
+        const taskId = importKey.taskId
+        const leaseGeneration = generationFor(registration, importKey)
+        const bytes = Buffer.isBuffer(input.bytes)
+          ? input.bytes
+          : input.stagingPath
+            ? await fs.readFile(input.stagingPath)
+            : Buffer.from(String(input.bytes ?? ""))
+        const sha256 = createHash("sha256").update(bytes).digest("hex")
+        if (input.expectedSha256 && input.expectedSha256 !== sha256) {
+          throw new Error("research artifact digest mismatch")
+        }
+        const file = taskFile(registration, taskId, importKey.dispatchId, leaseGeneration)
+        const reference = artifactReference(
+          registration.runId,
+          importKey.dispatchId,
+          taskId,
+          input.mediaType ?? "application/json",
+          bytes,
+          sha256,
+          leaseGeneration
+        )
+        const record = {
+          file,
+          runId: registration.runId,
+          dispatchId: importKey.dispatchId,
+          leaseGeneration,
+          taskId,
+          projectRoot: registration.projectRoot,
+        }
+        await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+        try {
+          const existing = await fs.readFile(file).catch((error) => {
+            if (error?.code === "ENOENT") return undefined
+            throw error
+          })
+          if (existing) {
+            if (createHash("sha256").update(existing).digest("hex") !== sha256) {
+              const error = new Error("research artifact already exists with different bytes")
+              error.code =
+                core.RESEARCH_ERROR_CODES?.DIGEST_CONFLICT ?? "ERR_RESEARCH_DIGEST_CONFLICT"
+              throw error
+            }
+          } else {
+            const temporary = `${file}.tmp`
+            await fs.writeFile(temporary, bytes, { flag: "wx", mode: 0o600 })
+            await fs.rename(temporary, file)
+          }
+        } catch (error) {
+          await fs.rm(`${file}.tmp`, { force: true }).catch(() => {})
+          throw error
+        }
+        index.set(reference.id, record)
+        return reference
+      },
+      async markReferenced() {},
+      async abandonArtifact(owner, importKey) {
+        if (importKey?.jobId && importKey?.artifactKind) {
+          const registration = await registrations.getRun({
+            invocation: invocationFor(owner),
+            runId: importKey.runId,
+          })
+          const leaseGeneration = generationFor(registration, importKey)
+          await fs.rm(
+            taskFile(registration, importKey.taskId, importKey.dispatchId, leaseGeneration),
+            { force: true }
+          )
+          index.delete(
+            artifactIdFor(
+              registration.runId,
+              importKey.dispatchId,
+              importKey.taskId,
+              leaseGeneration
+            )
+          )
+        }
+      },
+      async readArtifact({ artifactId, offsetBytes = 0, maxBytes = 64 * 1024 }, invocation) {
+        if (
+          typeof core.isInvocationContext !== "function" ||
+          !core.isInvocationContext(invocation)
+        ) {
+          throw new TypeError("readArtifact requires a host-created invocation")
+        }
+        const authorizedInvocation = invocation
+        if (!Number.isSafeInteger(offsetBytes) || offsetBytes < 0) {
+          throw new TypeError("artifact offsetBytes must be a non-negative integer")
+        }
+        const limit = core.ARTIFACT_READ_MAX_BYTES ?? 64 * 1024
+        if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > limit) {
+          throw new TypeError(`artifact maxBytes must be between 1 and ${limit}`)
+        }
+        const file = await find(artifactId, authorizedInvocation)
+        const stat = await fs.stat(file)
+        const length = Math.max(0, Math.min(maxBytes, stat.size - offsetBytes))
+        const bytes = Buffer.alloc(length)
+        const handle = await fs.open(file, "r")
+        try {
+          if (length > 0) await handle.read(bytes, 0, length, offsetBytes)
+        } finally {
+          await handle.close()
+        }
+        return {
+          bytes,
+          offsetBytes,
+          nextOffsetBytes: offsetBytes + bytes.length,
+          eof: offsetBytes + bytes.length >= stat.size,
+        }
+      },
+    }
+  }
+
   function engineFor() {
     if (injectedEngine) return injectedEngine
     if (typeof core.createPythonResearchEngine !== "function") {
@@ -132,52 +419,62 @@ export function createPiResearch({
     })
   }
 
-  async function ensureRuntime() {
-    if (!runtimePromise) {
-      runtimePromise = (async () => {
-        const board = await ensureBoard()
-        if (board?.durable !== true || board.artifacts === undefined) {
-          return { unsupported: "Trusted research requires the durable profile Board" }
-        }
-        // Registration files are profile-wide, so writing them requires the
-        // service-granted single research writer lease. A second process is
-        // refused instead of racing this one's registration writes.
-        const ownership =
-          typeof board.acquireResearchWriter === "function"
-            ? await board.acquireResearchWriter()
-            : undefined
-        if (!ownership) {
-          return { unsupported: "Trusted research requires the durable profile Board" }
-        }
-        const root = path.join(configDir, "omagents", "research")
-        const registrations = core.createResearchRegistrationStore({
-          root,
-          ownership,
-          mutationQueue: board.board.mutationQueue,
-          clock,
-          newRunId: () => `pi-${randomUUID().replace(/-/g, "")}`,
-        })
-        const engine = engineFor()
-        const dispatcher = core.createResearchDispatcher({
-          registrations,
-          engine,
-          board: board.board,
-          clock,
-        })
-        const ingestion = core.createResearchIngestion({
-          registrations,
-          board: board.board,
-          artifacts: board.artifacts,
-          engine,
-          clock,
-          stagingRoot: path.join(root, "staging"),
-        })
-        return { board, registrations, engine, dispatcher, ingestion, root }
-      })()
-      runtimePromise.catch(() => {
-        runtimePromise = undefined
-      })
+  function attachArtifactResolver(board) {
+    const resolve = async () => {
+      const state = await ensureRuntime()
+      return state.unsupported ? undefined : board.researchArtifacts
     }
+    board.ensureResearchArtifacts = resolve
+    board.board.ensureResearchArtifacts = resolve
+  }
+
+  async function ensureRuntime() {
+    const board = await ensureBoard(getSessionId())
+    attachArtifactResolver(board)
+    if (runtimePromise && runtimeBoard === board) return runtimePromise
+    runtimeBoard = board
+    runtimePromise = (async () => {
+      if (board?.durable !== true || board.artifacts === undefined) {
+        return { unsupported: "Trusted research requires a durable Session Board" }
+      }
+      const ownership =
+        typeof board.acquireResearchWriter === "function"
+          ? await board.acquireResearchWriter()
+          : undefined
+      if (!ownership) {
+        return { unsupported: "Trusted research requires a durable Session Board" }
+      }
+      const root = path.join(configDir, "omagents", "research")
+      const registrations = core.createResearchRegistrationStore({
+        root,
+        ownership,
+        mutationQueue: board.board.mutationQueue,
+        clock,
+        newRunId: () => `pi-${randomUUID().replace(/-/g, "")}`,
+      })
+      const engine = engineFor()
+      const dispatcher = core.createResearchDispatcher({
+        registrations,
+        engine,
+        board: board.board,
+        clock,
+      })
+      const runArtifacts = createRunArtifacts(registrations, trustedRootFor)
+      board.researchArtifacts = runArtifacts
+      board.board.researchArtifacts = runArtifacts
+      const ingestion = core.createResearchIngestion({
+        registrations,
+        board: board.board,
+        artifacts: runArtifacts,
+        engine,
+        clock,
+        stagingRoot: path.join(root, "staging"),
+      })
+      return { board, registrations, engine, dispatcher, ingestion, root }
+    })()
+    runtimePromise.catch(() => {
+      if (runtimeBoard === board) runtimePromise = undefined
+    })
     return runtimePromise
   }
 
@@ -238,7 +535,7 @@ export function createPiResearch({
           return
         }
         if (job.executionState === "completed") {
-          await state.ingestion.ingestBoundResult({
+          const ingested = await state.ingestion.ingestBoundResult({
             invocation,
             runId: found.registration.runId,
             dispatchId: found.dispatchId,
@@ -286,7 +583,7 @@ export function createPiResearch({
         "Register one trusted Deep Research run with a host-generated run identity inside the current project root. Rejects pre-existing or outside-root workspaces.",
       parameters: CREATE_PARAMETERS,
       async execute(toolCallId, params = {}, signal, onUpdate, ctx) {
-        const board = await ensureBoard()
+        const board = await ensureBoard(sessionIdFrom(ctx, getSessionId()))
         const parentSessionId = sessionIdFrom(ctx, getSessionId())
         if (!parentSessionId) return textResult("No Pi session is initialized.", {}, true)
         const trustedRoot = trustedRootFor(ctx, parentSessionId)
@@ -470,5 +767,5 @@ export function createPiResearch({
     return ["research_create_run", "research_seal_run", "research_dispatch", "research_status"]
   }
 
-  return { ...runtime, registerTools }
+  return { ...runtime, registerTools, attachBoard: attachArtifactResolver }
 }

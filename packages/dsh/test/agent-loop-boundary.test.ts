@@ -1,9 +1,5 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import fs from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
-
 import { Context } from "@deepseek-ai/cordis"
 import { AgentRegistry } from "@deepseek-ai/dsh-agent"
 import AgentLoop from "@deepseek-ai/dsh-agent-loop"
@@ -21,7 +17,7 @@ import SessionStore from "@deepseek-ai/dsh-session-store"
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt"
 import { ToolsService } from "@deepseek-ai/dsh-tools"
 import { NativeToolRegistry } from "@deepseek-ai/dsh-tools/pipeline"
-import { JobBoard, JsonJobStore } from "@omagents/core"
+import { JobBoard } from "@omagents/core"
 
 import { createHealthRecords } from "../dist/host/health.js"
 import { DSH_JOB_BOARD_CONTEXT_NAME } from "../dist/host/prompt.js"
@@ -111,29 +107,19 @@ async function within<T>(promise: Promise<T>, label: string): Promise<T> {
 }
 
 test("a recovered outcome survives the real AgentLoop two-pass assembly and acknowledges at the native turn boundary", async (t) => {
-  // Seed a durable Board exactly like context.test.ts: one completed pending
-  // outcome for the driving parent plus one foreign-parent outcome.
-  const temporaryDirectory = await fs.mkdtemp(join(tmpdir(), "omagents-dsh-agent-loop-boundary-"))
-  const filePath = join(temporaryDirectory, "job-board.json")
-  const seed = createBoard()
-  const seeded = seed.registerLaunch(launch({ description: "Recovered parent outcome" }))
-  seed.markTerminal(seeded.id, { state: "completed", resultSummary: "Recovered result" })
-  const otherParent = seed.registerLaunch(
+  // Seed one completed pending outcome for the driving parent plus one
+  // foreign-parent outcome in the same kind of in-memory Board used by the Host.
+  const board = createBoard()
+  const seeded = board.registerLaunch(launch({ description: "Recovered parent outcome" }))
+  board.markTerminal(seeded.id, { state: "completed", resultSummary: "Recovered result" })
+  const otherParent = board.registerLaunch(
     launch({
       hostTaskId: "boundary-child-other",
       parentSessionId: "parent-2",
       description: "Other recovered parent outcome",
     })
   )
-  seed.markTerminal(otherParent.id, { state: "completed", resultSummary: "Other result" })
-  const seedStore = new JsonJobStore({ filePath })
-  await seedStore.save({ version: 1, revision: seed.revision, jobs: seed.list() })
-  await seedStore.close()
-
-  const board = await JobBoard.open({
-    store: new JsonJobStore({ filePath }),
-    profileId: "default",
-  })
+  board.markTerminal(otherParent.id, { state: "completed", resultSummary: "Other result" })
   const recovered = board.get(seeded.id)
   const isolated = board.get(otherParent.id)
   assert.equal(recovered.executionState, "completed")
@@ -175,7 +161,6 @@ test("a recovered outcome survives the real AgentLoop two-pass assembly and ackn
     disposeContext()
     await board.close()
     await root.fiber.dispose()
-    await fs.rm(temporaryDirectory, { recursive: true, force: true })
   })
 
   // Turn 1: the loop assembles in preStep, refreshes context in step, commits

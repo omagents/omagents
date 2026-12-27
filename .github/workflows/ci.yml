@@ -194,10 +194,8 @@ jobs:
         run: |
           for round in 1 2 3 4 5; do
             echo "::group::concurrency stress round ${round}"
-            node --test packages/core/test/board-service-lock-race.test.js
-            node --test packages/core/test/board-service.test.js
-            node --test packages/core/test/board-service-multiprocess.test.js
-            node --test packages/core/test/profile-ownership.test.js
+            node --test packages/pi/test/session-board.test.js
+            node --test packages/pi/test/board.test.js
             node --test packages/core/test/launch-idempotency.test.js
             echo "::endgroup::"
           done

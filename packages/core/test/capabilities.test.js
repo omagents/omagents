@@ -309,7 +309,14 @@ test("unknown or unproven host versions keep every operation unknown", () => {
 })
 
 test("runtime evidence decides cancellation, continuation and input", () => {
-  const piGroup = resolved({ evidence: { os: { "process-group": true } } })
+  const piGroup = resolved({
+    evidence: {
+      os: { "process-group": true },
+      activation: { tools: true },
+      ownership: "owned",
+      board: { status: "durable", writable: true, artifacts: true },
+    },
+  })
   assert.equal(status(piGroup, "cancel"), "supported")
   assert.equal(assertCapability(piGroup, "cancel").status, "supported")
 
@@ -327,8 +334,8 @@ test("runtime evidence decides cancellation, continuation and input", () => {
   })
   assert.equal(status(piNegative, "cancel"), "unsupported")
 
-  // A host that is a one-shot child session never claims continuation/input.
-  assert.equal(status(piGroup, "continuation"), "unsupported")
+  // Durable attempts support continuation; mid-process input stays unavailable.
+  assert.equal(status(piGroup, "continuation"), "supported")
   assert.equal(status(piGroup, "input"), "unsupported")
 
   const opencodeFollowup = resolveHostCapabilities({
@@ -590,8 +597,8 @@ test("capability diagnostics are sanitized and never echo evidence values", () =
   )
   assert.deepEqual(
     supportedDiagnostics.map((diagnostic) => diagnostic.code),
-    ["ERR_CAPABILITY_UNSUPPORTED", "ERR_CAPABILITY_UNSUPPORTED"],
-    "only the one-shot child session limits remain refused"
+    ["ERR_CAPABILITY_UNSUPPORTED"],
+    "only mid-process input remains refused"
   )
 
   // Evidence never leaks back out of the resolved projection.

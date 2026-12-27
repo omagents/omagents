@@ -1,13 +1,6 @@
 import fs from "node:fs"
 
-import { stopBoardService } from "@omagents/core"
-
-/**
- * Delete a temporary Pi profile. A Pi config directory *is* the service
- * profile, so a service that is still alive owns the files underneath it:
- * Windows refuses to delete them with EPERM until the service stops.
- */
+/** Delete a temporary Pi profile after its resources have been closed. */
 export async function removePiTempProfile(directory) {
-  await stopBoardService({ profileRoot: directory }).catch(() => {})
-  fs.rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+  fs.rmSync(directory, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 })
 }

@@ -5,7 +5,6 @@ import path from "node:path"
 import { test } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 
-import { BOARD_SERVICE_PROTOCOL } from "../src/board-service/index.js"
 import * as doctor from "../hooks/doctor.js"
 
 const {
@@ -16,7 +15,6 @@ const {
   normalizeMcpServerDefinition,
   redact,
   redactText,
-  repairDoctor,
   runBoundedProcess,
   runDoctor,
   runDoctorCli,
@@ -353,7 +351,7 @@ test("doctor health and output never leak diagnostic paths, URIs, or secrets", a
   }
 })
 
-test("repair is a separately confirmed native action", async () => {
+test("doctor remains read-only and exposes no repair action", async () => {
   let calls = 0
   const adapter = adapterFixture({
     repair: () => {
@@ -361,13 +359,9 @@ test("repair is a separately confirmed native action", async () => {
       return { status: "pass", evidence: { repaired: ["registration"] } }
     },
   })
-
-  await assert.rejects(() => runDoctor(adapter, { repair: true }), /separate/)
-  await assert.rejects(() => repairDoctor(adapter), /confirm/)
+  await runDoctor(adapter)
   assert.equal(calls, 0)
-  const result = await repairDoctor(adapter, { confirm: true })
-  assert.equal(calls, 1)
-  assert.equal(result.action, "repair")
+  assert.equal(typeof doctor.repairDoctor, "undefined")
 })
 
 test("MCP route sanitization does not require a server connection", () => {
@@ -501,19 +495,7 @@ test("Windows process-tree cleanup awaits graceful and forced fixed-argv taskkil
   assert.ok(calls.every(({ options }) => options.shell === false))
 })
 
-function emptySnapshot() {
-  return {
-    version: 2,
-    revision: 0,
-    jobs: [],
-    parents: [],
-    deliveries: [],
-    checkpoints: [],
-    tombstones: [],
-  }
-}
-
-test("Board probing validates Core snapshots and rejects null or schema-invalid data", (t) => {
+test("doctor validates legacy snapshots and Session event logs without repair", (t) => {
   const root = temporaryDirectory(t)
   const boardPath = path.join(root, "board.json")
   const probe = createFileBoardProbe({ filePath: boardPath })
@@ -521,166 +503,35 @@ test("Board probing validates Core snapshots and rejects null or schema-invalid 
   fs.writeFileSync(boardPath, "null\n")
   const nullBoard = probe()
   assert.equal(nullBoard.status, "fail")
-  assert.equal(nullBoard.evidence.persistence.errorStage, "schema")
+  assert.equal(nullBoard.evidence.validJson, false)
 
-  fs.writeFileSync(boardPath, "{}\n")
-  const invalidBoard = probe()
-  assert.equal(invalidBoard.status, "fail")
-  assert.equal(invalidBoard.evidence.persistence.errorStage, "schema")
-  assert.equal(invalidBoard.evidence.persistence.validJson, true)
-  assert.equal(invalidBoard.evidence.persistence.schemaValid, false)
-
-  fs.writeFileSync(boardPath, JSON.stringify(emptySnapshot()))
+  fs.writeFileSync(
+    boardPath,
+    JSON.stringify({
+      version: 2,
+      revision: 0,
+      jobs: [],
+      parents: [],
+      deliveries: [],
+      checkpoints: [],
+      tombstones: [],
+    })
+  )
   assert.equal(probe().status, "pass")
+  assert.equal(probe().evidence.schemaValid, true)
+
+  const eventPath = path.join(root, "board.jsonl")
+  const eventProbe = createFileBoardProbe({ filePath: eventPath })
+  fs.writeFileSync(eventPath, `${JSON.stringify({ v: 1, event: "launched" })}\n`)
+  assert.equal(eventProbe().status, "pass")
+  fs.writeFileSync(eventPath, "not-json\n")
+  assert.equal(eventProbe().status, "fail")
+  assert.equal(eventProbe().evidence.validJson, false)
+
+  const missing = createFileBoardProbe({ filePath: path.join(root, "missing.jsonl") })()
+  assert.equal(missing.status, "unavailable")
+  assert.equal(missing.remediation.includes("no repair flow is required"), true)
 })
-
-test("Board and lock inspection distinguish absent, stat, read, parse, and schema failures", (t) => {
-  const root = temporaryDirectory(t)
-  const boardPath = path.join(root, "board.json")
-  const lockPath = path.join(root, "board.lock")
-  const probe = createFileBoardProbe({ filePath: boardPath, lockPath, hostname: "fixture-host" })
-
-  assert.equal(probe().status, "unavailable")
-  assert.equal(probe().evidence.persistence.errorStage, undefined)
-
-  fs.writeFileSync(boardPath, "not-json\n")
-  assert.equal(probe().evidence.persistence.errorStage, "parse")
-
-  fs.mkdirSync(lockPath)
-  fs.writeFileSync(boardPath, JSON.stringify(emptySnapshot()))
-  const readFailure = probe()
-  assert.equal(readFailure.status, "fail")
-  assert.equal(readFailure.evidence.ownership.errorStage, "read")
-
-  fs.rmSync(lockPath, { recursive: true })
-  fs.writeFileSync(lockPath, "{}\n")
-  let livenessCalls = 0
-  const invalidLock = createFileBoardProbe({
-    filePath: boardPath,
-    lockPath,
-    hostname: "fixture-host",
-    processAlive: () => {
-      livenessCalls += 1
-      return false
-    },
-  })()
-  assert.equal(invalidLock.status, "fail")
-  assert.equal(invalidLock.evidence.ownership.errorStage, "schema")
-  assert.equal(livenessCalls, 0)
-
-  fs.writeFileSync(
-    lockPath,
-    JSON.stringify({ pid: 1234, hostname: "fixture-host", acquiredAt: "2026-01-01T00:00:00Z" })
-  )
-  const notHeld = createFileBoardProbe({
-    filePath: boardPath,
-    lockPath,
-    hostname: "fixture-host",
-    processAlive: () => false,
-  })()
-  assert.equal(notHeld.status, "pass")
-  assert.equal(notHeld.evidence.ownership.status, "not_held")
-
-  const denied = createFileBoardProbe({
-    filePath: path.join(root, "denied.json"),
-    fileSystem: {
-      statSync() {
-        const error = new Error("denied")
-        error.code = "EACCES"
-        throw error
-      },
-    },
-  })()
-  assert.equal(denied.status, "fail")
-  assert.equal(denied.evidence.persistence.errorStage, "stat")
-  assert.equal(denied.evidence.persistence.errorCode, "EACCES")
-})
-
-test("Board probe reports Board Service recovery evidence and stale tenure", (t) => {
-  const root = temporaryDirectory(t)
-  const boardDirectory = path.join(root, "omagents")
-  const boardPath = path.join(boardDirectory, "job-board.json")
-  const lifecyclePath = path.join(boardDirectory, "board-service", "lifecycle.json")
-  const tenureDirectory = path.join(boardDirectory, "profile-tenure")
-  fs.mkdirSync(boardDirectory, { recursive: true })
-  fs.writeFileSync(boardPath, JSON.stringify(emptySnapshot()))
-  const probe = (options = {}) =>
-    createFileBoardProbe({ filePath: boardPath, hostname: "fixture-host", ...options })()
-  const lifecycle = (overrides = {}) =>
-    JSON.stringify({
-      schemaVersion: 1,
-      protocol: BOARD_SERVICE_PROTOCOL,
-      profileId: "profile-fixture",
-      serviceId: "service-fixture",
-      pid: 4242,
-      state: "running",
-      ...overrides,
-    })
-
-  const bare = probe()
-  assert.equal(bare.status, "pass")
-  assert.equal(bare.evidence.service.recovery.requiresReconciliation, false)
-  assert.equal(bare.evidence.service.tenure.status, "free")
-
-  fs.mkdirSync(path.dirname(lifecyclePath), { recursive: true })
-  fs.writeFileSync(lifecyclePath, lifecycle())
-  const running = probe({ processAlive: () => true })
-  assert.equal(running.status, "pass", "a live service generation is not crash evidence")
-  assert.equal(running.evidence.service.lifecycle.state, "running")
-
-  const crashed = probe({ processAlive: () => false })
-  assert.equal(crashed.status, "fail")
-  assert.equal(crashed.evidence.service.recovery.status, "unknown")
-  assert.equal(crashed.evidence.service.recovery.requiresReconciliation, true)
-  assert.match(crashed.remediation, /--repair --yes/)
-
-  fs.writeFileSync(
-    lifecyclePath,
-    lifecycle({
-      state: "running",
-      recovery: {
-        status: "unknown",
-        effects: "unknown",
-        code: "BOARD_SERVICE_CRASH_UNKNOWN",
-        requiresReconciliation: true,
-      },
-    })
-  )
-  assert.equal(
-    probe({ processAlive: () => true }).evidence.service.recovery.requiresReconciliation,
-    true,
-    "a recovery-required generation stays blocked while it runs"
-  )
-
-  fs.writeFileSync(lifecyclePath, lifecycle({ state: "stopped" }))
-  assert.equal(probe({ processAlive: () => true }).status, "pass")
-  fs.mkdirSync(tenureDirectory, { recursive: true })
-  fs.writeFileSync(
-    path.join(tenureDirectory, "owner.json"),
-    JSON.stringify({
-      schemaVersion: 1,
-      protocol: "omagents-profile-tenure-v1",
-      pid: 5151,
-      hostname: "fixture-host",
-      acquiredAt: "2026-01-01T00:00:00.000Z",
-      token: "tenure-token",
-    })
-  )
-  const staleTenure = probe({ processAlive: () => false })
-  assert.equal(staleTenure.status, "fail")
-  assert.equal(staleTenure.evidence.service.tenure.status, "stale")
-  assert.match(staleTenure.remediation, /--repair --yes/)
-  const liveTenure = probe({ processAlive: () => true })
-  assert.equal(liveTenure.status, "pass", "a live tenure is the normal durable writer")
-  assert.equal(liveTenure.evidence.service.tenure.status, "held")
-
-  fs.rmSync(path.join(tenureDirectory, "owner.json"))
-  const missingOwner = probe()
-  assert.equal(missingOwner.status, "fail")
-  assert.equal(missingOwner.evidence.service.tenure.status, "unreadable")
-  assert.equal(missingOwner.evidence.service.tenure.reason, "owner_missing")
-})
-
 test("redaction covers normalized credentials, header maps, assignments, and URL queries", () => {
   const values = {
     sessionToken: "session-not-in-env",

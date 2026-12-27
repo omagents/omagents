@@ -1,8 +1,8 @@
-import { repairDoctor, runDoctor } from "./engine.js"
+import { runDoctor } from "./engine.js"
 import { sanitizePublicText } from "../public-error.js"
 
 export const DOCTOR_CLI_USAGE =
-  "Options: --json --deep --online --subagents --timeout-ms <ms> --repair --yes --help --version"
+  "Options: --json --deep --online --subagents --timeout-ms <ms> --help --version"
 
 function valueFor(argv, index, option) {
   const argument = argv[index]
@@ -20,8 +20,6 @@ export function parseDoctorArgs(argv, { allowRuntimeHealth = false } = {}) {
     deep: false,
     online: false,
     subagents: false,
-    repair: false,
-    confirm: false,
     help: false,
     version: false,
     timeoutMs: 5000,
@@ -36,8 +34,6 @@ export function parseDoctorArgs(argv, { allowRuntimeHealth = false } = {}) {
     else if (argument === "--deep") options.deep = true
     else if (argument === "--online") options.online = true
     else if (argument === "--subagents") options.subagents = true
-    else if (argument === "--repair") options.repair = true
-    else if (argument === "--yes") options.confirm = true
     else if (argument === "--timeout-ms" || argument.startsWith("--timeout-ms=")) {
       const { value, consumed } = valueFor(argv, index, "--timeout-ms")
       options.timeoutMs = Number(value)
@@ -54,7 +50,6 @@ export function parseDoctorArgs(argv, { allowRuntimeHealth = false } = {}) {
   if (!Number.isInteger(options.timeoutMs) || options.timeoutMs <= 0) {
     throw new TypeError("--timeout-ms must be a positive integer")
   }
-  if (options.confirm && !options.repair) throw new TypeError("--yes is valid only with --repair")
   if (unknown.length) throw new TypeError(`Unknown or unexpected arguments: ${unknown.join(" ")}`)
   return options
 }
@@ -101,19 +96,13 @@ export async function runDoctorCli({
   }
   try {
     const adapter = await createAdapter(options)
-    const report = options.repair
-      ? await repairDoctor(adapter, {
-          confirm: options.confirm,
-          signal: controller.signal,
-          timeoutMs: options.timeoutMs,
-        })
-      : await runDoctor(adapter, {
-          deep: options.deep,
-          online: options.online,
-          subagents: options.subagents,
-          signal: controller.signal,
-          timeoutMs: options.timeoutMs,
-        })
+    const report = await runDoctor(adapter, {
+      deep: options.deep,
+      online: options.online,
+      subagents: options.subagents,
+      signal: controller.signal,
+      timeoutMs: options.timeoutMs,
+    })
     stdout(`${JSON.stringify(report, null, 2)}\n`)
     if (controller.signal.aborted) return 130
     return report.checks.some((check) => check.status === "fail") || report.diagnostics.length > 0

@@ -53,8 +53,16 @@ export function resolvePiInvocation({
   return { command: "pi", prefixArgs: [] }
 }
 
-export function buildChildArgs({ prompt, model, thinking } = {}) {
-  const args = ["--mode", "json", "-p", "--no-session"]
+export function buildChildArgs({ prompt, model, thinking, session } = {}) {
+  const args = ["--mode", "json", "-p"]
+  if (!session) args.push("--no-session")
+  if (session?.mode === "fresh") {
+    args.push("--session-dir", session.sessionDir, "--session-id", session.sessionId)
+  } else if (session?.mode === "resume") {
+    args.push("--session-dir", session.sessionDir, "--session", session.sessionFile)
+  } else if (session) {
+    throw new TypeError(`Unsupported child session mode: ${session.mode}`)
+  }
 
   const modelSpec =
     typeof model === "string"
@@ -165,8 +173,11 @@ export function createChildRunner({
       thinking,
       onEvent,
       onExit,
+      onSpawn,
       onReaping,
+      onReapingClosed,
       transcript,
+      session,
     } = {}) {
       const transcriptCall = (name, ...args) => {
         try {
@@ -267,6 +278,22 @@ export function createChildRunner({
       }
 
       function onRecord(record) {
+        if (session && !state.sessionValidated) {
+          state.sessionValidated = true
+          if (record?.type !== "session" || record.id !== session.sessionId) {
+            state.intent ??= "output"
+            emitTerminal({
+              state: "failed",
+              error: {
+                code: "SESSION_ID_MISMATCH",
+                message: `Child session header ${record?.id ?? "missing"} does not match ${session.sessionId}`,
+              },
+            })
+            startDrain()
+            requestTerminate()
+            return
+          }
+        }
         transcriptCall("record", record)
         if (record?.type !== "message_end") return
         onEvent?.(record)
@@ -420,6 +447,17 @@ export function createChildRunner({
           onReaping?.(buildReaping(overrides))
         } catch {
           // Evidence reporting never changes settlement.
+        }
+      }
+
+      let reapingClosed = false
+      function closeReaping() {
+        if (reapingClosed) return
+        reapingClosed = true
+        try {
+          onReapingClosed?.({ direct: state.direct ?? "unknown", reaping: buildReaping() })
+        } catch {
+          // Closing evidence never changes settlement.
         }
       }
 
@@ -727,6 +765,7 @@ export function createChildRunner({
         }
         if (!state.cleanSettle) handle?.disconnect?.()
         emitReaping()
+        closeReaping()
       }
 
       async function failPreCreation(error) {
@@ -764,6 +803,7 @@ export function createChildRunner({
           emitReaping()
         }
         handle?.disconnect?.()
+        closeReaping()
       }
 
       function onSpawnError(error) {
@@ -882,12 +922,13 @@ export function createChildRunner({
       try {
         handle = processSupervisor.start({
           command: invocation.command,
-          args: [...invocation.prefixArgs, ...buildChildArgs({ prompt, model, thinking })],
+          args: [...invocation.prefixArgs, ...buildChildArgs({ prompt, model, thinking, session })],
           cwd,
           env: { ...childEnvironment.env, OMAGENTS_PI_ROLE: "subagent" },
           onSpawn: ({ pid }) => {
             state.spawnReported = true
             state.childPid = pid
+            onSpawn?.({ pid })
             emitReaping()
           },
           onSpawnError,
@@ -922,7 +963,10 @@ export function createChildRunner({
           void Promise.all([
             stdoutParser.abort({ discard: true }),
             stderrParser.abort({ discard: true }),
-          ]).finally(() => emitReaping())
+          ]).finally(() => {
+            emitReaping()
+            closeReaping()
+          })
         }
         emitTerminal({
           state: "failed",
@@ -1023,6 +1067,9 @@ export function createChildRunner({
       }
 
       return {
+        get pid() {
+          return state.childPid
+        },
         cancellationSupported: handle?.cancellationSupported !== false,
         cancel,
         settle: async () => {

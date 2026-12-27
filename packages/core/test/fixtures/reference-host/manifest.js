@@ -76,6 +76,8 @@ export const REFERENCE_HOST_MANIFEST = {
       },
     },
     unsupported: {
+      message: "The reference adapter has no continuation or follow-up channel.",
+      fork: "The reference adapter has no parent-session fork primitive.",
       research: "The reference adapter cannot prove a durable pre-start research barrier.",
       transcript: "The reference adapter has no normalized transcript surface.",
       "human-view": "The reference adapter has no human Job Board command.",

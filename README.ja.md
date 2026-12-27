@@ -38,16 +38,16 @@ npx @omagents/omagents-pi
 
 インストール後にホストを再起動してください。`@omagents/core`は依存関係として自動的にインストールされるため、**pluginとして別途インストールしないでください**。現在のリリース候補では、5つのパッケージすべてが**0.27.0**に揃っています。
 
-Pythonを使用するskillsには、PATH上のPython 3.11+が必要です。DSHにはNode.js `^24.22.3 || >=26.13.1`とDSH `>=0.3.0-rc.4 <0.3.1-0`が必要です。PiにはPi `>=1.10.0 <2`が必要です。プロファイルごとのBoard ServiceはホストのNode.js/Bunランタイム上で動作し、Piのようなパッケージ化されたBunホストは内蔵Bun（`BUN_BE_BUN=1`）を使うため、共有BoardのためにNode.jsやBunを別途インストールする必要はありません。
+Pythonを使用するskillsには、PATH上のPython 3.11+が必要です。DSHにはNode.js `^24.22.3 || >=26.13.1`とDSH `>=0.3.0-rc.4 <0.3.1-0`が必要です。PiにはPi `>=1.10.0 <2`が必要です。profileごとのBoard Serviceや独立したBoardランタイムはありません。OpenCodeとDSHはプロセス内Boardを使い、Piはホストプロセス内で各parent Sessionのイベントを書き込みます。
 
 ## サポートマトリクス
 
 | ホストまたは役割                           | パッケージ                 | インストール                                          | Skills                               | バックグラウンド実行と復旧                                                                                                              | 管理サーフェス                                                                    |
 | :----------------------------------------- | :------------------------- | :---------------------------------------------------- | :----------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------- |
-| **OpenCode 1.xおよびOpenCode 2.x**         | `@omagents/omagents`       | `npx @omagents/omagents`                              | **31**：OmAgents 16 + Superpowers 15 | V1は`task(background: true)`、V2は常にバックグラウンドで実行されるネイティブ`subagent(...)`を使用。永続Core Job Board、完了配信、復旧。 | `/ps`、`parallel_status`、`cancel_task`、親コンテキストへの結果、OpenCode TUI状態 |
+| **OpenCode 1.xおよびOpenCode 2.x**         | `@omagents/omagents`       | `npx @omagents/omagents`                              | **31**：OmAgents 16 + Superpowers 15 | V1は`task(background: true)`、V2は常にバックグラウンドで実行されるネイティブ`subagent(...)`を使用。プロセス内Core Job Board、完了配信、復旧。 | `/ps`、`parallel_status`、`cancel_task`、親コンテキストへの結果、OpenCode TUI状態 |
 | **Codex**                                  | `@omagents/omagents-codex` | `npx @omagents/omagents-codex`                        | **31**：OmAgents 16 + Superpowers 15 | Codexネイティブsubagents。OpenCode並列エンジンとDSH Web Job Boardはインストールされません。                                             | Codexネイティブインターフェースとskills                                           |
-| **DeepSeek Harness (DSH)**                 | `@omagents/omagents-dsh`   | `dsh plugin --profile web add @omagents/omagents-dsh` | **31**：OmAgents 16 + Superpowers 15 | ネイティブ非同期`subagent`ライフサイクル、永続`job-board.json`、キャンセル、復旧、`/ps`、`parallel_status`、`cancel_task`               | 認可されたRemote `watchJobs`ストリームとネイティブReact Web Job Board             |
-| **Pi**                                     | `@omagents/omagents-pi`    | `npx @omagents/omagents-pi`                           | **31**：OmAgents 16 + Superpowers 15 | 共有Core Job Boardを使う実際のバックグラウンド`pi`子session。`job-board.json`に永続化し、キャンセルと再起動復旧に対応                   | `/ps`、`parallel_status`、`cancel_task`、親コンテキストへの結果                   |
+| **DeepSeek Harness (DSH)**                 | `@omagents/omagents-dsh`   | `dsh plugin --profile web add @omagents/omagents-dsh` | **31**：OmAgents 16 + Superpowers 15 | ネイティブ非同期`subagent`ライフサイクル、プロセス内Board、キャンセル、復旧、`/ps`、`parallel_status`、`cancel_task`               | 認可されたRemote `watchJobs`ストリームとネイティブReact Web Job Board             |
+| **Pi**                                     | `@omagents/omagents-pi`    | `npx @omagents/omagents-pi`                           | **31**：OmAgents 16 + Superpowers 15 | Session-local Core Job Boardを使う実際のバックグラウンド`pi`子session。`sessions/<parentSessionId>/board.jsonl`に永続化し、キャンセルと再起動復旧に対応                   | `/ps`、`parallel_status`、`cancel_task`、親コンテキストへの結果                   |
 | **共有ライブラリ（ホストpluginではない）** | `@omagents/core`           | 自動依存関係。ユーザーによる個別インストール不要      | 共有skill定義とSuperpowersアセット   | ホスト非依存の実行状態、永続化、MCP解決、researchアセット、Python環境                                                                   | スタンドアロンUIなし                                                              |
 
 各ホストパッケージは、揃ったバージョンのCoreだけに依存し、他のホストパッケージには依存しません。
@@ -97,7 +97,7 @@ OpenCode、DSH、Piは、コンパクトなガイド付きルーティングと�
 - **MCPツール：**組み込みserverは各ホストのネイティブMCPサポートを通じて登録されます。DSHは大規模なカタログ（`agentmemory`、`github`）を`on-demand`として扱うため、`mcp__<server>__load_tools`が呼ばれるまでそのschemaはどのagentのツールリストにも含まれません。小規模でresearchに重要なserverはeagerのままです。Piは同じカタログを`mcp__<server>__<tool>`として公開し、server単位の`exposure`（大規模な2つのカタログは`deferred`、それ以外は`direct`）を宣言します。
 - **Python：**自動で入るのは`jinja2`だけですが、provisionのタイミングはホストごとに異なります。OpenCode V2ではplugin setup時に永続baseのprovisionをノンブロッキングで開始し、V1では`session.created`でprovisionを実行し、DSHは選択されたskill本文がbase interpreterを参照するまで待ち、Piは`session_start`で最初のsessionをブロックせずに開始します。Codexは生成されたSessionStart provisioning hookを使用します。project overlayはprojectが必要としたときだけ作成されます。
 - **ルーティング契約：**OpenCode、DSH、PiはproviderリクエストごとにコンパクトなSuperpowersとOmAgentsの契約を注入します。完全なskill本文を埋め込まず、必須のワークフローも課さずに、適切なツールとskillへのガイド付きルーティングを提供します。ネイティブツールの直接使用がデフォルトです。Piで上流のSuperpowersと共存する場合、OmAgentsは安定した上流マーカーを保持して上流を譲らせ、上流が先に実行された場合はレガシーな完全bootstrapを削除してからコンパクトな契約を挿入します。マーカーだけでOmAgentsをスキップするのではなく、重複するガイダンスを置き換えて統一します。
-- **並行委譲：**Coreポリシーは、ファイルごとに機械的に分割するのではなく、有用で準備の整った独立した問題領域を見極め、冗長な偵察を避け、同形の小さな編集をまとめ、完全なowner briefとリスクに基づく検証を要求します。Piの子タスクは呼び出し側のモデルと思考レベルを継承し、follow-upは以前の結果と正確なフィードバックを持つ新しいone-shot子タスクで行い、依存関係または統合のバリアでjoinします。
+- **並行委譲：**Coreポリシーは、ファイルごとに機械的に分割するのではなく、有用で準備の整った独立した問題領域を見極め、冗長な偵察を避け、同形の小さな編集をまとめ、完全なowner briefとリスクに基づく検証を要求します。Piの子タスクは呼び出し側のモデルと思考レベルを継承し、follow-upは同じlaneの永続セッションで新しいattemptとして行い、アイドル時は再開、実行中はキューし、依存関係または統合のバリアでjoinします。
 - **Pi Job Board：**`subagent`は実際の`pi`子プロセスを起動し、Job Board IDを即座に返します。終端結果は一度だけ`injected`として注入されます。Piにはacknowledgement境界がないため、OmAgentsが`acknowledged`を主張することはありません。
 
 ## 言語に中立なスキルルーティング
@@ -116,7 +116,7 @@ OpenCode、DSH、Piは、コンパクトなガイド付きルーティングと�
 | **Superpowers**             | Brainstorming、TDD、体系的debugging、plan、code review、worktree、検証                                                                 |
 | **Deep Research**           | 厳密な予算の`auto`/`quick`/`standard`/`deep`モード、leaseによる安全な再開、ソース裏付けのある証拠、決定論的audit、Jinja2レポート       |
 | **Parallel Execution**      | OpenCode、DSH、Piで共有Core実行モデルを使うホストネイティブbackground agents                                                           |
-| **Durable Job Board**       | profileごとに単一writer、スコープ付き`read_artifact`アクセス、typed result同一性、明示的なrecovery/unsupported状態                     |
+| **Durable Job Board**       | Session/プロセス内の所有権、スコープ付き`read_artifact`アクセス、typed result同一性、明示的なinterrupted/unsupported状態                     |
 | **DSH Web Job Board**       | ネイティブReactのフィルター、詳細、通知状態、確認付きキャンセル、再接続、health表示                                                    |
 | **Pi Background Subagents** | 実際の`pi`子プロセス、即時のJob Board ID、キャンセル昇格、再起動照合                                                                   |
 | **組み込みMCPs**            | agentmemory、codegraph、context7、websearch/keenable/youdotcom、github/grep_app                                                        |
@@ -168,19 +168,7 @@ Piは信頼済みresearch経路をネイティブツールとしても公開し�
 
 ### Boardの所有権とスコープ付き結果
 
-永続profile Boardのownerは常に1つで、Core tenureディレクトリとして取得します。tenureを取得したruntimeが永続ライターです。profileごとのBoard Serviceがそのtenureを保持し、OpenCode・DSH・Piの唯一の永続ライターであるため、同じprofile上のすべてのホストプロセスがリビジョン付きRPCミラーを通じて同じ永続Boardを読み書きします。DSHはプロセス内のprofileパスごとに参照カウント付きsingletonを1つ使うため、2番目のloaderは競合せず同じBoardに参加します。serviceが起動できない、またはprofileを所有できない場合、OpenCodeとDSHはfail closedで動作します。永続的に見えるホストローカルBoardを作らず、永続化healthで劣化を報告し、BoardとRemoteの操作を利用不可にします。Piは自身のunkeyed child用にインスタンスローカルの非永続Boardだけを保持し、有界のinline結果を返します。共有Boardへの書き込み、共有artifactの書き込みやGC、keyed/research作業の開始は行いません。クラッシュ、ownerファイルが読めない場合、所有権が不明な場合は、永続状態は読み取り専用の`recovery_required`になります。このrolloutには自動のstale lock/tenure回復はありません。回復には、すべての可能性のあるwriterが停止したことをoperatorが確認したメンテナンスウィンドウでtenureを明示的にクリアする必要があります。すべてのホストが停止している状態で、ホストのdoctorの`--repair --yes`（Coreの`recoverBoardServiceProfile()`）がBoard Serviceのクラッシュ証跡をアーカイブしてstale tenureをクリアし、稼働中のserviceがprofileを保持している場合は`ERR_BOARD_SERVICE_RECOVERY_BUSY`を返します。serviceがまずPiの従来`job-board.lock`を取得し、次に同じ`profile-tenure`ディレクトリを取得して両方を逆順に解放します。従来lockだけを削除してもtenure失敗後の永続性は回復しません。混在バージョンの同時writerはどのホストでもサポートされません。
-
-結果は不透明IDでartifactを参照でき、OpenCode・DSH・Piでは`read_artifact`で読み取ります。offsetはバイト単位で、1回の呼び出しは最大64 KiB、呼び出しごとにjob scopeを再確認し、存在しないIDとscope外のIDは同じnot-foundを返します。typed resultはcontent hashで識別されるため、同じsummaryで異なるpayloadは再配信され、従来のsummaryが上書きすることはありません。終端状態はプロセスツリーの回収を証明しません。Piは直接leaderの証拠を記録し、descendantの状態は`unknown`のままです。
-
-### コードインテリジェンス（LSP）
-
-すべてのホストが同じCore LSPエンジンを共有します。OpenCode・DSH・Piではネイティブの`lsp`ツール、Codexでは`mcp__lsp__lsp`です。`diagnostics`、`definition`、`type_definition`、`implementation`、`references`、`hover`、`symbols`、`status`、`capabilities`、`reload`に加え、プレビュー優先の編集アクション`format`、`rename`、`rename_file`、`code_actions`と、永続トランザクションの`recovery`検査を提供します。リクエストがprincipal・root・grantを運ぶことはなく、権限は常にホストのセッションに由来します。
-
-サーバーは`~/.omagents/lsp.json`（ユーザー）または`<project>/.omagents/lsp.json`（信頼済みプロジェクトのみ、承認済みコマンドが必要）で設定します。検証済みのTypeScript 6.0.x／7.1.xレイアウトは自動検出されます。言語サーバー自体は常にユーザーが導入するもので自動ダウンロードは行わず、サーバーが解決できないワークスペースにはツールもプロセスも存在しません。読み取りはワークスペース内に限定され、結果確定時に再ハッシュされるため、古い結果は捏造されず報告されます。
-
-書き込みアクションは必ずapply token付きのプレビューを返します。実際の適用には、そのプレビューに厳密に束縛されたホスト発行のgrantと、ホストが証明できる安全な変更能力の両方が必要です。どちらかが欠ける場合、apply・rollback・recoveryはワークスペースに触れず`unsupported`を返し、パスベースのフォールバックは存在しません。
-
-登録、`status`、`capabilities`はサーバーが解決できる場所で利用できます。ワークスペース文書を読み取りまたは再ハッシュする必要があるアクション——ナビゲーション、hover、symbols、診断検証、reload同期、すべての編集プレビューまたは適用——はdescriptor相対のsecure readを必要とし、JavaScriptエンジンはLinux（`/proc/self/fd`）でのみ提供します。macOSとWindowsではこれらのアクションはパスチェックにフォールバックせず`unsupported`を返します。編集の適用にはさらにLinux限定のsecure mutationプリミティブと帯域外grantが必要です。Codexはプラグインキャッシュへコピーされたstdio MCPサーバー経由で同じエンジンに接続し、「1つのstdio接続がちょうど1つのセッションに対応する」こととセッションロール・正規化されたワークスペースルートをホストが明示的に証明した場合にのみツールを公開します。既定のインストーラーはその証拠を提供しないため、ホストが提供するまでCodexはフェイルクローズドのままです。
+Boardの所有権はprofile全体ではなく、プロセスまたはparent Sessionごとに分離されます。OpenCode V2とDSHはプロセス内のインメモリCore `JobBoard`を使い、古いストレージが壊れていてもネイティブ`subagent`/`subagent_fork`を妨げません。DSH RemoteとReactのwire動作は維持されます。Piはparent Sessionごとのイベントを`<config-dir>/omagents/sessions/<parentSessionId>/board.jsonl`に保存し、子sessionとtranscriptsも同じSessionディレクトリに置きます。同じSessionを開いた2番目のライブPiプロセスは読み取り専用です。死んだロックや読み取れないロックは自動的に引き継ぎ、書き込めないconfigディレクトリでは永続continuationのないインメモリBoardを使います。起動時の照合はSession内でFail-Openです。ライブPIDのないjobは`interrupted`になり、終端jobがrunningに戻ることはなく、queued promptは再生されません。Board Service、profile tenure、`recovery_required`修復フロー、旧ファイルのオンライン移行はありません。Researchのrun-scoped sealed planと認可境界は維持されます。
 
 ## SkillsとMCP Servers
 
@@ -247,15 +235,19 @@ DSHパッケージは、skillsだけのpluginではなく、完全なHostとWeb 
 
 キャンセル要求の受理は、終了の確認ではありません。ローカル中断は子agentの**現在のturn**だけを停止し、その**descendantsは個別にキャンセルしない限り実行を継続**します。**External one-shot**の実行は完全に停止し、**再開できません**。UIで詳細を表示しても、モデル通知がacknowledgeされることはありません。
 
-再起動後、DSHは永続化されたjobsをホストの権威ある状態と照合します。**権威的に観測可能なアクティブな実行がない場合にのみ**、結果が見つからない、または読み取れないjobは`interrupted`になり、成功が偽装されることはありません。観測済みの**active external**実行は、**cold session-not-found**（コールド開始時のSession欠落）でもアクティブなまま維持され、中断と誤分類されません。Remoteアクセスは、アクティブなDSH profileと認可されたparent-session scopeによって制限されます。UI、キャンセル、復旧、認可、セキュリティ、トラブルシューティングについては、[DSHパッケージガイド](packages/dsh/README.md)と[Job Boardガイド](packages/dsh/docs/job-board.md)を参照してください。
+再起動後、DSHは空のプロセス内Boardから開始し、新しいruntimeだけを追跡します。runtime内ではアクティブなjobをホストの権威ある状態と照合します。**権威的に観測可能なアクティブな実行がない場合にのみ**、結果が見つからない、または読み取れないjobは`interrupted`になり、成功が偽装されることはありません。観測済みの**active external**実行は、**cold session-not-found**（コールド開始時のSession欠落）でもアクティブなまま維持され、中断と誤分類されません。Remoteアクセスは、アクティブなDSH profileと認可されたparent-session scopeによって制限されます。UI、キャンセル、復旧、認可、セキュリティ、トラブルシューティングについては、[DSHパッケージガイド](packages/dsh/README.md)と[Job Boardガイド](packages/dsh/docs/job-board.md)を参照してください。
 
 ## Pi Job Boardの動作
 
-Piパッケージは`subagent`、`subagent_log`、`wait_for_jobs`、`parallel_status`、`cancel_task`、`/ps`を登録します。各`subagent`呼び出しは`OMAGENTS_PI_ROLE=subagent`で独立した`pi`子プロセスを起動して即座に返るため、1つのassistantメッセージから複数のlaneを開始できます。レコードは`<config-dir>/omagents/job-board.json`に永続化されます。configディレクトリは`PI_CODING_AGENT_DIR`または`~/.pi/agent`です。また、有界で認可された子トランスクリプトを読む`subagent_log`を登録し、失敗ジョブのBoard noteと`wait_for_jobs`に短い失敗トレースを追加し、TUIエディタ上部に非モーダルのライブ活動を表示します。`/ps <jobRef>`でジョブを固定し、`/ps history <jobRef>`でトランスクリプトのオーバーレイを開きます。トランスクリプトは有界な派生artifact（生のstdout/stderr artifactが引き続き正本）で、ライブ活動は起動プロセス内に限られ、完了した信頼済み研究ジョブはトランスクリプトをメモリにのみ保持します。
+Piパッケージは`subagent`、`subagent_fork`、`send_message`、`subagent_log`、`wait_for_jobs`、`parallel_status`、`cancel_task`、`/ps`、`/agents`、`/send`を登録します。各`subagent`は`OMAGENTS_PI_ROLE=subagent`で独立した`pi`子プロセスを開始して即座に返るため、1つのassistantメッセージから複数のlaneを開始できます。レコードは`<config-dir>/omagents/sessions/<parentSessionId>/board.jsonl`に保存されます。configディレクトリは`PI_CODING_AGENT_DIR`または`~/.pi/agent`です。永続laneは独立したattemptで構成され、`send_message`はアイドルlaneを再開するか次のattemptをキューし、`subagent_fork`は親の完了したターンだけを継承します。ターン途中のsteeringはありません。子sessionは`omagents/sessions/<parentSessionId>/subagents/`に平文の機密データとして保存され、自動GCはありません。研究・degraded Boardは`pi --mode json -p --no-session`でcontinuation不可です。
 
-`wait_for_jobs`は現在のセッションのjobsを待機し、既定のタイムアウトは120000ミリ秒で、`settled`、`timeout`、`aborted`、`no-active`を返します。タイムアウトは子タスクの失敗ではありません。Boardの変化と15秒のheartbeatがpartial resultでツール行を更新しますが、それらは会話に入らず、結果本文は引き続きBoard noteで配信されます。待機を中止しても子プロセスはキャンセルされません。明示的なjoinに使うことも、TUIでターンを終了してwake-on-idleにワークフローの再開を任せることもできます。ネイティブの`agent_start`/`agent_settled`は、pending outcomesがあるアイドル状態のTUI親にだけ、重複しない軽量な`omagents-board-wakeup`を1件送ります。内容はエイリアスと状態だけで結果本文は含みません。busyまたは待機中の親は通常のBoard noteを使い、非TUIと起動時の照合では自動wakeしません。`sleep`ポーリングは常に禁止です。
+`subagent_log`は有界で認可された記録を読み、`/ps <job-id>`はlane詳細、`/ps history <job-id>`はtranscriptオーバーレイを開きます。pinモードはありません。アクティブlaneにはライブ活動を表示し、完了laneには最後のtoolと最終assistantメッセージを静的に表示してmarqueeを止めます。結果を親コンテキストへ注入した後、または主sessionの新しいturnで、終端行はエディタ上のwidgetから消えます。`/agents`と`/ps`には履歴が残ります。`wait_for_jobs`は既定120000ミリ秒で`settled`、`timeout`、`aborted`、`no-active`を返し、`sleep`ポーリングは禁止です。アイドルTUI親はwake-on-idleで完了を受け取れますが、Piにはacknowledgement境界がなく、結果は`injected`のままです。
 
-実際の子プロセスの結果が完了を決定し、無活動だけでタスクが完了になることはありません。子プロセスが明示的な`OMAGENTS_PI_TASK_TIMEOUT_MS`の期限（既定は1時間、出力があると再計時、0以下で無効）の間、出力を出さない場合は`CHILD_TIMEOUT`の失敗として記録されます。期限で`SIGTERM`を送り、5秒後に`SIGKILL`を送ります。キャンセルは`SIGTERM`を送り、5秒後に`SIGKILL`へ昇格し、子プロセスが終了するまで`cancelling`のままです。受理だけでは`cancelled`になりません。profile BoardはprofileごとのBoard Serviceが所有します。serviceがまず従来の`omagents/job-board.lock`を取得し、次にCoreの`omagents/profile-tenure`ディレクトリを取得し、両方を逆順に解放します。従来lockは所有者が消えた場合に引き継がれることがありますが、それだけでは永続性は回復しません。残存または読み取れないCore tenureがある場合、すべてのwriterが停止した静止メンテナンスウィンドウをoperatorが確認してtenureを明示的にクリアするまで、Boardは読み取り専用の`recovery_required`のままです。すべてのPiセッションが停止している状態で、`omagents-pi-doctor --repair --yes`がその明示的なメンテナンス操作を実行します。`job-board.lock`だけを削除しても回復ではありません。2つ目の稼働中Piプロセスは同じserviceに接続して永続Boardを共有します。serviceが起動できない、またはprofileを所有できない場合、Piは自分のjobだけをインスタンスローカルの非永続Boardで扱います。親の再起動は未完了jobを`interrupted`に照合します。OmAgentsは古いプロセスへ再接続したり、成功を推測したりしません。Piにはacknowledgement境界がないため、終端結果は一度だけ注入され`injected`のままです。`parallel_status`が権威ある完全な読み取り手段です。
+実際の子プロセス結果が完了を決定します。`OMAGENTS_PI_TASK_TIMEOUT_MS`は既定1時間で出力ごとに再計時し、タイムアウトは`CHILD_TIMEOUT`を記録して`SIGTERM`、5秒後に`SIGKILL`を送ります。キャンセルも`SIGTERM`から始め、子プロセスが終了するまで`cancelling`です。各parent Sessionはlive-PID `session.lock`を使い、2番目のライブプロセスは読み取り専用、死んだロックは自動引き継ぎです。再起動時に未完了でライブPIDのないjobは`interrupted`になり、queued promptは再生されません。`parallel_status`が権威ある完全な読み取り手段です。
+
+## Pi のセッションとファイル履歴
+
+Pi は `OMAGENTS_PI_FILE_HISTORY=1` で会話とファイルの統合遷移をオプトインできます。管理対象の `/tree`、`/fork`、`/clone`、`/resume` は会話位置と Git ワークツリー状態を同時に復元し、`/new` は新しいベースラインを記録します。ファイルのみの復元、`/rewind`、モデルツールはありません。スナップショットはワークツリーごとのプライベートな bare Git リポジトリ `<config-dir>/omagents/file-history/<workspace-id>/snapshot.git` に保存され、バインディングは隠し Pi custom entry と fork 系譜に保持されます。ユーザーリポジトリの HEAD、index、refs、stash、object database は変更されません。ストアには平文の機密性あるローカルデータが含まれ、バックアップではありません。遷移は TUI 確認が必要で、ヘッドレス復元、空でないファイル復元を伴う要約、クロスワークツリー resume、サブモジュール、未バインドの旧位置では fail closed になります。人間専用の `omagents-pi-history` CLI は dry-run 既定の到達可能性 GC（`--apply --yes` は全 Pi プロセス停止の確認が必要）、明示的な `forget`、recovery の inspect/accept/rollback を提供します。保持されたセッションや fork から参照されるスナップショットは、古いだけでは削除されません。
 
 ## アーキテクチャ
 

@@ -53,18 +53,7 @@ const CORE_DURABLE_MODULE_EXPORTS = {
   ],
   "src/job-board/checkpoint.js": ["buildCheckpoint", "checkpointShardKey", "validateCheckpoint"],
 }
-const OPENCODE_DURABLE_MODULE_EXPORTS = {
-  "src/durable-v2/checkpoint-adapter.js": ["createCheckpointAdapter"],
-  "src/durable-v2/controller.js": ["createDurableV2Controller"],
-  "src/durable-v2/host-port.js": ["assertCandidateHostPort"],
-  "src/durable-v2/instructions.js": ["DURABLE_V2_SYSTEM_PROMPT"],
-  "src/durable-v2/request-proof.js": [
-    "classifyCandidateFailure",
-    "hashRequestMessage",
-    "readCandidateRequestMessage",
-    "readSuccessfulPrimaryProof",
-  ],
-}
+const OPENCODE_DURABLE_MODULE_EXPORTS = {}
 function assertOpenCodePackageRootSurface(
   openCode,
   durableModules,
@@ -565,7 +554,7 @@ test("durable runtime dependency guard rejects nonliteral and unchecked loading"
   for (const [name, source] of fixtures) {
     await t.test(name, () => {
       assert.throws(
-        () => assertDurableRuntimeDependencies("src/durable-v2/fixture.js", source, "opencode"),
+        () => assertDurableRuntimeDependencies("src/parallel.js", source, "opencode"),
         /unchecked|non-runtime|must not depend/,
         `dependency guard accepted: ${source}`
       )
@@ -589,9 +578,7 @@ const instructions = await import("./instructions.js")
 const builtin = require("node:fs")
 void [fs, canonicalJson, JobBoard, documentation, template, instructions, builtin]
 `
-  assert.doesNotThrow(() =>
-    assertDurableRuntimeDependencies("src/durable-v2/fixture.js", source, "opencode")
-  )
+  assert.doesNotThrow(() => assertDurableRuntimeDependencies("src/parallel.js", source, "opencode"))
 })
 
 test("durable runtime dependency guard accepts template division and regex literals", () => {
@@ -600,12 +587,10 @@ test("durable runtime dependency guard accepts template division and regex liter
     "const quotient = empty / 2; const substitutedQuotient = template / 2; const pattern = /x/; " +
     'const instructions = await import("./instructions.js"); const builtin = require("node:fs"); ' +
     "void [quotient, substitutedQuotient, pattern, instructions, builtin]"
-  assert.doesNotThrow(() =>
-    assertDurableRuntimeDependencies("src/durable-v2/fixture.js", source, "opencode")
-  )
+  assert.doesNotThrow(() => assertDurableRuntimeDependencies("src/parallel.js", source, "opencode"))
 })
 
-test("packed verification imports every new internal module without candidate activation", () => {
+test("packed verification imports retained internal modules without candidate activation", () => {
   const probe = fs.readFileSync(path.join(ROOT, "scripts", "test-packed-installs.js"), "utf8")
   for (const relativePath of [
     ...Object.keys(CORE_DURABLE_MODULE_EXPORTS),
@@ -615,7 +600,7 @@ test("packed verification imports every new internal module without candidate ac
   }
   for (const summary of [
     "coreDurableModules: 2",
-    "openCodeDurableModules: 5",
+    "openCodeDurableModules: 0",
     "openCodeCandidateRootExports: 0",
   ]) {
     assert.ok(probe.includes(summary), `packed probe must report ${summary}`)

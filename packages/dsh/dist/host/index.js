@@ -1,4 +1,4 @@
-import { createDshRuntime, registerDshAdmissionGuard } from "./runtime.js";
+import { createDshRuntime } from "./runtime.js";
 import { registerDshCommands } from "./register-commands.js";
 import { registerDshContext } from "./register-context.js";
 import { registerDshLsp } from "./register-lsp.js";
@@ -9,7 +9,7 @@ import { registerDshTools } from "./register-tools.js";
 import { authorizeRemoteScope } from "./remote-access.js";
 import { OmAgentsRemote } from "./remote-service.js";
 import { createSubagentTracker } from "./subagent-tracker.js";
-export { createDshRuntime, registerDshAdmissionGuard } from "./runtime.js";
+export { createDshRuntime } from "./runtime.js";
 export { registerDshCommands } from "./register-commands.js";
 export { registerDshContext } from "./register-context.js";
 export { registerDshLsp } from "./register-lsp.js";
@@ -24,9 +24,6 @@ export const name = "omagents";
 export const inject = ["loader"];
 export async function apply(ctx) {
     const runtime = await createDshRuntime(ctx);
-    // Native subagent admission is refused while an unsupported newer snapshot
-    // owns the profile Board.
-    const disposeAdmission = registerDshAdmissionGuard(ctx, runtime);
     const python = provisionDshPython(ctx, runtime.health);
     const disposeSkills = registerDshSkills(ctx, runtime.health, { ensurePython: python.ensure });
     const disposeMcp = registerDshMcp(ctx, process.env, runtime.health);
@@ -38,14 +35,13 @@ export async function apply(ctx) {
         authorizeScope: authorizeRemoteScope,
         profileId: runtime.profileId,
     });
-    const disposeTools = registerDshTools(ctx, runtime.board, tracker, runtime.health, runtime.artifacts);
+    const disposeTools = registerDshTools(ctx, runtime.board, tracker, runtime.health);
     // The shared LSP tool is conditional on a resolvable server for the host
     // workspace; it never blocks startup and its failures stay in tools health.
     const disposeLsp = registerDshLsp(ctx, runtime.health);
     const disposeCommands = registerDshCommands(ctx, runtime.board, runtime.health);
     const disposeContext = registerDshContext(ctx, runtime.board, runtime.health);
     ctx.effect(() => async () => {
-        disposeAdmission();
         disposeContext();
         disposeCommands();
         disposeLsp();

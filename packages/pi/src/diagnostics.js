@@ -22,6 +22,7 @@ const DEFAULT_LIMIT = 32
 const SEVERITY_ORDER = Object.freeze({ error: 0, warning: 1, info: 2 })
 
 const CAPABILITY_PREFIXES = Object.freeze([
+  ["ERR_PI_SESSION", "persistence"],
   ["ERR_PI_BOARD", "persistence"],
   ["ERR_PI_TYPED_RESULT", "persistence"],
   ["ERR_PI_MCP", "mcp"],
@@ -32,11 +33,12 @@ const CAPABILITY_PREFIXES = Object.freeze([
   ["ERR_PI_REAPING", "process"],
   ["ERR_PI_RESEARCH", "research"],
   ["ERR_PI_TRANSCRIPT", "transcript"],
+  ["ERR_PI_FILE_HISTORY", "file-history"],
 ])
 
 const REMEDIATION = Object.freeze({
   persistence:
-    "Run /ps or parallel_status. If persistence is recovery_required, stop every host using this profile and run omagents-pi-doctor --repair --yes to archive the Board Service recovery evidence and clear stale profile tenure, then restart Pi. Otherwise repair profile access and restart Pi.",
+    "Run /ps or parallel_status. If this Session is read-only, use the live owning Pi process; otherwise repair config access and restart Pi.",
   mcp: "Review Pi MCP configuration with omagents-pi-doctor, correct registration, and restart Pi.",
   skills:
     "Reinstall the package through the Pi installer, repeat native resource discovery, and retry the affected skill.",
@@ -51,6 +53,8 @@ const REMEDIATION = Object.freeze({
     "Inspect the registered run with research_status and reconcile its existing attempt before any retry.",
   transcript:
     "Inspect the job with parallel_status and subagent_log where available, and run omagents-pi-doctor if transcript capture keeps degrading.",
+  "file-history":
+    "Stop every Pi process using this worktree, then inspect or repair the workspace with omagents-pi-history recovery inspect and the documented apply commands.",
 })
 
 function capabilityFor(code, options) {

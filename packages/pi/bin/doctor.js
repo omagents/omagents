@@ -11,7 +11,6 @@ import {
   resolveMcpServers,
 } from "@omagents/core"
 import {
-  createBoardServiceRecoveryRepair,
   createCommandVersionProbe,
   createFileBoardProbe,
   createPythonProbe,
@@ -43,6 +42,7 @@ const HEALTH_CHECK_IDS = Object.freeze({
   process: "registration",
   research: "registration",
   "child-environment": "registration",
+  "file-history": "registration",
 })
 
 function runtimeDiagnostics(runtimeHealth) {
@@ -96,6 +96,48 @@ function readPiRegistration(settingsPath) {
     state.errorCode = error.code ?? "PI_SETTINGS_INVALID"
   }
   return state
+}
+
+function createSubagentSessionProbe({ configDir }) {
+  return () => {
+    const directory = path.join(configDir, "omagents", "subagent-sessions")
+    try {
+      const entries = fs.readdirSync(directory, { withFileTypes: true })
+      let count = 0
+      let bytes = 0
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue
+        const stat = fs.statSync(path.join(directory, entry.name))
+        count += 1
+        bytes += stat.size
+      }
+      return {
+        status: "pass",
+        evidence: { directoryConfigured: true, count, bytes, readable: true },
+        remediation: null,
+      }
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        return {
+          status: "pass",
+          evidence: { directoryConfigured: true, count: 0, bytes: 0, readable: true },
+          remediation: null,
+        }
+      }
+      return {
+        status: "degraded",
+        evidence: {
+          directoryConfigured: true,
+          count: 0,
+          bytes: 0,
+          readable: false,
+          errorCode: error?.code ?? "PI_SUBAGENT_SESSIONS_UNREADABLE",
+        },
+        remediation:
+          "Check the private subagent-session directory permissions; no session content was read.",
+      }
+    }
+  }
 }
 
 function createRegistrationProbe(state) {
@@ -450,6 +492,7 @@ export function createPiDoctorAdapter(options = {}) {
           execPath: options.execPath ?? process.execPath,
         }),
     registration: createRegistrationProbe(registrationState),
+    subagentSessions: createSubagentSessionProbe({ configDir }),
     skills: createPiInstalledSkillProbe({
       expectedSkills,
       skillCache,
@@ -494,9 +537,7 @@ export function createPiDoctorAdapter(options = {}) {
     health: options.runtimeHealth,
     healthCheckIds: HEALTH_CHECK_IDS,
     diagnostics: [...runtimeDiagnostics(options.runtimeHealth), ...(options.diagnostics ?? [])],
-    repair:
-      options.repair ??
-      createBoardServiceRecoveryRepair({ boardPath, executable: "omagents-pi-doctor" }),
+    repair: options.repair,
   }
 }
 

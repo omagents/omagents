@@ -13,6 +13,7 @@ import {
   HOST_TOOL_POLICY_CODES,
   HostToolPolicyError,
   renderHostToolPolicy,
+  resolveHostCapabilities,
   resolveHostToolPolicy,
 } from "../src/index.js"
 import { hostToolMapping } from "../src/skills/render.js"
@@ -154,13 +155,13 @@ test("concurrency and join semantics match the host instead of being copied", ()
   assert.doesNotMatch(codex, /wait_for_jobs/)
 
   // Child lifecycle claims follow the capability evidence.
-  assert.equal(policyFor("pi").continuation, "one-shot")
-  assert.equal(policyFor("dsh").continuation, "one-shot")
+  assert.equal(policyFor("pi").continuation, "native")
+  assert.equal(policyFor("dsh").continuation, "native")
   assert.equal(policyFor("opencode-v2").continuation, "native")
   assert.equal(policyFor("codex").continuation, "native")
-  assert.match(pi, /one-shot \(`pi --mode json -p --no-session`\)/)
+  assert.match(pi, /separate terminal `pi --mode json -p` process/)
   assert.match(pi, /child role registers no Board tools/)
-  assert.match(dsh, /one-shot/)
+  assert.match(dsh, /send_message|subagent_fork/)
 })
 
 test("a policy names only tools the adapter really registered", () => {
@@ -170,6 +171,8 @@ test("a policy names only tools the adapter really registered", () => {
       policy: pi,
       liveTools: [
         "subagent",
+        "subagent_fork",
+        "send_message",
         "parallel_status",
         "cancel_task",
         "read_artifact",
@@ -203,6 +206,106 @@ test("a policy names only tools the adapter really registered", () => {
       `${host} policy and registration disagree`
     )
   }
+})
+
+test("degraded runtimes fail closed with explicit capability evidence", () => {
+  const durablePi = resolveHostCapabilities({
+    host: "pi",
+    hostVersion: "1.11.0",
+    evidence: {
+      ownership: "owned",
+      board: { status: "durable", writable: true, artifacts: true },
+      activation: { tools: true },
+      os: { "process-group": true },
+      lsp: { engine: true },
+    },
+  })
+  assert.equal(durablePi.capabilities.continuation.status, "supported")
+  const durablePolicy = resolveHostToolPolicy({
+    host: "pi",
+    capabilities: durablePi,
+    liveTools: [
+      "subagent",
+      "subagent_fork",
+      "send_message",
+      "parallel_status",
+      "cancel_task",
+      "read_artifact",
+      "subagent_log",
+      "wait_for_jobs",
+      "research_create_run",
+      "lsp",
+      "/ps",
+    ],
+  })
+  assert.deepEqual(
+    auditHostToolPolicy({
+      policy: durablePolicy,
+      liveTools: [
+        "subagent",
+        "subagent_fork",
+        "send_message",
+        "parallel_status",
+        "cancel_task",
+        "read_artifact",
+        "subagent_log",
+        "wait_for_jobs",
+        "research_create_run",
+        "lsp",
+        "/ps",
+      ],
+    }),
+    { missingFromHost: [], missingFromPolicy: [] }
+  )
+
+  const isolatedPi = resolveHostCapabilities({
+    host: "pi",
+    hostVersion: "1.11.0",
+    evidence: {
+      ownership: "not-owner",
+      board: { status: "inline", writable: false, artifacts: false },
+      activation: { tools: true },
+      os: { "process-group": true },
+      lsp: { engine: true },
+    },
+  })
+  assert.equal(isolatedPi.capabilities.continuation.status, "unsupported")
+  assert.throws(
+    () => resolveHostToolPolicy({ host: "pi", capabilities: isolatedPi }),
+    (error) => error.code === HOST_TOOL_POLICY_CODES.INCOHERENT
+  )
+
+  const dsh = resolveHostCapabilities({
+    host: "dsh",
+    hostVersion: "0.3.0",
+    evidence: {
+      ownership: "owned",
+      board: { status: "durable", writable: true, artifacts: true },
+      hooks: { "subagents.send-message": true, "subagents.interrupt": true },
+      activation: { tools: true },
+      lsp: { engine: true },
+    },
+  })
+  assert.equal(dsh.capabilities.continuation.status, "supported")
+  assert.equal(dsh.capabilities.input.status, "supported")
+  assert.doesNotThrow(() => resolveHostToolPolicy({ host: "dsh", capabilities: dsh }))
+
+  const noHook = resolveHostCapabilities({
+    host: "dsh",
+    hostVersion: "0.3.0",
+    evidence: {
+      ownership: "owned",
+      board: { status: "durable", writable: true, artifacts: true },
+      hooks: { "subagents.send-message": false },
+      activation: { tools: true },
+      lsp: { engine: true },
+    },
+  })
+  assert.equal(noHook.capabilities.continuation.status, "unsupported")
+  assert.throws(
+    () => resolveHostToolPolicy({ host: "dsh", capabilities: noHook }),
+    (error) => error.code === HOST_TOOL_POLICY_CODES.INCOHERENT
+  )
 })
 
 test("skill-visible names resolve for every host, and no mapping key is stale", () => {
@@ -303,12 +406,12 @@ test("parallel guidance sizes useful work on every host", () => {
   }
 })
 
-test("Pi parallel guidance matches its real one-shot tool schema", () => {
+test("Pi parallel guidance matches its persisted-attempt tool schema", () => {
   const pi = renderedFor("pi")
 
   assert.match(pi, /inherits the caller's model and thinking level/i)
   assert.match(pi, /no per-lane model selection/i)
-  assert.match(pi, /new one-shot child/i)
+  assert.match(pi, /separate terminal `pi --mode json -p` process/i)
   assert.match(pi, /times out[^\n]*`parallel_status`/i)
   assert.doesNotMatch(pi, /Launch every independent lane together/)
 })

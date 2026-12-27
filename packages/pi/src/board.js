@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto"
-import path from "node:path"
 
 import {
   createTranscriptHandle,
   encodeTranscriptDocument,
   formatActivity,
   formatFailureDigest,
+  formatTranscriptEntryHuman,
   MAX_TRANSCRIPT_DOCUMENT_BYTES,
   parseTranscriptDocument,
   sanitizeTranscriptText,
@@ -13,69 +13,29 @@ import {
   TRANSCRIPT_MEDIA_TYPE,
   truncateUtf8Bytes,
 } from "./transcript.js"
+import {
+  assertChildNameAvailable,
+  isContinuableJob,
+  isNativeWriterSafe,
+  laneReadiness,
+  projectPiLanes,
+  resolveLaneReference,
+} from "./lanes.js"
+import { formatAgentDetails, formatPlainRosterLines } from "./agents-view.js"
+import { createPiSessionStore } from "./session-store.js"
+import { openSessionBoard } from "./session-board.js"
 
 export const HOST_RESTARTED = "HOST_RESTARTED"
-
-/**
- * Legacy profile lock file. The Board Service is the profile's only durable
- * writer, so Pi never creates, refreshes, or deletes this file: a stale file
- * left by an older release stays read-only history and is never liveness
- * evidence.
- */
+// Kept only as a legacy documentation/diagnostic identifier. It is not a lock.
 export const JOB_BOARD_LOCK = "job-board.lock"
 
 const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted"])
-
-// Bounded wait for a late native handle during disposal.
-const DISPOSAL_HANDOFF_TIMEOUT_MS = 5000
-
-// Bounded transcript artifact write and registry retention.
-const TRANSCRIPT_ARTIFACT_TIMEOUT_MS = 2000
-const TRANSCRIPT_TERMINAL_LIMIT = 32
-const TRANSCRIPT_MEMORY_BUDGET_BYTES = 4 * 1024 * 1024
+const FAILURE_STATES = new Set(["failed", "cancelled", "interrupted"])
 const FAILURE_NOTE_MAX_BYTES = 2400
 const FAILURE_NOTE_MAX_LINES = 18
 const SNAPSHOT_DIGEST_MAX_BYTES = 4800
-const TRANSCRIPT_FAILURE_STATES = new Set(["failed", "cancelled", "interrupted"])
-
-/**
- * Adapter diagnostics that withdraw durable launch admission and artifact
- * writes. Core's own persistence codes are recognized separately through
- * `isJobBoardPersistenceDegraded`.
- */
-const DEGRADED_ADAPTER_CODES = new Set([
-  "ERR_PI_JOB_BOARD_FENCE",
-  "ERR_JOB_STORE_UNSUPPORTED_VERSION",
-])
-
-/**
- * Map one service/start failure onto the adapter's own persistence codes so the
- * footer, `/ps`, and the doctor group it as a Board degradation instead of an
- * unclassified host failure. The cause stays on `cause` for diagnostics.
- */
-const UNAVAILABLE_BOARD_CODES = new Set([
-  "ERR_BOARD_SERVICE_UNAVAILABLE",
-  "ERR_BOARD_SERVICE_START_FAILED",
-  "ERR_BOARD_SERVICE_START_TIMEOUT",
-  "ERR_BOARD_SERVICE_SPAWN_FAILED",
-  "ERR_BOARD_SERVICE_RUNTIME_UNAVAILABLE",
-])
-
-function boardFailureFor(error) {
-  if (error?.code === "ERR_BOARD_SERVICE_RECOVERY_REQUIRED") {
-    return Object.assign(new Error(error.message), {
-      code: "ERR_PI_BOARD_RECOVERY_REQUIRED",
-      cause: error,
-    })
-  }
-  if (UNAVAILABLE_BOARD_CODES.has(error?.code)) {
-    return Object.assign(new Error(error.message), {
-      code: "ERR_PI_BOARD_UNWRITABLE",
-      cause: error,
-    })
-  }
-  return error
-}
+const TRANSCRIPT_TERMINAL_LIMIT = 32
+const TRANSCRIPT_MEMORY_BUDGET_BYTES = 4 * 1024 * 1024
 
 function restartError() {
   return {
@@ -84,304 +44,282 @@ function restartError() {
   }
 }
 
-/**
- * Open the profile Job Board through the shared Board Service and adapt a child
- * runner to Core's lifecycle.
- *
- * Durability is no longer a per-process property: the service is the profile's
- * single durable writer, so every Pi process on the same profile shares one
- * Board and a second (or tenth) Pi is fully durable instead of degrading to an
- * in-memory Board.
- *
- * `runner.start` is asynchronous in the real adapter: registration only records
- * the job, so the model receives the Board ID immediately. Completion, failure,
- * and cancellation always come from the child outcome, never from inactivity.
- * Pi has no acknowledgement boundary, so this adapter only ever marks an
- * outcome `injected` and never `acknowledged`.
- *
- * When the service cannot be reached (an unusable profile directory, a failed
- * start, or an unresolved `recovery_required` state) the session keeps a
- * store-less in-memory Board for its own children. That is a fail-closed
- * degradation: it never writes the durable profile file, never admits keyed
- * launches, and never writes shared artifacts.
- */
+function artifactFileName(jobId, kind) {
+  return kind === "transcript" ? `${jobId}.jsonl` : `${jobId}.${kind}.jsonl`
+}
+
+const artifactIndex = new Map()
+const ARTIFACT_INDEX_LIMIT = 4096
+
+function artifactIdFor(jobId, kind) {
+  return createHash("sha256").update(`session:${jobId}:${kind}`).digest("hex")
+}
+
+function artifactReference(jobId, kind, mediaType, bytes, sha256, complete = true) {
+  const id = artifactIdFor(jobId, kind)
+  artifactIndex.set(id, { jobId, kind })
+  if (artifactIndex.size > ARTIFACT_INDEX_LIMIT) {
+    artifactIndex.delete(artifactIndex.keys().next().value)
+  }
+  return {
+    schemaVersion: 1,
+    id,
+    mediaType,
+    sha256,
+    sourceBytes: bytes,
+    storedBytes: bytes,
+    complete,
+  }
+}
+
+/** Create one Session-scoped Pi Board. No daemon or profile-wide writer exists. */
 export async function createPiBoard({
   core,
   configDir,
+  parentSessionId = "p1",
   runner,
   onTerminal,
   hostVersion,
   supervisorCapabilities,
   clock,
   idGenerator = randomUUID,
-  disposalHandoffTimeoutMs = DISPOSAL_HANDOFF_TIMEOUT_MS,
-  serviceTimeoutMs = 15000,
   report = () => {},
 } = {}) {
   if (!configDir) throw new TypeError("createPiBoard requires configDir")
   if (!runner?.start) throw new TypeError("createPiBoard requires a runner")
-  if (!core?.JobBoard) throw new TypeError("createPiBoard requires core")
-
+  if (!core?.platformPath) throw new TypeError("createPiBoard requires Core platformPath")
+  const path = core.platformPath(process.platform)
   const profileId = createHash("sha256").update(path.resolve(configDir)).digest("hex")
-  const lockPath = path.join(configDir, "omagents", "board-service", "service.lock")
-
-  let client
-  let durable = false
-  let lockError = null
+  let session
+  let sessionOpenError
   try {
-    if (typeof core.createBoardServiceClient !== "function") {
-      throw new Error("This Core build cannot open the shared Board Service")
-    }
-    client = await core.createBoardServiceClient({
-      profileRoot: configDir,
-      host: "pi",
-      profileId,
-      timeoutMs: serviceTimeoutMs,
-    })
-    if (client.durable !== true) {
-      // `recovery_required` and an unavailable Board are explicit states, not
-      // transient failures: remember the reason for /ps and stay in-memory.
-      const recoveryRequired = client.recovery?.requiresReconciliation === true
-      const error = new Error(
-        recoveryRequired
-          ? "The profile Board Service requires explicit recovery before it admits Board mutations"
-          : "The profile Board Service is not admitting durable Board operations"
-      )
-      error.code = recoveryRequired ? "ERR_PI_BOARD_RECOVERY_REQUIRED" : "ERR_PI_BOARD_IN_MEMORY"
-      lockError = error
-      await client.dispose()
-      client = undefined
-    } else {
-      durable = true
-    }
+    session = await openSessionBoard({ configDir, parentSessionId, clock })
   } catch (error) {
-    // A future snapshot version and an unreadable/corrupt snapshot are refused,
-    // never replaced by an in-memory Board: those bytes belong to another Core
-    // and must stay untouched.
-    if (
-      core.isUnsupportedJobSnapshotVersionError?.(error) ||
-      error?.code === "ERR_BOARD_SERVICE_SNAPSHOT_UNREADABLE"
-    ) {
-      throw error
-    }
-    client = undefined
-    lockError = boardFailureFor(error)
+    sessionOpenError = error
+    session = await openSessionBoard({ configDir, parentSessionId, clock, ephemeral: true })
   }
-
-  let board
-  let artifacts
-  const mutationQueue = core.createProfileMutationQueue?.()
-  try {
-    if (client) {
-      board = client.board
-      artifacts = client.artifacts
-    } else {
-      board = await core.JobBoard.open({
-        // An inline-only runtime still gets a process-local scope so its own
-        // jobs can be authorized; it never writes the durable profile file.
-        profileId,
-        clock,
-        idGenerator,
-        keyedLaunch: true,
-        ...(mutationQueue === undefined ? {} : { mutationQueue }),
-      })
-    }
-
-    if (client) {
-      // Only a fresh service generation may settle orphaned jobs. The service
-      // bounds that to its cold-start window and to one call per host, so a
-      // second Pi sharing a live service never interrupts another process's
-      // children and never infers success.
-      try {
-        await board.reconcileHostRestart?.("pi", restartError())
-      } catch (error) {
-        report(
-          "ERR_PI_RECONCILE_RESTART",
-          `Job Board restart reconciliation failed: ${error.message}`
-        )
-      }
-      // Normalize a pending/unknown native cancellation handoff without claiming
-      // exactly-once delivery. A host interrupt is only ever re-sent by a caller
-      // that can prove host-side idempotency.
-      try {
-        await board.reconcileLaunchHandoffs?.({})
-      } catch (error) {
-        report(
-          "ERR_PI_RECONCILE_HANDOFF",
-          `Job Board launch handoff reconciliation failed: ${error.message}`
-        )
-      }
-    }
-  } catch (error) {
-    await client?.dispose?.()
-    throw error
-  }
+  const sessionStore = createPiSessionStore({ configDir, parentSessionId })
+  const durable = session.readOnly !== true && session.ephemeral !== true
   const resultWriter = durable
     ? core.createTrustedResultWriter?.({ host: "pi", profileId, kind: "runner" })
     : undefined
-
-  /**
-   * A Board that can no longer persist must not advertise durable launch
-   * admission, replay, or shared artifact writes. Board-level persistence
-   * evidence covers a lost lock/fence (`ERR_JOB_BOARD_PERSIST`) as well as a
-   * store-level write failure, so degradation is never inferred from only one
-   * of the two layers.
-   */
-  function storeDegraded() {
-    // The service withdrawing durable admission (a closed connection, a lost
-    // tenure, or a service-side write failure) is authoritative: the mirror can
-    // no longer prove durable admission, replay, or artifact writes.
-    if (client && client.durable !== true) return true
-    const coreDegraded =
-      typeof core.isJobBoardPersistenceDegraded === "function"
-        ? core.isJobBoardPersistenceDegraded(board.diagnostics)
-        : false
-    if (coreDegraded) return true
-    return (board.diagnostics ?? []).some((diagnostic) =>
-      DEGRADED_ADAPTER_CODES.has(diagnostic.code)
-    )
-  }
-
-  // Runtime evidence, not a static version claim: the version Pi can prove, the
-  // OS primitives the supervisor actually has, and this process's ownership and
-  // Board durability. Anything unproven stays unknown and is refused.
-  function readCapabilities() {
-    if (typeof core.resolveHostCapabilities !== "function") return undefined
-    const status = durable && !storeDegraded() ? "durable" : "inline"
-    return core.resolveHostCapabilities({
-      host: "pi",
-      hostVersion,
-      evidence: {
-        ownership: durable ? "owned" : client === undefined ? "not-owner" : "recovery-required",
-        board: {
-          status,
-          writable: status === "durable",
-          artifacts: status === "durable" && artifacts !== undefined,
-        },
-        os: {
-          "process-group": supervisorCapabilities?.group === true,
-          "process-direct": supervisorCapabilities?.direct === true,
-        },
-        activation: { tools: true },
-      },
-    })
-  }
-
   const handles = new Map()
   const transcripts = new Map()
-  const settlementPromises = new Map()
-  const activityListeners = new Set()
+  const queuedAttempts = new Map()
+  const laneLocks = new Map()
+  const pendingChildNames = new Map()
+  const pendingLocalReaping = new Set()
+  const pendingReaping = new Map()
   const pendingResults = new Set()
-  const interruptedAttempts = new Set()
-  const keyedStarts = new Map()
-  const pendingKeyedCalls = new Map()
-  const inflightLaunches = new Map()
+  const settlementPromises = new Map()
+  const ownedIds = new Set()
+  const activityListeners = new Set()
+  const keyedAttempts = new Map()
   let activityScheduled = false
-  let disposed
   let closed = false
+  let disposed
 
-  async function boundedHandoff(work) {
-    let timer
-    try {
-      return await Promise.race([
-        Promise.resolve()
-          .then(() => (typeof work === "function" ? work() : work))
-          .then(
-            (value) => ({ timedOut: false, value }),
-            (error) => ({ timedOut: false, error })
-          ),
-        new Promise((resolve) => {
-          timer = setTimeout(
-            () => resolve({ timedOut: true, error: new Error("handoff timed out") }),
-            disposalHandoffTimeoutMs
-          )
-          timer?.unref?.()
-        }),
-      ])
-    } finally {
-      clearTimeout(timer)
-    }
-  }
-
-  function trackResult(work) {
+  function track(work) {
     pendingResults.add(work)
     work.finally(() => pendingResults.delete(work)).catch(() => {})
     return work
   }
 
-  /**
-   * Reaping evidence is written independently of the outcome and may arrive
-   * after a terminal state. It never changes execution or notification.
-   */
-  function recordReaping(jobId, reaping) {
-    if (closed || reaping === undefined) return undefined
-    if (typeof board.updateReaping !== "function") return undefined
-    // Reaping writes are tracked so disposal cannot outrun the final evidence,
-    // and returned so a settlement can order them before admission evidence: a
-    // failed-safe claim is only trusted when the persisted reaping agrees.
-    return trackResult(
-      Promise.resolve()
-        .then(() => board.updateReaping(jobId, reaping))
-        .catch((error) => {
-          report("ERR_PI_REAPING_EVIDENCE", `Job Board reaping evidence failed: ${error.message}`)
-        })
-    )
-  }
-
-  // A late event addressed to another attempt/generation is evidence only; it
-  // can never backfill execution, admission, or typed results.
-  function isForeignAttemptEvent(event, job) {
-    const boundAttempt = job.launch?.hostAttemptId
-    const eventAttempt = event?.hostAttemptId
-    return eventAttempt !== undefined && boundAttempt !== undefined && eventAttempt !== boundAttempt
-  }
-
-  // Admission evidence is derived from the runner's own classification; an
-  // unproven or contradictory event records nothing.
-  function settlementAdmissionRequest({ attemptId, event, job, keyed }) {
-    if (attemptId === undefined) return undefined
-    if (typeof board.recordLaunchAdmission !== "function") return undefined
-    if (job.launch === undefined) return undefined
-    if (!keyed && job.launch.admission === undefined) return undefined
-    if (event.state !== "failed") return undefined
-    const hash = job.launch.requestHash === undefined ? {} : { requestHash: job.launch.requestHash }
-    if (
-      event.failedSafe === true &&
-      typeof core.isTrustedFailedSafeEvidence === "function" &&
-      core.isTrustedFailedSafeEvidence(event.spawnEvidence)
-    ) {
-      return {
-        admission: { state: "failed-safe", evidence: event.spawnEvidence, ...hash },
-        failureCode: "ERR_PI_ADMISSION_FAILED_SAFE",
-        failureLabel: "failed-safe",
-      }
+  function decorate(job) {
+    if (!job) return undefined
+    const result = {
+      ...job,
+      profileId,
+      hostTaskId: job.hostAttemptId ?? job.id,
+      executionState: job.executionState === "prepared" ? "running" : job.executionState,
     }
-    if (event.direct === "unknown" && job.launch.admission !== "unknown") {
-      return {
-        admission: {
-          state: "unknown",
-          nativeProcess: "unknown",
-          handoff: { state: "unknown" },
-          ...hash,
-        },
-        failureCode: "ERR_PI_ADMISSION_UNKNOWN",
-        failureLabel: "unknown",
-      }
+    result.launch = {
+      schemaVersion: 1,
+      hostAttemptId: job.hostAttemptId ?? job.id,
+      ...(job.previousJobId ? { previousJobId: job.previousJobId } : {}),
+      admission: job.admission ?? (job.executionState === "prepared" ? "prepared" : "admitted"),
+      nativeProcess:
+        job.writerSafe === true
+          ? job.pid === undefined
+            ? "not_created"
+            : "exited"
+          : job.executionState === "prepared"
+            ? undefined
+            : "unknown",
+      ...(job.launchKey ? { launchKey: job.launchKey } : {}),
+      ...(job.resultBinding ? { resultBinding: job.resultBinding } : {}),
+      ...(job.requestHash ? { requestHash: job.requestHash } : {}),
+      ...(job.leaseAttempts ? { leaseAttempts: job.leaseAttempts } : {}),
     }
-    return undefined
+    return result
   }
 
-  function recordSettlementAdmission({ jobId, attemptId, event, job, keyed }) {
-    const request = settlementAdmissionRequest({ attemptId, event, job, keyed })
-    if (request === undefined) return
-    trackResult(
-      board.recordLaunchAdmission({ jobId, attemptId, ...request.admission }).catch((error) => {
-        report(
-          request.failureCode,
-          `Job Board ${request.failureLabel} admission failed: ${error.message}`
-        )
+  const board = {
+    profileId,
+    now: () => session.now(),
+    list({ parentSessionId: scope } = {}) {
+      return session
+        .list()
+        .filter((job) => scope === undefined || job.parentSessionId === scope)
+        .map(decorate)
+    },
+    get(idOrAlias) {
+      return decorate(session.get(idOrAlias))
+    },
+    listPendingOutcomes(parentSessionId) {
+      return session
+        .listPendingOutcomes()
+        .filter((job) => parentSessionId === undefined || job.parentSessionId === parentSessionId)
+        .map(decorate)
+    },
+    subscribe(listener) {
+      return session.subscribe((event) => listener({ ...event, job: decorate(event.job) }))
+    },
+    snapshot() {
+      return {
+        revision: session.revision,
+        liveOwnedJobIds: [...ownedIds].filter(
+          (id) => !TERMINAL.has(session.get(id)?.executionState)
+        ),
+      }
+    },
+    getLaunchGate(jobId) {
+      const job = session.get(jobId)
+      if (!job) return undefined
+      return {
+        attemptId: job.hostAttemptId ?? job.id,
+        state: job.executionState === "prepared" ? "prepared" : "settled",
+      }
+    },
+    refresh: () => session.refresh?.() ?? Promise.resolve(),
+    flush: () => session.flush(),
+    close: () => session.close(),
+    mutationQueue: core.createProfileMutationQueue?.(),
+    recordTerminal: (jobId, update) => session.recordTerminal(jobId, update),
+    recordReaped: (jobId, evidence) => session.recordReaped(jobId, evidence),
+    recordResult: (jobId, result, options) => {
+      const typed = core.buildJobResult(result, {
+        legacyProjection: result.legacyProjection,
       })
-    )
+      return session.recordResult(jobId, typed, options)
+    },
+  }
+
+  function reportError(code, error) {
+    report(code, error?.message ?? String(error))
+  }
+
+  function invocationForParent(parentSessionId) {
+    if (!parentSessionId || !board.profileId) return undefined
+    return core.createInvocationContext({
+      principal: { host: "pi", profileId, sessionId: parentSessionId, kind: "local" },
+      scope: { host: "pi", profileId, parentSessionId },
+    })
+  }
+
+  function publicJob(parentSessionId, job) {
+    const invocation = invocationForParent(parentSessionId)
+    if (!invocation) return undefined
+    const project = typeof core.view === "function" ? core.view : core.toPublicJobDto
+    if (typeof project !== "function") return undefined
+    try {
+      return project(job, invocation, { now: board.now() })
+    } catch {
+      return undefined
+    }
+  }
+
+  function assertWritable() {
+    if (session.readOnly) {
+      const error = new Error(
+        "ERR_PI_SESSION_READ_ONLY: This session is read-only because another live Pi process owns its session lock"
+      )
+      error.code = "ERR_PI_SESSION_READ_ONLY"
+      throw error
+    }
+  }
+
+  function assertDurable() {
+    if (session.readOnly) assertWritable()
+    if (!durable) {
+      const error = new Error("This operation requires a writable persistent session")
+      error.code = "ERR_PI_PERSISTENCE_DEGRADED"
+      throw error
+    }
+  }
+
+  function laneRootFor(jobId) {
+    const job = session.get(jobId)
+    if (!job) return jobId
+    const jobsById = new Map(session.list().map((entry) => [entry.id, entry]))
+    const visited = new Set()
+    let current = job
+    while (current?.previousJobId) {
+      const predecessorId = current.previousJobId
+      if (visited.has(predecessorId)) return predecessorId
+      visited.add(predecessorId)
+      const predecessor = jobsById.get(predecessorId)
+      if (!predecessor) return predecessorId
+      current = predecessor
+    }
+    return current.id
+  }
+
+  function withLaneLock(rootJobId, operation) {
+    const previous = laneLocks.get(rootJobId) ?? Promise.resolve()
+    const next = previous.catch(() => {}).then(operation)
+    laneLocks.set(rootJobId, next)
+    return next.finally(() => {
+      if (laneLocks.get(rootJobId) === next) laneLocks.delete(rootJobId)
+    })
+  }
+
+  function nextAlias() {
+    let highest = 0
+    for (const job of session.list()) {
+      const match = /^pi-(\d+)$/.exec(job.alias ?? "")
+      if (match) highest = Math.max(highest, Number(match[1]))
+    }
+    return `pi-${highest + 1}`
+  }
+
+  function reserveChildName(parentSessionId, childName, previousJobId) {
+    if (childName === undefined) return
+    if (previousJobId !== undefined) {
+      const resolved = resolveLaneReference(board.list({ parentSessionId }), previousJobId)
+      if (resolved.root?.childName === childName) return
+    }
+    assertChildNameAvailable(childName, board.list({ parentSessionId }))
+    const pending = pendingChildNames.get(parentSessionId) ?? new Set()
+    if (pending.has(childName)) {
+      const error = new Error(`Child name is already being launched: ${childName}`)
+      error.code = "ERR_PI_CHILD_NAME"
+      throw error
+    }
+    pending.add(childName)
+    pendingChildNames.set(parentSessionId, pending)
+  }
+
+  function releaseChildName(parentSessionId, childName) {
+    pendingChildNames.get(parentSessionId)?.delete(childName)
+  }
+
+  function createEntryForJob({ jobId, description, prompt, cwd, model, thinking }) {
+    const owner = durable
+      ? { kind: "job", host: "pi", profileId, parentSessionId, jobId }
+      : undefined
+    const handle = createTranscriptHandle({ jobId, description, prompt, cwd, model, thinking })
+    const entry = {
+      jobId,
+      handle,
+      owner,
+      digest: undefined,
+      terminal: false,
+      terminalAt: undefined,
+    }
+    handle.subscribe(() => scheduleActivity())
+    transcripts.set(jobId, entry)
+    return entry
   }
 
   function scheduleActivity() {
@@ -393,7 +331,7 @@ export async function createPiBoard({
         try {
           listener()
         } catch {
-          // A UI/wait listener failure never changes Board settlement.
+          // A UI listener never changes native settlement.
         }
       }
     })
@@ -405,104 +343,37 @@ export async function createPiBoard({
     return () => activityListeners.delete(listener)
   }
 
-  function createEntryForJob({
-    jobId,
-    parentSessionId,
-    description,
-    prompt,
-    cwd,
-    model,
-    thinking,
-    owner,
-    hostAttemptId,
-  }) {
-    const handle = createTranscriptHandle({
-      jobId,
-      description,
-      prompt,
-      cwd,
-      model,
-      thinking,
-    })
-    const entry = {
-      jobId,
-      parentSessionId,
-      handle,
-      owner,
-      hostAttemptId,
-      importKey: { jobId, hostAttemptId, artifactKind: "transcript" },
-      digest: undefined,
-      terminal: false,
-      terminalAt: undefined,
-    }
-    handle.subscribe(() => scheduleActivity())
-    transcripts.set(jobId, entry)
-    return entry
-  }
-
-  function transcriptEntrySize(entry) {
-    try {
-      return Buffer.byteLength(JSON.stringify(entry.handle.snapshot().entries), "utf8")
-    } catch {
-      return 0
-    }
-  }
-
-  function pruneTranscriptRegistry() {
-    const terminalEntries = [...transcripts.values()]
-      .filter((entry) => entry.terminal)
-      .sort((left, right) => (left.terminalAt ?? 0) - (right.terminalAt ?? 0))
-    let total = 0
-    for (const entry of terminalEntries) total += transcriptEntrySize(entry)
-    while (
-      terminalEntries.length > TRANSCRIPT_TERMINAL_LIMIT ||
-      total > TRANSCRIPT_MEMORY_BUDGET_BYTES
-    ) {
-      const oldest = terminalEntries.shift()
-      if (!oldest) break
-      total -= transcriptEntrySize(oldest)
-      transcripts.delete(oldest.jobId)
-    }
-  }
-
-  function prepareTranscriptTerminal(entry, event) {
-    entry.handle.setTerminal({ state: event.state, error: event.error })
-    entry.handle.freeze()
-    entry.terminal = true
-    entry.terminalAt = Date.now()
-    if (TRANSCRIPT_FAILURE_STATES.has(event.state)) {
-      const snapshot = entry.handle.snapshot()
-      entry.digest = formatFailureDigest(snapshot, event.error ?? snapshot.terminal?.error)
-    }
-  }
-
-  function transcriptArtifactFor(job) {
-    const refs = job?.result?.artifacts
-    if (!Array.isArray(refs)) return undefined
-    return refs.find((artifact) => artifact?.mediaType === TRANSCRIPT_MEDIA_TYPE)
-  }
-
-  function transcriptReason(job) {
-    if (job?.launch?.resultBinding !== undefined && job?.executionState === "completed") {
-      return "the transcript for a completed trusted-research job is kept in memory only"
-    }
-    if (job?.error?.code === HOST_RESTARTED) {
-      return "the job was interrupted by a host restart before its transcript settled"
-    }
-    if (job?.executionState === "running" || job?.executionState === "cancelling") {
-      return "the live transcript belongs to the Pi process that launched this job"
-    }
-    return "no transcript is available for this job"
-  }
-
   function activityFor(jobId, maxChars) {
     const entry = transcripts.get(jobId)
-    if (!entry) return undefined
-    return formatActivity(entry.handle.activity(), maxChars)
+    return entry ? formatActivity(entry.handle.activity(), maxChars) : undefined
   }
 
   function failureDigestFor(jobId) {
     return transcripts.get(jobId)?.digest
+  }
+
+  function completionSummaryFor(jobId) {
+    const entry = transcripts.get(jobId)
+    if (!entry) return undefined
+    const entries = entry.handle.snapshot().entries
+    let toolName
+    let finalMessage
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const record = entries[index]
+      if (!toolName && record.kind === "tool_call") toolName = record.toolName ?? "tool"
+      if (!finalMessage && record.kind === "message" && record.role === "assistant") {
+        const text = record.text ?? record.errorMessage
+        if (typeof text === "string" && text.trim().length > 0) {
+          finalMessage = sanitizeTranscriptText(text).replace(/\s+/g, " ").trim()
+        }
+      }
+      if (toolName && finalMessage) break
+    }
+    return { toolName, finalMessage }
+  }
+
+  function transcriptArtifactFor(job) {
+    return job?.result?.artifacts?.find((artifact) => artifact?.mediaType === TRANSCRIPT_MEDIA_TYPE)
   }
 
   function transcriptStatusFor(job) {
@@ -516,219 +387,682 @@ export async function createPiBoard({
       }
     }
     if (transcriptArtifactFor(job)) return { available: true, source: "artifact" }
-    return { available: false, source: "none", reason: transcriptReason(job) }
+    return { available: false, source: "none", reason: "no transcript is available for this job" }
   }
 
-  function withBoundedTimeout(promise, timeoutMs, message) {
-    let timer
-    return Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), timeoutMs)
-        timer?.unref?.()
-      }),
-    ]).finally(() => clearTimeout(timer))
-  }
-
-  async function abandonArtifact(entry, reason) {
-    if (!entry?.owner || typeof artifacts?.abandonArtifact !== "function") return
-    try {
-      await withBoundedTimeout(
-        artifacts.abandonArtifact(entry.owner, entry.importKey, { reason }),
-        TRANSCRIPT_ARTIFACT_TIMEOUT_MS,
-        "Transcript artifact abandonment timed out"
-      )
-    } catch {
-      // Best-effort cleanup; the residual link_pending bound is documented.
+  function prepareTranscriptTerminal(entry, event) {
+    entry.handle.setTerminal({ state: event.state, error: event.error })
+    entry.handle.freeze()
+    entry.terminal = true
+    entry.terminalAt = Date.now()
+    if (FAILURE_STATES.has(event.state)) {
+      entry.digest = formatFailureDigest(entry.handle.snapshot(), event.error)
     }
   }
 
-  async function abandonRunnerArtifacts(job, event, attemptId) {
-    if (!artifacts || typeof artifacts.abandonArtifact !== "function") return
-    const refs = Array.isArray(event.result?.artifacts) ? event.result.artifacts : []
-    if (refs.length === 0) return
-    const owner = {
-      kind: "job",
-      host: job.host,
-      profileId,
-      parentSessionId: job.parentSessionId,
-      jobId: job.id,
+  function pruneTranscripts() {
+    const terminal = [...transcripts.values()]
+      .filter((entry) => entry.terminal)
+      .sort((left, right) => (left.terminalAt ?? 0) - (right.terminalAt ?? 0))
+    let bytes = terminal.reduce(
+      (total, entry) => total + Buffer.byteLength(JSON.stringify(entry.handle.snapshot().entries)),
+      0
+    )
+    while (terminal.length > TRANSCRIPT_TERMINAL_LIMIT || bytes > TRANSCRIPT_MEMORY_BUDGET_BYTES) {
+      const oldest = terminal.shift()
+      if (!oldest) break
+      bytes -= Buffer.byteLength(JSON.stringify(oldest.handle.snapshot().entries))
+      transcripts.delete(oldest.jobId)
     }
-    for (const ref of refs) {
-      const artifactKind =
-        ref.mediaType === "text/plain"
-          ? "stderr"
-          : ref.mediaType === TRANSCRIPT_MEDIA_TYPE
-            ? "transcript"
-            : "stdout"
-      try {
-        await withBoundedTimeout(
-          artifacts.abandonArtifact(
-            owner,
-            { jobId: job.id, hostAttemptId: attemptId, artifactKind },
-            { reason: "completed research result is owned by research ingestion" }
-          ),
-          TRANSCRIPT_ARTIFACT_TIMEOUT_MS,
-          "Runner artifact abandonment timed out"
+  }
+
+  function makeWriter(owner, { jobId, artifactKind }, { mediaType }) {
+    let sourceBytes = 0
+    let hash = createHash("sha256")
+    let finished = false
+    return {
+      async start() {
+        await session.startArtifact(jobId, artifactKind)
+      },
+      async write(chunk) {
+        if (finished) throw new Error("artifact writer is already finalized")
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        sourceBytes += bytes.length
+        hash.update(bytes)
+        await session.appendArtifact(jobId, artifactKind, bytes)
+      },
+      async finalize({ complete = true } = {}) {
+        if (finished) throw new Error("artifact writer is already finalized")
+        finished = true
+        return artifactReference(
+          jobId,
+          artifactKind,
+          mediaType,
+          sourceBytes,
+          hash.digest("hex"),
+          complete
         )
-      } catch {
-        // Best-effort cleanup of runner artifacts replaced by the research result.
-      }
+      },
+      async abort() {
+        finished = true
+        await session.discardArtifact(jobId, artifactKind)
+      },
     }
   }
 
-  async function writeTranscriptArtifact(entry, snapshot) {
-    if (!entry?.owner || typeof artifacts?.writeArtifact !== "function") {
-      if (entry?.owner) {
-        report(
-          "ERR_PI_TRANSCRIPT_ARTIFACT",
-          "Transcript artifact writing is unavailable in this runtime"
-        )
+  const artifacts = {
+    createArtifactWriter: makeWriter,
+    async writeArtifact(owner, importKey, { mediaType, bytes }) {
+      const jobId = importKey.jobId
+      const content = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
+      await session.writeTranscript(jobId, content)
+      return artifactReference(
+        jobId,
+        "transcript",
+        mediaType,
+        content.length,
+        createHash("sha256").update(content).digest("hex")
+      )
+    },
+    async importArtifact(owner, importKey, input = {}) {
+      const jobId = owner?.jobId ?? importKey?.jobId
+      if (!jobId) throw new Error("research artifact import requires a job")
+      const bytes = Buffer.isBuffer(input.bytes)
+        ? input.bytes
+        : input.stagingPath
+          ? await import("node:fs/promises").then((fs) => fs.readFile(input.stagingPath))
+          : Buffer.from(String(input.bytes ?? ""))
+      const sha256 = createHash("sha256").update(bytes).digest("hex")
+      if (input.expectedSha256 && input.expectedSha256 !== sha256) {
+        throw new Error("research artifact digest mismatch")
       }
-      return undefined
-    }
-    const bytes = encodeTranscriptDocument(snapshot)
-    try {
-      return await withBoundedTimeout(
-        artifacts.writeArtifact(entry.owner, entry.importKey, {
-          mediaType: TRANSCRIPT_MEDIA_TYPE,
-          bytes,
-          sourceBytes: bytes.length,
-          metadataBytes: 0,
-        }),
-        TRANSCRIPT_ARTIFACT_TIMEOUT_MS,
-        "Transcript artifact write timed out"
+      const taskId = importKey.taskId ?? "evidence"
+      const kind = `research-${taskId}`
+      await session.startArtifact(jobId, kind)
+      await session.appendArtifact(jobId, kind, bytes)
+      return artifactReference(
+        jobId,
+        kind,
+        input.mediaType ?? "application/json",
+        bytes.length,
+        sha256
       )
-    } catch (error) {
-      report(
-        "ERR_PI_TRANSCRIPT_ARTIFACT",
-        `Transcript artifact write failed: ${error?.message ?? "unknown failure"}`
-      )
-      await abandonArtifact(entry, "transcript artifact write failed")
-      return undefined
-    }
-  }
-
-  function recordSettlementResult({ jobId, event, eventAttempt, boundAttempt, keyed }) {
-    if (event.result === undefined) return
-    if (typeof board.recordResult !== "function") return
-    if (!resultWriter || storeDegraded()) return
-    const typed = event.result
-    // A keyed result must carry the runner's own attempt identity; a legacy
-    // unkeyed launch may fall back to its single bound attempt.
-    const resultAttempt = eventAttempt ?? (keyed ? undefined : boundAttempt)
-    if (resultAttempt === undefined && keyed) return
-    trackResult(
-      board
-        .recordResult(jobId, typed, {
-          writer: resultWriter,
-          ...(resultAttempt === undefined ? {} : { attemptId: resultAttempt }),
-        })
-        .then(async () => {
-          // The Board reference is durable before its blobs are promoted, so a
-          // crash leaves link_pending work for maintenance rather than an
-          // unreadable artifact.
-          await board.flush()
-          const ids = (typed.artifacts ?? []).map((artifact) => artifact.id)
-          if (ids.length > 0 && typeof artifacts?.markReferenced === "function") {
-            await artifacts.markReferenced(ids)
+    },
+    async markReferenced() {},
+    async abandonArtifact(owner, importKey) {
+      if (importKey?.jobId && importKey?.artifactKind) {
+        await session.discardArtifact(importKey.jobId, importKey.artifactKind)
+      }
+    },
+    async readArtifact({ artifactId, offsetBytes = 0, maxBytes = 64 * 1024 }, invocation) {
+      let identity = artifactIndex.get(artifactId)
+      if (!identity && /^[0-9a-f]{64}$/.test(String(artifactId ?? ""))) {
+        for (const candidate of session.list()) {
+          for (const kind of ["transcript", "stdout", "stderr"]) {
+            if (artifactIdFor(candidate.id, kind) === artifactId) {
+              identity = { jobId: candidate.id, kind }
+              break
+            }
           }
-        })
-        .catch((error) => {
-          report("ERR_PI_TYPED_RESULT", `Job Board typed result failed: ${error.message}`)
-        })
+          if (identity) break
+          for (const task of candidate.result?.tasks ?? []) {
+            for (const artifact of task.artifacts ?? []) {
+              if (artifact.id === artifactId) {
+                identity = { jobId: candidate.id, kind: `research-${task.taskId}`, research: true }
+                break
+              }
+            }
+            if (identity) break
+          }
+          if (identity) break
+        }
+      }
+      if ((identity?.research || !identity) && !board.researchArtifacts) {
+        await board.ensureResearchArtifacts?.()
+      }
+      if (identity?.research && board.researchArtifacts) {
+        return board.researchArtifacts.readArtifact(
+          { artifactId, offsetBytes, maxBytes },
+          invocation
+        )
+      }
+      if (!identity && board.researchArtifacts) {
+        return board.researchArtifacts.readArtifact(
+          { artifactId, offsetBytes, maxBytes },
+          invocation
+        )
+      }
+      if (!identity) {
+        const error = new Error("Artifact not found")
+        error.code = "ERR_ARTIFACT_NOT_FOUND"
+        throw error
+      }
+      const { jobId, kind } = identity
+      const job = session.get(jobId)
+      if (
+        !job ||
+        (typeof core.isJobAuthorized === "function" && !core.isJobAuthorized(job, invocation))
+      ) {
+        const error = new Error("Artifact not found")
+        error.code = "ERR_ARTIFACT_NOT_FOUND"
+        throw error
+      }
+      const result = await session.readArtifact(artifactFileName(jobId, kind), {
+        offset: offsetBytes,
+        limit: maxBytes,
+      })
+      return {
+        bytes: result.bytes,
+        offsetBytes: result.offset,
+        nextOffsetBytes: result.nextOffset,
+        eof: result.eof,
+      }
+    },
+    async close() {},
+  }
+
+  async function readTranscript(job, invocation, options = {}) {
+    if (!job) return undefined
+    if (typeof core.isJobAuthorized === "function" && !core.isJobAuthorized(job, invocation)) {
+      return undefined
+    }
+    const entry = transcripts.get(job.id)
+    if (entry) {
+      const snapshot = entry.handle.snapshot()
+      return {
+        available: true,
+        source: entry.handle.frozen ? "memory" : "live",
+        ...sliceTranscript(snapshot, options),
+      }
+    }
+    try {
+      const chunks = []
+      let offset = 0
+      for (let index = 0; index < 8 && offset < MAX_TRANSCRIPT_DOCUMENT_BYTES; index += 1) {
+        const read = await session.readTranscript(job.id, { offset, limit: 65536 })
+        chunks.push(read.bytes)
+        if (read.eof) break
+        offset = read.nextOffset
+      }
+      const parsed = parseTranscriptDocument(Buffer.concat(chunks))
+      if (!parsed)
+        return { available: false, source: "none", reason: "transcript could not be parsed" }
+      return { available: true, source: "artifact", ...sliceTranscript(parsed, options) }
+    } catch {
+      return { available: false, source: "none", reason: "no transcript is available for this job" }
+    }
+  }
+
+  async function recordReaping(jobId, evidence) {
+    if (closed || !evidence) return
+    pendingReaping.set(jobId, { ...(pendingReaping.get(jobId) ?? {}), ...evidence })
+    await flushReaping(jobId)
+  }
+
+  async function flushReaping(jobId) {
+    const evidence = pendingReaping.get(jobId)
+    if (!evidence) return
+    const direct = evidence.direct
+    const writerSafe =
+      direct === "exited" || direct === "not_created" || evidence.failedSafe === true
+    if (Object.keys(evidence).length > 0) {
+      await session.recordReaped(jobId, { ...evidence, writerSafe, direct })
+      if (pendingReaping.get(jobId) === evidence) pendingReaping.delete(jobId)
+      if (pendingReaping.has(jobId)) return flushReaping(jobId)
+    }
+    if (writerSafe) {
+      pendingLocalReaping.delete(jobId)
+      await drainLaneQueue(laneRootFor(jobId))
+    }
+  }
+
+  async function closeReaping(jobId) {
+    await flushReaping(jobId)
+    pendingLocalReaping.delete(jobId)
+    await drainLaneQueue(laneRootFor(jobId))
+  }
+
+  async function startPreparedAttempt(entry) {
+    const { job, description, prompt, cwd, model, thinking, onEvent, sessionFactory } = entry
+    if (closed) return board.get(job.id)
+    let childSession
+    try {
+      childSession = await sessionFactory(job)
+    } catch (error) {
+      await session.recordTerminal(job.id, {
+        state: "failed",
+        error: { code: "ERR_PI_SESSION_MATERIALIZE", message: error.message },
+        writerSafe: true,
+      })
+      return board.get(job.id)
+    }
+    const attemptCwd = childSession?.cwd ?? cwd
+    const transcriptEntry = createEntryForJob({
+      jobId: job.id,
+      description,
+      prompt,
+      cwd: attemptCwd,
+      model,
+      thinking,
+    })
+    pendingLocalReaping.add(job.id)
+    let handle
+    try {
+      handle =
+        runner.start({
+          jobId: job.id,
+          hostAttemptId: job.hostAttemptId ?? job.id,
+          owner: transcriptEntry.owner,
+          artifacts: durable ? artifacts : undefined,
+          description,
+          prompt,
+          cwd: attemptCwd,
+          model,
+          thinking,
+          onEvent,
+          onSpawn: ({ pid }) => {
+            void session
+              .recordStarted(job.id, {
+                pid,
+                sessionFileName: childSession?.sessionFile
+                  ? path.basename(childSession.sessionFile)
+                  : `${job.id}.jsonl`,
+              })
+              .catch((error) => reportError("ERR_PI_SESSION_STARTED", error))
+          },
+          transcript: transcriptEntry.handle,
+          onReaping: (reaping) => recordReaping(job.id, reaping),
+          onReapingClosed: () => closeReaping(job.id),
+          onExit: (event) => registerSettlement(job.id, event),
+          session: childSession,
+          previousJobId: job.previousJobId,
+        }) ?? {}
+    } catch (error) {
+      transcripts.delete(job.id)
+      pendingLocalReaping.delete(job.id)
+      await session.recordTerminal(job.id, {
+        state: "failed",
+        error: { code: "ERR_PI_RUNNER_START", message: error.message },
+        writerSafe: false,
+        admission: "unknown",
+      })
+      throw error
+    }
+    if (Number.isSafeInteger(handle?.pid) && handle.pid > 0) {
+      await session.recordStarted(job.id, {
+        pid: handle.pid,
+        sessionFileName: childSession?.sessionFile
+          ? path.basename(childSession.sessionFile)
+          : `${job.id}.jsonl`,
+      })
+    }
+    if (!TERMINAL.has(session.get(job.id)?.executionState)) handles.set(job.id, handle)
+    releaseChildName(job.parentSessionId, job.childName)
+    return board.get(job.id)
+  }
+
+  async function startAttempt(input) {
+    assertWritable()
+    const { parentSessionId, childName, previousJobId, defer } = input
+    reserveChildName(parentSessionId, childName, previousJobId)
+    try {
+      const jobId = input.hostAttemptId ?? idGenerator()
+      const job = await session.recordLaunch({
+        parentSessionId,
+        jobId,
+        rootJobId: previousJobId ? laneRootFor(previousJobId) : jobId,
+        previousJobId: previousJobId ?? null,
+        alias: nextAlias(),
+        childName,
+        agent: "pi",
+        description: input.description,
+        resumable:
+          input.resumable !== false && input.resultBinding === undefined && !session.ephemeral,
+        ephemeral:
+          input.resumable === false || input.resultBinding !== undefined || session.ephemeral,
+        mode:
+          input.resumable === false || input.resultBinding !== undefined || session.ephemeral
+            ? "ephemeral"
+            : "fresh",
+        launchKey: input.launchKey,
+        resultBinding: input.resultBinding,
+        requestHash: input.requestHash,
+        leaseAttempts: input.leaseAttempts,
+        hostAttemptId: input.hostAttemptId ?? jobId,
+      })
+      ownedIds.add(jobId)
+      const entry = {
+        ...input,
+        job: board.get(jobId),
+        sessionFactory:
+          input.sessionFactory ??
+          (input.resumable === false || input.resultBinding !== undefined || session.ephemeral
+            ? async () => undefined
+            : (current) => sessionStore.fresh({ rootJobId: current.id })),
+      }
+      if (defer) return queueAttempt(entry)
+      return startPreparedAttempt(entry)
+    } catch (error) {
+      releaseChildName(parentSessionId, childName)
+      throw error
+    }
+  }
+
+  function queueAttempt(entry) {
+    queuedAttempts.set(entry.job.id, entry)
+    return { job: entry.job, rootJobId: laneRootFor(entry.job.id), delivery: "queued" }
+  }
+
+  async function launch(input) {
+    return startAttempt(input)
+  }
+
+  async function launchFork(input) {
+    assertDurable()
+    const prepared = await sessionStore.prepareFork(input)
+    return startAttempt({
+      ...input,
+      sessionFactory: (job) => sessionStore.materializeFork({ rootJobId: job.id, prepared }),
+    })
+  }
+
+  async function launchKeyed(input = {}) {
+    assertDurable()
+    const { launchKey } = input
+    if (typeof launchKey !== "string" || launchKey.length === 0) return startAttempt(input)
+    const fingerprint =
+      input.requestHash ??
+      (typeof core.canonicalLaunchRequest === "function"
+        ? core.canonicalLaunchRequest({
+            host: "pi",
+            profileId,
+            parentSessionId: input.parentSessionId,
+            agent: input.agent ?? "pi",
+            prompt: input.prompt,
+            cwd: input.cwd,
+            model: input.model,
+            thinking: input.thinking,
+            resultBinding: input.resultBinding,
+            leaseAttempts: input.leaseAttempts,
+            retryGrant: input.retryGrant,
+            hostAttemptId: input.hostAttemptId || input.attemptId || "attempt-1",
+          }).requestHash
+        : undefined)
+    const previous = keyedAttempts.get(launchKey)
+    if (previous) {
+      if (previous.requestHash !== fingerprint) {
+        const error = new Error("The launch key is already bound to a different request")
+        error.code = "ERR_LAUNCH_REQUEST_CONFLICT"
+        throw error
+      }
+      return previous.result
+    }
+    const result = await startAttempt({ ...input, requestHash: fingerprint, resumable: false })
+    keyedAttempts.set(launchKey, { requestHash: fingerprint, result })
+    return {
+      action: "start",
+      job: result,
+      attemptId: result.hostAttemptId ?? result.id,
+      requestHash: fingerprint,
+      replay: "never",
+    }
+  }
+
+  async function sendMessage({
+    parentSessionId,
+    reference,
+    message,
+    model,
+    thinking,
+    onEvent,
+    cwd,
+  }) {
+    assertDurable()
+    const initial = resolveLaneReference(board.list({ parentSessionId }), reference)
+    const rootJobId = initial.root.id
+    const result = await withLaneLock(rootJobId, async () => {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const resolved = resolveLaneReference(board.list({ parentSessionId }), reference)
+        if (!isContinuableJob(resolved.root)) {
+          const error = new Error("Trusted research lanes are not continuable")
+          error.code = "ERR_PI_LANE_NOT_CONTINUABLE"
+          throw error
+        }
+        const latest = resolved.latest
+        const jobsById = new Map(board.list().map((job) => [job.id, job]))
+        if (TERMINAL.has(latest.executionState) && !isNativeWriterSafe(latest)) {
+          const error = new Error("The previous native writer has not been proven to exit")
+          error.code = "ERR_PI_LANE_RECONCILE_REQUIRED"
+          throw error
+        }
+        const readiness = laneReadiness(latest, jobsById)
+        if (!readiness.ready && readiness.code === "ERR_PI_LANE_RECONCILE_REQUIRED") {
+          const error = new Error("A preceding native writer has not been proven to exit")
+          error.code = "ERR_PI_LANE_RECONCILE_REQUIRED"
+          throw error
+        }
+        try {
+          const next = await startAttempt({
+            parentSessionId,
+            description: latest.description,
+            prompt: message,
+            cwd,
+            model,
+            thinking,
+            onEvent,
+            previousJobId: latest.id,
+            childName: latest.childName,
+            sessionFactory: (job) => sessionStore.resume({ rootJobId }),
+            defer: latest.executionState === "running" || latest.executionState === "cancelling",
+          })
+          return next?.delivery
+            ? next
+            : {
+                job: next,
+                rootJobId,
+                delivery: next?.executionState === "failed" ? "failed" : "started",
+              }
+        } catch (error) {
+          if (error?.code !== "ERR_LANE_SUCCESSOR_EXISTS" || attempt === 1) throw error
+        }
+      }
+      throw new Error("unreachable")
+    })
+    if (result.delivery === "queued") {
+      await drainLaneQueue(rootJobId)
+      const current = board.get(result.job.id) ?? result.job
+      return {
+        ...result,
+        job: current,
+        delivery:
+          current.executionState === "failed"
+            ? "failed"
+            : current.launch?.admission === "prepared"
+              ? "queued"
+              : "started",
+      }
+    }
+    return result
+  }
+
+  async function drainLaneQueue(rootJobId) {
+    return withLaneLock(rootJobId, async () => {
+      if (closed) return { startedIds: [] }
+      const startedIds = []
+      const failedIds = []
+      for (const entry of [...queuedAttempts.values()]) {
+        if (laneRootFor(entry.job.id) !== rootJobId) continue
+        const current = board.get(entry.job.id) ?? entry.job
+        if (TERMINAL.has(current.executionState)) {
+          queuedAttempts.delete(current.id)
+          releaseChildName(current.parentSessionId, current.childName)
+          continue
+        }
+        const readiness = laneReadiness(current, new Map(board.list().map((job) => [job.id, job])))
+        if (!readiness.ready) {
+          if (
+            readiness.code === "ERR_PI_LANE_RECONCILE_REQUIRED" &&
+            !pendingLocalReaping.has(readiness.ancestorId)
+          ) {
+            await session.recordTerminal(current.id, {
+              state: "failed",
+              error: {
+                code: "ERR_PI_LANE_RECONCILE_REQUIRED",
+                message:
+                  "The preceding native writer could not be proven to have exited; start a fresh lane",
+              },
+              writerSafe: true,
+            })
+            queuedAttempts.delete(current.id)
+            releaseChildName(current.parentSessionId, current.childName)
+            failedIds.push(current.id)
+          }
+          continue
+        }
+        try {
+          const started = await startPreparedAttempt(entry)
+          if (started?.executionState === "failed") failedIds.push(current.id)
+          else startedIds.push(current.id)
+        } catch (error) {
+          await session.recordTerminal(current.id, {
+            state: "failed",
+            error: { code: "ERR_PI_SESSION_START", message: error.message },
+            writerSafe: false,
+          })
+          failedIds.push(current.id)
+        } finally {
+          queuedAttempts.delete(current.id)
+          if (TERMINAL.has(board.get(current.id)?.executionState)) {
+            releaseChildName(current.parentSessionId, current.childName)
+          }
+        }
+      }
+      if (failedIds.length > 0) await notifyLaneOutcomes(rootJobId)
+      return { startedIds }
+    })
+  }
+
+  async function notifyLaneOutcomes(rootJobId) {
+    const hasQueued = [...queuedAttempts.values()].some(
+      (entry) =>
+        laneRootFor(entry.job.id) === rootJobId &&
+        !TERMINAL.has(board.get(entry.job.id)?.executionState ?? entry.job.executionState)
+    )
+    const hasActive = board
+      .list()
+      .some(
+        (job) =>
+          laneRootFor(job.id) === rootJobId &&
+          (job.executionState === "running" || job.executionState === "cancelling") &&
+          job.launch?.admission !== "prepared"
+      )
+    if (hasQueued || hasActive) return
+    for (const job of board.list()) {
+      if (
+        laneRootFor(job.id) === rootJobId &&
+        TERMINAL.has(job.executionState) &&
+        job.notificationState === "pending"
+      ) {
+        onTerminal?.(board.get(job.id))
+      }
+    }
+  }
+
+  function isForeignAttempt(job, event) {
+    const boundAttempt = job.launch?.hostAttemptId
+    const eventAttempt = event?.hostAttemptId
+    return eventAttempt !== undefined && boundAttempt !== undefined && eventAttempt !== boundAttempt
+  }
+
+  function isPreCreationSettlement(event) {
+    return (
+      event.direct === "not_created" ||
+      event.reaping?.direct === "not_created" ||
+      event.spawnEvidence?.creation === "not_created"
     )
   }
 
-  async function settleOwnedResult(job, event, { keyed, attemptId }) {
-    const durableNow = durable && !storeDegraded()
-    const entry = transcripts.get(job.id)
-    const resultBinding = job.launch?.resultBinding !== undefined
-    if (resultBinding && event.state === "completed") {
-      if (durableNow) await abandonRunnerArtifacts(job, event, attemptId)
-      return
-    }
-    if (!resultWriter || storeDegraded()) return
-    let transcriptRef
-    if (durableNow && entry?.owner) {
-      transcriptRef = await writeTranscriptArtifact(entry, entry.handle.snapshot())
-    }
-    const base =
-      event.result === undefined
-        ? undefined
-        : {
-            ...event.result,
-            ...(Array.isArray(event.result.artifacts)
-              ? { artifacts: [...event.result.artifacts] }
-              : {}),
-          }
-    let typed
-    if (base) {
-      typed = base
-      if (transcriptRef) typed.artifacts = [...(typed.artifacts ?? []), transcriptRef]
-    } else if (transcriptRef) {
-      typed = { artifacts: [transcriptRef] }
-    }
-    if (!typed) return
-    const resultAttempt = event.hostAttemptId ?? (keyed ? undefined : job.launch?.hostAttemptId)
-    if (resultAttempt === undefined && keyed) {
-      if (transcriptRef && entry) await abandonArtifact(entry, "missing attempt identity")
-      return
-    }
-    try {
-      await board.recordResult(job.id, typed, {
-        writer: resultWriter,
-        ...(resultAttempt === undefined ? {} : { attemptId: resultAttempt }),
-      })
-      await board.flush()
-      const ids = (typed.artifacts ?? []).map((artifact) => artifact.id)
-      if (ids.length > 0 && typeof artifacts?.markReferenced === "function") {
-        await artifacts.markReferenced(ids)
-      }
-    } catch (error) {
-      report("ERR_PI_TYPED_RESULT", `Job Board typed result failed: ${error.message}`)
-      if (transcriptRef && entry) await abandonArtifact(entry, "typed result was not recorded")
-    }
+  function settlementWriterSafe(event, preCreation) {
+    return (
+      preCreation ||
+      event.direct === "exited" ||
+      event.reaping?.direct === "exited" ||
+      event.reaping?.failedSafe === true
+    )
   }
 
-  async function settleOwnedJob(jobId, job, event) {
-    await recordReaping(jobId, event.reaping)
-    const boundAttempt = job.launch?.hostAttemptId
-    const eventAttempt = event?.hostAttemptId
-    const attemptId = eventAttempt ?? boundAttempt
-    const keyed = job.launch?.launchKey !== undefined
-    const alreadyTerminal = TERMINAL.has(job.executionState)
-    const preCreation =
-      event.direct === "not_created" || event.spawnEvidence?.creation === "not_created"
+  async function recordSettlementResult(jobId, job, event, entry, preCreation) {
+    const resultBinding = job.launch?.resultBinding !== undefined
+    if (resultBinding && event.state === "completed") return
+    let typed = event.result
+    if (!resultBinding && !preCreation && entry && durable) {
+      const bytes = encodeTranscriptDocument(entry.handle.snapshot())
+      if (closed) return
+      let ref
+      try {
+        ref = await artifacts.writeArtifact(
+          entry.owner,
+          { jobId, artifactKind: "transcript" },
+          { mediaType: TRANSCRIPT_MEDIA_TYPE, bytes }
+        )
+      } catch (error) {
+        reportError("ERR_PI_TRANSCRIPT_ARTIFACT", error)
+        await artifacts.abandonArtifact(
+          entry.owner,
+          { jobId, artifactKind: "transcript" },
+          { reason: "transcript write failed" }
+        )
+      }
+      if (ref) {
+        typed = {
+          ...(typed ?? {}),
+          artifacts: [...(typed?.artifacts ?? []), ref],
+        }
+      }
+    }
+    if (!typed) return
+    typed.legacyProjection ??= {
+      executionState: event.state,
+      resultSummary: event.resultSummary,
+      error: event.error,
+    }
+    if (closed) return
+    await board.recordResult(jobId, typed, { attemptId: job.launch.hostAttemptId })
+  }
+
+  async function settle(jobId, event) {
+    if (closed) return recordReaping(jobId, event?.reaping)
+    const job = board.get(jobId)
+    if (!job) return
+    if (isForeignAttempt(job, event)) {
+      await recordReaping(jobId, event.reaping)
+      return
+    }
+    if (event.reaping) await recordReaping(jobId, event.reaping)
     const entry = transcripts.get(jobId)
     if (entry) prepareTranscriptTerminal(entry, event)
+    const preCreation = isPreCreationSettlement(event)
     if (preCreation) transcripts.delete(jobId)
-    if (!alreadyTerminal) {
-      if (!preCreation) await settleOwnedResult(job, event, { keyed, attemptId })
-      await board.markTerminal(jobId, {
+    if (!TERMINAL.has(job.executionState)) {
+      await session.recordTerminal(jobId, {
         state: event.state,
-        ...(event.resultSummary === undefined ? {} : { resultSummary: event.resultSummary }),
-        ...(event.error === undefined ? {} : { error: event.error }),
+        summary: event.resultSummary,
+        error: event.error,
+        writerSafe: settlementWriterSafe(event, preCreation),
       })
       handles.delete(jobId)
-    } else {
-      recordSettlementResult({ jobId, event, eventAttempt, boundAttempt, keyed })
+      if (closed) return
+      await recordSettlementResult(jobId, job, event, entry, preCreation)
     }
-    recordSettlementAdmission({ jobId, attemptId, event, job, keyed })
-    pruneTranscriptRegistry()
-    try {
-      onTerminal?.(board.get(jobId))
-    } catch (error) {
-      report(
-        "ERR_PI_TERMINAL_NOTIFICATION",
-        `Job Board terminal notification failed: ${error.message}`
-      )
-    }
+    await flushReaping(jobId)
+    pruneTranscripts()
+    await drainLaneQueue(laneRootFor(jobId))
+    await notifyLaneOutcomes(laneRootFor(jobId))
   }
 
   function registerSettlement(jobId, event) {
     handles.delete(jobId)
-    const promise = trackResult(settle(jobId, event))
+    const promise = track(settle(jobId, event))
     settlementPromises.set(jobId, promise)
     promise
       .finally(() => {
@@ -738,508 +1072,25 @@ export async function createPiBoard({
     return promise
   }
 
-  async function settle(jobId, event) {
-    if (closed) {
-      await recordReaping(jobId, event?.reaping)
-      return
+  async function cancelActiveAttempt(before) {
+    const settling = settlementPromises.get(before.id)
+    if (settling) return board.get(before.id)
+    const handle = handles.get(before.id)
+    if (before.executionState === "running" && handle?.cancellationSupported === false)
+      return before
+    if (before.launch?.admission === "prepared") {
+      await session.requestCancellation(before.id)
+      await session.recordTerminal(before.id, { state: "cancelled", writerSafe: true })
+      return board.get(before.id)
     }
-    const job = board.get(jobId)
-    if (!job) return
-    if (isForeignAttemptEvent(event, job)) {
-      await recordReaping(jobId, event.reaping)
-      return
-    }
-    await settleOwnedJob(jobId, job, event)
-  }
-
-  async function launch({ parentSessionId, description, prompt, cwd, model, thinking, onEvent }) {
-    // A degraded Board keeps this launch inline-only: no shared artifact owner
-    // and no durable typed result can be admitted.
-    const durableNow = durable && !storeDegraded()
-    // The first launch allocates the durable host attempt identity; the output
-    // artifact import key is derived from it, so a finalization retry reuses the
-    // same deterministic ArtifactRef.
-    const hostAttemptId = idGenerator()
-    const job = await board.registerLaunch({
-      host: "pi",
-      hostTaskId: hostAttemptId,
-      parentSessionId,
-      agent: "pi",
-      description,
-      launch: { schemaVersion: 1, hostAttemptId },
-    })
-    const owner = durableNow
-      ? {
-          kind: "job",
-          host: "pi",
-          profileId,
-          parentSessionId,
-          jobId: job.id,
-        }
-      : undefined
-    const transcriptEntry = createEntryForJob({
-      jobId: job.id,
-      parentSessionId,
-      description,
-      prompt,
-      cwd,
-      model,
-      thinking,
-      owner: artifacts === undefined || !durableNow ? undefined : owner,
-      hostAttemptId,
-    })
-    const handle =
-      runner.start({
-        jobId: job.id,
-        hostAttemptId,
-        owner: artifacts === undefined || !durableNow ? undefined : owner,
-        artifacts: artifacts === undefined || !durableNow ? undefined : artifacts,
-        description,
-        prompt,
-        cwd,
-        model,
-        thinking,
-        onEvent,
-        transcript: transcriptEntry.handle,
-        onReaping: (reaping) => recordReaping(job.id, reaping),
-        onExit: (event) => {
-          // The runner never awaits its own settlement; track it so disposal
-          // cannot outrun a terminal Board write. The promise is returned so a
-          // test driver can await the exact settlement it just delivered.
-          return registerSettlement(job.id, event)
-        },
-      }) ?? {}
-    const current = board.get(job.id)
-    if (
-      current &&
-      (current.executionState === "running" || current.executionState === "cancelling") &&
-      !settlementPromises.has(job.id)
-    ) {
-      handles.set(job.id, handle)
-    } else {
-      // A synchronous terminal outcome (for example a synchronous supervisor
-      // start failure) must not leave a stale handle registered.
-      handles.delete(job.id)
-      handle?.dispose?.()
-    }
-    return job
-  }
-
-  /**
-   * Keyed Pi launch: durable prepare, flush, and authorized readback happen
-   * before the start gate, and the preallocated host attempt ID is the native
-   * task ID from the first byte. The same launch key with the same canonical
-   * request reuses the original job; a different request conflicts without
-   * spawning. Cancel-before-start is settled by the Board gate and never
-   * reaches the runner.
-   */
-  let unknownRequestFingerprint = 0
-
-  function keyedRequestFingerprint(input) {
-    if (typeof core.canonicalLaunchRequest !== "function") return undefined
-    try {
-      return core.canonicalLaunchRequest({
-        host: "pi",
-        profileId,
-        parentSessionId: input.parentSessionId,
-        agent: "pi",
-        prompt: input.prompt,
-        cwd: input.cwd,
-        model: input.model,
-        thinking: input.thinking,
-        resultBinding: input.resultBinding,
-        leaseAttempts: input.leaseAttempts,
-        env: input.env,
-        hostAttemptId: "pending-attempt",
-      }).requestHash
-    } catch {
-      return undefined
-    }
-  }
-
-  function launchKeyed(input = {}) {
-    const { launchKey } = input
-    if (typeof launchKey !== "string" || launchKey.length === 0) {
-      return launchKeyedInner(input)
-    }
-    const fingerprint = keyedRequestFingerprint(input)
-    const joinKey = JSON.stringify([
-      "pi",
-      profileId,
-      input.parentSessionId ?? "",
-      launchKey,
-      fingerprint ?? `unfingerprinted-${++unknownRequestFingerprint}`,
-    ])
-    const existing = pendingKeyedCalls.get(joinKey)
-    if (existing) return existing
-    let resolve
-    let reject
-    const joined = new Promise((res, rej) => {
-      resolve = res
-      reject = rej
-    })
-    // A caller that never joins must not surface an unhandled rejection.
-    joined.catch(() => {})
-    pendingKeyedCalls.set(joinKey, joined)
-    return launchKeyedInner(input)
-      .then(
-        (result) => {
-          resolve(result)
-          return result
-        },
-        (error) => {
-          reject(error)
-          throw error
-        }
-      )
-      .finally(() => {
-        if (pendingKeyedCalls.get(joinKey) === joined) pendingKeyedCalls.delete(joinKey)
-      })
-  }
-
-  async function launchKeyedInner({
-    parentSessionId,
-    description,
-    prompt,
-    cwd,
-    model,
-    thinking,
-    launchKey,
-    resultBinding,
-    leaseAttempts,
-    env,
-    previousJobId,
-    binding,
-    hostAttemptId,
-    retryGrant,
-    agent,
-    onEvent,
-  } = {}) {
-    if (closed) {
-      return { action: "interrupted", replay: "never", reason: "the Pi session is closing" }
-    }
-    const durableNow = durable && !storeDegraded()
-    if (!durableNow) {
-      return {
-        action: "unsupported",
-        replay: "never",
-        reason: "keyed launch requires the durable profile Board owner",
-      }
-    }
-    if (typeof launchKey !== "string" || launchKey.length === 0) {
-      return { action: "unsupported", replay: "never", reason: "launchKey is required" }
-    }
-
-    let preparedLaunch
-    try {
-      preparedLaunch = await board.prepareLaunch({
-        host: "pi",
-        profileId,
-        parentSessionId,
-        agent: agent ?? "pi",
-        description,
-        launchKey,
-        binding: binding ?? "preallocated",
-        prompt,
-        cwd,
-        model,
-        thinking,
-        ...(resultBinding === undefined ? {} : { resultBinding }),
-        ...(leaseAttempts === undefined ? {} : { leaseAttempts }),
-        ...(env === undefined ? {} : { env }),
-        ...(previousJobId === undefined ? {} : { previousJobId }),
-        ...(hostAttemptId === undefined ? {} : { hostAttemptId, hostTaskId: hostAttemptId }),
-        ...(retryGrant === undefined ? {} : { retryGrant }),
-      })
-    } catch (error) {
-      if (error?.code === "LAUNCH_UNSUPPORTED") {
-        return {
-          action: "unsupported",
-          replay: "never",
-          reason:
-            typeof core?.sanitizePublicText === "function"
-              ? core.sanitizePublicText(error.message)
-              : "the launch is unsupported on this host",
-        }
-      }
-      throw error
-    }
-    if (preparedLaunch.action !== "start") {
-      const attemptId = preparedLaunch.attemptId
-      const inFlight = attemptId === undefined ? undefined : keyedStarts.get(attemptId)
-      if (
-        inFlight &&
-        (preparedLaunch.effects === "pending" ||
-          (preparedLaunch.action === "reuse" && preparedLaunch.admission === "prepared"))
-      ) {
-        return await inFlight
-      }
-      return preparedLaunch
-    }
-
-    const jobId = preparedLaunch.job.id
-    const attemptId = preparedLaunch.attemptId
-    const requestHash = preparedLaunch.requestHash
-    const startPromise = (async () => {
-      if (closed) {
-        await board.disposeLaunch(jobId, attemptId, { requestHash })
-        return {
-          action: "interrupted",
-          job: board.get(jobId),
-          attemptId,
-          replay: "never",
-        }
-      }
-      const gate = await board.enterLaunchGate(jobId, attemptId, { requestHash })
-      if (gate.action !== "start") {
-        return {
-          ...preparedLaunch,
-          action: gate.action,
-          job: board.get(jobId),
-          replay: "never",
-        }
-      }
-
-      const owner =
-        artifacts === undefined
-          ? undefined
-          : { kind: "job", host: "pi", profileId, parentSessionId, jobId }
-      const transcriptEntry = createEntryForJob({
-        jobId,
-        parentSessionId,
-        description,
-        prompt,
-        cwd,
-        model,
-        thinking,
-        owner,
-        hostAttemptId: attemptId,
-      })
-      let handle
-      let terminalEvent
-      let admission
-      let admissionError
-      let launchFinished
-      const launchDone = new Promise((resolve) => {
-        launchFinished = resolve
-      })
-      inflightLaunches.set(jobId, launchDone)
-
-      try {
-        try {
-          handle =
-            runner.start({
-              jobId,
-              hostAttemptId: attemptId,
-              owner: artifacts === undefined ? undefined : owner,
-              artifacts,
-              description,
-              prompt,
-              cwd,
-              model,
-              thinking,
-              onEvent,
-              transcript: transcriptEntry.handle,
-              onReaping: (reaping) => recordReaping(jobId, reaping),
-              onExit: (event) => {
-                terminalEvent = event
-                return registerSettlement(jobId, event)
-              },
-            }) ?? {}
-        } catch (error) {
-          transcripts.delete(jobId)
-          // A synchronous start exception is post-gate ambiguity: never claim
-          // not_created, and record unknown before surfacing the failure.
-          try {
-            await board.recordLaunchAdmission({
-              jobId,
-              attemptId,
-              state: "unknown",
-              nativeProcess: "unknown",
-              handoff: { state: "unknown" },
-              requestHash,
-            })
-          } catch (admissionFailure) {
-            admissionError = admissionFailure
-          }
-          throw error
-        }
-
-        const currentGate = board.getLaunchGate(jobId)
-        const intent = currentGate?.disposeIntent
-          ? { state: "pending", intent: "dispose" }
-          : currentGate?.cancelIntent
-            ? { state: "pending", intent: "cancel" }
-            : { state: "sent" }
-        const currentAdmission = board.get(jobId)?.launch?.admission
-        if (currentAdmission === "failed-safe" || currentAdmission === "unknown") {
-          // An asynchronous terminal event won the admission race; its evidence
-          // is authoritative and admitted may not overwrite it.
-          admission = { interruptRequired: false }
-        } else if (
-          terminalEvent?.failedSafe === true &&
-          terminalEvent.direct === "not_created" &&
-          typeof core.isTrustedFailedSafeEvidence === "function" &&
-          core.isTrustedFailedSafeEvidence(terminalEvent.spawnEvidence)
-        ) {
-          admission = await board.recordLaunchAdmission({
-            jobId,
-            attemptId,
-            state: "failed-safe",
-            evidence: terminalEvent.spawnEvidence,
-            requestHash,
-          })
-        } else if (
-          terminalEvent !== undefined &&
-          terminalEvent.state === "failed" &&
-          terminalEvent.direct === "unknown"
-        ) {
-          admission = await board.recordLaunchAdmission({
-            jobId,
-            attemptId,
-            state: "unknown",
-            nativeProcess: "unknown",
-            handoff: { state: "unknown" },
-            requestHash,
-          })
-        } else {
-          admission = await board.recordLaunchAdmission({
-            jobId,
-            attemptId,
-            state: "admitted",
-            hostTaskId: attemptId,
-            handoff: intent,
-            requestHash,
-          })
-        }
-      } catch (error) {
-        admissionError ??= error
-      } finally {
-        const currentGate = board.getLaunchGate(jobId)
-        const intent = currentGate?.disposeIntent
-          ? "dispose"
-          : currentGate?.cancelIntent
-            ? "cancel"
-            : undefined
-        if (intent !== undefined && !interruptedAttempts.has(attemptId)) {
-          interruptedAttempts.add(attemptId)
-          // The native handle is retained first, and the interrupt is sent even
-          // when the admission write above failed.
-          const cancelled = await boundedHandoff(() => handle?.cancel?.())
-          const delivered = !cancelled.timedOut && cancelled.value?.status === "accepted"
-          const handoffState = delivered ? "sent" : "unknown"
-          try {
-            await boundedHandoff(
-              board.markLaunchHandoff({
-                jobId,
-                attemptId,
-                state: handoffState,
-                requestHash,
-              })
-            )
-          } catch {
-            // A degraded Board keeps the last durable handoff state.
-          }
-          if (intent === "dispose" && !admissionError) {
-            // Disposal after the gate settles only after a real late handle was
-            // interrupted; the bound covers the handoff when no handle arrives.
-            const current = board.get(jobId)
-            if (
-              current &&
-              (current.executionState === "running" || current.executionState === "cancelling")
-            ) {
-              const handoff = current.launch?.handoff
-              const deliveryProven =
-                delivered || (handoff?.state === "sent" && handoff.intent !== undefined)
-              if (!deliveryProven) {
-                // `nativeProcess: unknown` is durable launch evidence, so it is
-                // recorded through the Board instead of a local mirror edit.
-                await boundedHandoff(
-                  board.recordLaunchAdmission({
-                    jobId,
-                    attemptId,
-                    state: "unknown",
-                    nativeProcess: "unknown",
-                    handoff: { state: "unknown", intent },
-                    requestHash,
-                  })
-                )
-                const reaping = await boundedHandoff(() =>
-                  board.updateReaping(jobId, {
-                    schemaVersion: 1,
-                    direct: "unknown",
-                    descendants: "unknown",
-                    failedSafe: false,
-                  })
-                )
-                if (reaping.error) {
-                  report(
-                    "ERR_PI_DISPOSAL_REAPING",
-                    `Job Board disposal reaping evidence failed: ${reaping.error.message}`
-                  )
-                }
-              }
-              await board.markTerminal(jobId, {
-                state: "interrupted",
-                error: deliveryProven
-                  ? {
-                      code: "LAUNCH_DISPOSED",
-                      message: "The host disposed while the native attempt was being admitted",
-                    }
-                  : {
-                      code: "LAUNCH_DISPOSAL_UNKNOWN",
-                      message:
-                        "The host disposed before the native attempt handoff could be proven; reaping remains unknown",
-                    },
-              })
-              const settlement = await boundedHandoff(
-                Promise.resolve()
-                  .then(() => board.flush())
-                  .then(() => board.readbackLaunch({ jobId, attemptId, requestHash }))
-              )
-              if (settlement.error) {
-                report(
-                  "ERR_PI_DISPOSAL_SETTLEMENT",
-                  `Job Board disposal settlement failed: ${settlement.error.message}`
-                )
-              }
-            }
-          }
-        }
-        launchFinished()
-        if (inflightLaunches.get(jobId) === launchDone) inflightLaunches.delete(jobId)
-      }
-      if (admissionError) throw admissionError
-
-      const current = board.get(jobId)
-      if (
-        current &&
-        (current.executionState === "running" || current.executionState === "cancelling") &&
-        !settlementPromises.has(jobId)
-      ) {
-        handles.set(jobId, handle)
-      } else {
-        handles.delete(jobId)
-        handle?.dispose?.()
-      }
-      return {
-        action: "start",
-        job: current,
-        attemptId,
-        replay: "never",
-        interruptRequired: admission?.interruptRequired === true,
-      }
-    })()
-
-    keyedStarts.set(attemptId, startPromise)
-    try {
-      return await startPromise
-    } finally {
-      if (keyedStarts.get(attemptId) === startPromise) keyedStarts.delete(attemptId)
-    }
+    const job = await session.requestCancellation(before.id)
+    if (before.executionState === "running" && job.executionState === "cancelling")
+      handle?.cancel?.()
+    return board.get(before.id)
   }
 
   async function cancel(idOrAlias) {
+    assertWritable()
     const before = board.get(idOrAlias)
     if (!before) return before
     const settling = settlementPromises.get(before.id)
@@ -1247,103 +1098,83 @@ export async function createPiBoard({
       await Promise.resolve(settling).catch(() => {})
       return board.get(before.id)
     }
-    const handle = handles.get(before.id)
-    // A host that cannot prove a safe process capability never signals and never
-    // enters `cancelling`; the job stays running.
-    if (before.executionState === "running" && handle?.cancellationSupported === false) {
-      return before
-    }
-    const gate = board.getLaunchGate?.(before.id)
-    if (gate && before.launch?.launchKey !== undefined) {
-      // The Core call registers safety intent synchronously before any await;
-      // the native interrupt must not wait for its durable settlement.
-      return (async () => {
-        const durability = board.requestLaunchCancellation(before.id, gate.attemptId, {
-          requestHash: before.launch.requestHash,
-        })
-        durability.catch(() => {})
-        const currentHandle = handles.get(before.id)
-        if (currentHandle && !interruptedAttempts.has(gate.attemptId)) {
-          interruptedAttempts.add(gate.attemptId)
-          const cancelled = await boundedHandoff(() => currentHandle.cancel?.())
-          const delivered = !cancelled.timedOut && cancelled.value?.status === "accepted"
-          try {
-            await boundedHandoff(
-              board.markLaunchHandoff({
-                jobId: before.id,
-                attemptId: gate.attemptId,
-                state: delivered ? "sent" : "unknown",
-                requestHash: before.launch.requestHash,
-              })
-            )
-          } catch {
-            // The durable handoff keeps its previous bounded state.
-          }
-        }
-        const settled = await boundedHandoff(durability)
-        if (settled.error) throw settled.error
-        if (settled.timedOut) {
-          const error = new Error("keyed cancellation durability timed out")
-          error.code = "LAUNCH_SETTLEMENT_TIMEOUT"
-          throw error
-        }
-        return board.get(before.id)
-      })()
-    }
-    const wasRunning = before.executionState === "running"
-    const job = await board.requestCancellation(idOrAlias)
-    if (!job) return job
-    if (wasRunning && job.executionState === "cancelling") {
-      handle?.cancel?.()
-    }
-    return board.get(job.id)
-  }
-
-  async function markInjected(ids) {
-    await board.markInjected(ids)
-  }
-
-  function invocationForParent(parentSessionId) {
-    if (!parentSessionId || !board.profileId) return undefined
-    return core.createInvocationContext({
-      principal: {
-        host: "pi",
-        profileId: board.profileId,
-        sessionId: parentSessionId,
-        kind: "local",
-      },
-      scope: { host: "pi", profileId: board.profileId, parentSessionId },
+    const rootJobId = laneRootFor(before.id)
+    return withLaneLock(rootJobId, async () => {
+      const current = board.get(before.id) ?? before
+      if (queuedAttempts.has(before.id)) queuedAttempts.delete(before.id)
+      releaseChildName(current.parentSessionId, current.childName)
+      return cancelActiveAttempt(current)
     })
   }
 
-  function publicJob(parentSessionId, job) {
-    const invocation = invocationForParent(parentSessionId)
-    if (!invocation) return undefined
-    const project = typeof core?.view === "function" ? core.view : core?.toPublicJobDto
-    if (typeof project !== "function") return undefined
-    try {
-      return project(job, invocation, { now: board.now() })
-    } catch {
-      return undefined
-    }
+  async function cancelExactAttempt(target) {
+    assertWritable()
+    if (!target) return { accepted: false, executionState: "stale" }
+    return withLaneLock(target.laneId, async () => {
+      const current = board.get(target.attemptId)
+      if (!current || laneRootFor(current.id) !== target.laneId) {
+        return { accepted: false, executionState: "stale" }
+      }
+      const queueState =
+        current.launch?.admission === "prepared" && queuedAttempts.has(current.id)
+          ? "queued"
+          : "active"
+      if (current.executionState !== target.executionState || queueState !== target.queueState) {
+        return { accepted: false, executionState: "stale" }
+      }
+      if (settlementPromises.has(current.id)) {
+        return { accepted: false, executionState: "stale" }
+      }
+      if (queueState === "queued") {
+        queuedAttempts.delete(current.id)
+        releaseChildName(current.parentSessionId, current.childName)
+      }
+      const job = await cancelActiveAttempt(current)
+      return { accepted: true, executionState: job.executionState }
+    })
   }
 
-  /**
-   * One complete provider-visible block for active work and newly terminal
-   * outcomes. Only `pending` outcomes are delivered; the caller marks their IDs
-   * injected right after the returned block is placed in the request. Pi has no
-   * acknowledgement boundary, so injected outcomes are never re-delivered or
-   * promoted to `acknowledged`.
-   */
+  async function laneStatuses(parentSessionId) {
+    const jobs = board.list({ parentSessionId })
+    const jobsById = new Map(jobs.map((job) => [job.id, job]))
+    const queuedAttemptIds = new Set(
+      [...queuedAttempts.keys()].filter((jobId) => !TERMINAL.has(board.get(jobId)?.executionState))
+    )
+    const liveOwned = new Set(board.snapshot().liveOwnedJobIds)
+    for (const job of jobs) {
+      if (job.launch?.admission === "prepared" && liveOwned.has(job.id))
+        queuedAttemptIds.add(job.id)
+    }
+    const projected = projectPiLanes(jobs, { queuedAttemptIds })
+    const resumableRoots = new Map()
+    for (const lane of projected) {
+      const root = jobsById.get(lane.id)
+      let resumable = durable && !lane.linkError && isContinuableJob(root)
+      if (resumable) {
+        for (const attemptId of lane.attemptIds) {
+          const attempt = jobsById.get(attemptId)
+          if (TERMINAL.has(attempt?.executionState) && !isNativeWriterSafe(attempt)) {
+            resumable = false
+            break
+          }
+        }
+      }
+      if (resumable) {
+        try {
+          await sessionStore.resume({ rootJobId: lane.id })
+        } catch {
+          resumable = false
+        }
+      }
+      resumableRoots.set(lane.id, resumable)
+    }
+    return projectPiLanes(jobs, { queuedAttemptIds, resumableRoots })
+  }
+
   async function contextBlock(parentSessionId) {
-    // The mirror is refreshed before every provider read so a job settled by
-    // another Pi process (or a notification still in flight) is never presented
-    // one request late.
-    await board.refresh?.()
-    const jobs = board
-      .list({ parentSessionId })
-      .map((job) => publicJob(parentSessionId, job))
-      .filter(Boolean)
+    const rawJobs = board.list({ parentSessionId })
+    const queuedIds = new Set(queuedAttempts.keys())
+    const jobs = rawJobs.map((job) => publicJob(parentSessionId, job)).filter(Boolean)
     const active = jobs.filter(
       (job) => job.executionState === "running" || job.executionState === "cancelling"
     )
@@ -1351,23 +1182,28 @@ export async function createPiBoard({
       (job) => TERMINAL.has(job.executionState) && job.notificationState === "pending"
     )
     if (active.length === 0 && pending.length === 0) return { text: "", pendingIds: [] }
-
     const lines = [
       core.JOB_BOARD_HEADING,
       core.JOB_BOARD_SENTINEL,
       "For a join, call `wait_for_jobs`. In TUI you may end the turn and let wake-on-idle deliver completion; otherwise call `wait_for_jobs` before ending the turn. Never poll running jobs with `sleep`. Result bodies arrive in this Board note.",
       "",
     ]
-
-    if (active.length > 0) {
-      lines.push("#### Running")
-      for (const job of active) {
-        lines.push(`- ${job.alias} / ${job.id} / ${job.agent} / ${job.executionState}`)
+    const queued = active.filter((job) => queuedIds.has(job.id))
+    const running = active.filter((job) => !queuedIds.has(job.id))
+    for (const [title, selected] of [
+      ["Running", running],
+      ["Queued", queued],
+    ]) {
+      if (selected.length === 0) continue
+      lines.push(`#### ${title}`)
+      for (const job of selected) {
+        lines.push(
+          `- ${job.alias} / ${job.id} / ${job.agent} / ${title === "Queued" ? "queued" : job.executionState}`
+        )
         lines.push(`  Objective: ${job.description}`)
       }
       lines.push("")
     }
-
     if (pending.length > 0) {
       lines.push(core.JOB_BOARD_PENDING_HEADING)
       let digestBytes = 0
@@ -1375,11 +1211,10 @@ export async function createPiBoard({
       for (const job of pending) {
         lines.push(`- ${job.alias} / ${job.id} / ${job.agent} / ${job.executionState}`)
         lines.push(`  Objective: ${job.description}`)
-        if (job.resultPreview.length > 0) {
-          lines.push(`  Result: ${job.resultPreview.slice(0, 2000)}`)
-        }
+        const preview = job.resultPreview ?? ""
+        if (preview.length > 0) lines.push(`  Result: ${preview.slice(0, 2000)}`)
         if (job.error !== undefined) lines.push(`  Error: ${job.error.message ?? ""}`)
-        if (TRANSCRIPT_FAILURE_STATES.has(job.executionState)) {
+        if (FAILURE_STATES.has(job.executionState)) {
           const digest = failureDigestFor(job.id)
           if (digest) {
             const rendered = []
@@ -1401,55 +1236,41 @@ export async function createPiBoard({
         "These outcomes were delivered once. Pi has no acknowledgement boundary: use `parallel_status` before relying on a result."
       )
     }
-
     return { text: lines.join("\n"), pendingIds: pending.map((job) => job.id) }
   }
 
-  /**
-   * Complete human-readable read for `/ps` and the model. `buildPsText` is the
-   * canonical tabular view; pending and injected outcomes add their result or
-   * error so a reader never has to guess why a job ended.
-   */
   async function snapshotText(parentSessionId) {
-    await board.refresh?.()
     const invocation = invocationForParent(parentSessionId)
     if (!invocation) return "No background tasks."
-    const lines = [core.buildPsText(board, invocation, { now: board.now() })]
-    const rawJobs = board.list({ parentSessionId })
-    const activityLines = []
-    let activityBytes = 0
-    for (const job of rawJobs) {
-      if (job.executionState !== "running" && job.executionState !== "cancelling") continue
-      const activity = activityFor(job.id, 120)
-      if (!activity) continue
-      const bounded = truncateUtf8Bytes(
-        `- ${job.alias} / ${job.id}: ${sanitizeTranscriptText(activity)}`,
-        300
-      ).text
-      if (activityBytes + Buffer.byteLength(bounded, "utf8") > 1200) break
-      activityLines.push(bounded)
-      activityBytes += Buffer.byteLength(bounded, "utf8") + 1
-    }
-    if (activityLines.length > 0) lines.push("", "Activity", ...activityLines)
-    const details = rawJobs
+    const lanes = await laneStatuses(parentSessionId)
+    if (lanes.length === 0) return "No background tasks."
+    const now = board.now()
+    const displayLanes = lanes.map((lane) => {
+      const attemptId = lane.activeAttemptId ?? lane.latestJobId
+      const attempt = board.get(attemptId)
+      const active = lane.activeAttemptId !== undefined
+      const end = active ? now : Number(attempt?.terminalAt ?? now)
+      return {
+        ...lane,
+        elapsedSeconds: Math.max(0, Math.round((end - Number(attempt?.launchedAt ?? now)) / 1000)),
+        activity: active ? activityFor(attemptId, 80) : undefined,
+      }
+    })
+    const lines = formatPlainRosterLines({ lanes: displayLanes })
+    const details = board
+      .list({ parentSessionId })
       .map((job) => publicJob(parentSessionId, job))
       .filter(Boolean)
-      .filter(
-        (job) =>
-          TERMINAL.has(job.executionState) &&
-          (job.notificationState === "pending" || job.notificationState === "injected")
-      )
-
+      .filter((job) => job.notificationState === "pending" || job.notificationState === "injected")
     if (details.length > 0) {
       lines.push("", "Outcomes")
       let digestBytes = 0
       for (const job of details) {
-        lines.push(`- ${job.alias} / ${job.id} / ${job.executionState} / ${job.notificationState}`)
-        if (job.resultPreview.length > 0) {
-          lines.push(`  Result: ${job.resultPreview.slice(0, 500)}`)
-        }
+        lines.push(`- ${job.alias} / ${job.executionState} / ${job.notificationState}`)
+        const preview = job.resultPreview ?? ""
+        if (preview.length > 0) lines.push(`  Result: ${preview.slice(0, 500)}`)
         if (job.error !== undefined) lines.push(`  Error: ${job.error.message ?? ""}`)
-        if (TRANSCRIPT_FAILURE_STATES.has(job.executionState)) {
+        if (FAILURE_STATES.has(job.executionState)) {
           const digest = failureDigestFor(job.id)
           if (digest) {
             const remaining = SNAPSHOT_DIGEST_MAX_BYTES - digestBytes
@@ -1462,253 +1283,145 @@ export async function createPiBoard({
         }
       }
     }
-
     return lines.join("\n")
   }
 
-  async function readTranscript(job, invocation, options = {}) {
-    if (!job) return undefined
-    if (typeof core.isJobAuthorized === "function" && !core.isJobAuthorized(job, invocation)) {
-      return undefined
+  async function detailsText(resolved, parentSessionId) {
+    const lane = resolved?.lane
+    if (!lane) return "No background subagents."
+    const attemptId =
+      lane.selectedAttemptId ??
+      lane.activeAttemptId ??
+      lane.attemptIds?.filter((id) => !lane.queuedAttemptIds?.includes(id)).at(-1) ??
+      lane.latestJobId
+    const entries = []
+    const handle = attemptId ? transcripts.get(attemptId)?.handle : undefined
+    if (handle) entries.push(...handle.snapshot().entries)
+    else if (attemptId) {
+      const result = await readTranscript(
+        board.get(attemptId),
+        invocationForParent(parentSessionId ?? board.get(attemptId)?.parentSessionId),
+        { all: true }
+      )
+      if (result?.available) entries.push(...result.entries)
     }
-    const entry = transcripts.get(job.id)
-    if (entry) {
-      const snapshot = entry.handle.snapshot()
-      const source = entry.handle.frozen ? "memory" : "live"
-      return { available: true, source, ...sliceTranscript(snapshot, options) }
-    }
-    const ref = transcriptArtifactFor(job)
-    if (!ref) {
-      return { available: false, source: "none", reason: transcriptReason(job) }
-    }
-    if (!artifacts || typeof artifacts.readArtifact !== "function") {
-      return {
-        available: false,
-        source: "none",
-        reason: "transcript artifacts are not readable in this runtime",
-      }
-    }
-    try {
-      const chunks = []
-      let offset = 0
-      for (let index = 0; index < 8 && offset < MAX_TRANSCRIPT_DOCUMENT_BYTES; index += 1) {
-        const read = await artifacts.readArtifact(
-          { artifactId: ref.id, offsetBytes: offset, maxBytes: 65536 },
-          invocation
-        )
-        chunks.push(Buffer.from(read.bytes))
-        if (read.eof) break
-        offset = read.nextOffsetBytes
-      }
-      const parsed = parseTranscriptDocument(Buffer.concat(chunks))
-      if (!parsed) {
-        return {
-          available: false,
-          source: "none",
-          reason: "the transcript artifact could not be parsed",
-        }
-      }
-      return { available: true, source: "artifact", ...sliceTranscript(parsed, options) }
-    } catch {
-      return {
-        available: false,
-        source: "none",
-        reason: "the transcript artifact could not be read",
-      }
-    }
+    return formatAgentDetails(
+      {
+        selectedLaneId: lane.id,
+        lanes: [lane],
+        transcript: {
+          available: entries.length > 0,
+          lines: entries.map(formatTranscriptEntryHuman),
+        },
+        lane,
+      },
+      80,
+      undefined,
+      { rows: 50 }
+    ).join("\n")
   }
 
-  /**
-   * A job belongs to this adapter only when this process holds its native
-   * handle, is inside its keyed start, or owns its launch gate. The Board is
-   * shared with every other Pi process on this profile, so disposal must never
-   * settle another host's child.
-   */
-  function ownedJob(job) {
-    if (settlementPromises.has(job.id)) return false
-    if (handles.has(job.id) || inflightLaunches.has(job.id)) return true
-    const gate = board.getLaunchGate?.(job.id)
-    return gate !== undefined && keyedStarts.has(gate.attemptId)
-  }
-
-  function dispose() {
+  function dispose({ interrupt = true } = {}) {
     disposed ??= (async () => {
       closed = true
-      const settlements = []
-      // Delivery proof from this disposal's native interrupt attempt. A bounded
-      // handoff write can time out before the durable/mirrored handoff state
-      // reflects the failed interrupt; without this local evidence the second
-      // loop would still read the earlier "sent" state and fabricate a proven
-      // delivery (`LAUNCH_DISPOSED`) for a cancel that threw or timed out.
-      const handoffDelivered = new Map()
-      for (const job of board.list()) {
-        if (job.executionState !== "running" && job.executionState !== "cancelling") continue
-        if (!ownedJob(job)) continue
-        const gate = board.getLaunchGate?.(job.id)
-        const keyed = job.launch?.launchKey !== undefined
-        const handle = handles.get(job.id)
-        if (gate) {
-          settlements.push(
-            board
-              .disposeLaunch(job.id, gate.attemptId, {
-                ...(keyed ? { requestHash: job.launch.requestHash } : {}),
-              })
-              .catch((error) => {
-                report(
-                  "ERR_PI_DISPOSAL_INTENT",
-                  `Job Board disposal intent failed: ${error.message}`
-                )
-              })
-          )
-          if (gate.state !== "prepared" && handle && !interruptedAttempts.has(gate.attemptId)) {
-            interruptedAttempts.add(gate.attemptId)
-            const cancelled = await boundedHandoff(() => handle.cancel?.())
-            const delivered = !cancelled.timedOut && cancelled.value?.status === "accepted"
-            if (keyed) {
-              handoffDelivered.set(job.id, delivered)
-              try {
-                await boundedHandoff(
-                  board.markLaunchHandoff({
-                    jobId: job.id,
-                    attemptId: gate.attemptId,
-                    state: delivered ? "sent" : "unknown",
-                    requestHash: job.launch.requestHash,
-                  })
-                )
-              } catch {
-                // Keep the last durable bounded handoff state.
-              }
-            }
-          } else if (gate.state !== "prepared") {
-            // The native handle may still be inside launchKeyed(); its finally
-            // observes the shared disposal intent and interrupts it once.
-          }
-        } else {
-          handle?.cancel?.()
-          settlements.push(
-            Promise.resolve(
-              board.markTerminal(job.id, { state: "interrupted", error: restartError() })
-            )
-          )
-        }
+      await Promise.allSettled([...laneLocks.values()])
+      for (const entry of [...queuedAttempts.values()]) {
+        await session.recordTerminal(entry.job.id, {
+          state: "interrupted",
+          error: restartError(),
+          writerSafe: true,
+        })
+        releaseChildName(entry.parentSessionId, entry.job.childName)
       }
-
-      // Bound the handoff wait: a late handle gets the disposal intent and the
-      // launcher settles once it observes it.
-      const inflight = [...inflightLaunches.values()]
-      if (inflight.length > 0) {
-        await boundedHandoff(Promise.allSettled(inflight))
-      }
-
-      for (const job of board.list()) {
-        if (job.executionState !== "running" && job.executionState !== "cancelling") continue
-        if (!ownedJob(job)) continue
-        let deliveryProven = true
-        if (job.launch?.launchKey !== undefined) {
-          const disposalDelivery = handoffDelivered.get(job.id)
-          deliveryProven =
-            disposalDelivery === undefined
-              ? job.launch.handoff?.state === "sent"
-              : disposalDelivery === true
-          if (!deliveryProven) {
-            const gate = board.getLaunchGate?.(job.id)
-            if (gate) {
-              // Handoff evidence is durable state, so the unknown state is
-              // written through the Board rather than mutated on this mirror.
-              await boundedHandoff(
-                board.markLaunchHandoff({
-                  jobId: job.id,
-                  attemptId: gate.attemptId,
-                  state: "unknown",
-                  requestHash: job.launch.requestHash,
-                })
-              )
-            }
+      queuedAttempts.clear()
+      for (const [jobId, handle] of handles) {
+        if (interrupt) {
+          try {
+            await handle?.cancel?.()
+          } catch {
+            // Native cancellation is best effort during host shutdown.
           }
         }
-        settlements.push(
-          Promise.resolve(
-            board.markTerminal(job.id, {
-              state: "interrupted",
-              error:
-                job.launch?.launchKey === undefined
-                  ? restartError()
-                  : deliveryProven
-                    ? {
-                        code: "LAUNCH_DISPOSED",
-                        message:
-                          "The host disposed while the native attempt was active; its interrupt delivery was proven",
-                      }
-                    : {
-                        code: "LAUNCH_DISPOSAL_UNKNOWN",
-                        message:
-                          "The host disposed before the native attempt handoff could be proven; reaping remains unknown",
-                      },
-            })
-          )
-        )
+        if (interrupt && !TERMINAL.has(session.get(jobId)?.executionState)) {
+          await session.recordTerminal(jobId, {
+            state: "interrupted",
+            error: restartError(),
+            writerSafe: false,
+          })
+        }
       }
-      await boundedHandoff(Promise.allSettled(settlements))
       handles.clear()
       await Promise.allSettled([...pendingResults])
       activityListeners.clear()
-      transcripts.clear()
       settlementPromises.clear()
-
-      let failure
-      const flushed = await boundedHandoff(board.flush())
-      if (flushed.error) failure = flushed.error
-      if (flushed.timedOut) failure = new Error("Job Board flush timed out during disposal")
-      const closedBoard = await boundedHandoff(board.close())
-      if (closedBoard.error) failure ??= closedBoard.error
-      if (closedBoard.timedOut) {
-        failure ??= new Error("Job Board close timed out during disposal")
-      }
-      try {
-        await artifacts?.close()
-      } catch (error) {
-        failure ??= error
-      }
-      try {
-        await client?.dispose?.()
-      } catch (error) {
-        failure ??= error
-      }
-      if (failure) throw failure
+      pendingLocalReaping.clear()
+      pendingReaping.clear()
+      pendingChildNames.clear()
+      laneLocks.clear()
+      await board.flush()
+      await board.close()
     })()
     return disposed
   }
 
   return {
     board,
-    client,
     get capabilities() {
-      return readCapabilities()
+      if (typeof core.resolveHostCapabilities !== "function") return undefined
+      return core.resolveHostCapabilities({
+        host: "pi",
+        hostVersion,
+        evidence: {
+          ownership: durable ? "owned" : "not-owner",
+          board: { status: durable ? "durable" : "inline", writable: durable, artifacts: durable },
+          os: {
+            "process-group": supervisorCapabilities?.group === true,
+            "process-direct": supervisorCapabilities?.direct === true,
+          },
+          activation: { tools: true },
+        },
+      })
     },
     launch,
+    launchFork,
     launchKeyed,
+    sendMessage,
+    drainLaneQueue,
+    laneStatuses,
     cancel,
-    markInjected,
+    cancelExactAttempt,
+    markInjected: (ids) => session.markInjected(ids),
     snapshotText,
+    detailsText,
     contextBlock,
     readTranscript,
     transcriptStatusFor,
     subscribeActivity,
     activityFor,
     failureDigestFor,
+    completionSummaryFor,
     liveTranscript: (jobId) => transcripts.get(jobId)?.handle,
     dispose,
-    /** Acquire the single durable research writer lease for this profile. */
     async acquireResearchWriter() {
-      if (client === undefined || durable !== true) return undefined
-      return client.acquireResearchWriter()
+      assertDurable()
+      return {
+        status: "owned",
+        admissionOpen: true,
+        assertOwned() {},
+        async verify() {},
+        async close() {},
+      }
     },
     persistence: durable ? "durable" : "isolated",
-    owner: client === undefined ? null : { pid: client.servicePid, kind: "board-service" },
-    lockError,
-    lockPath,
+    owner: durable ? { pid: process.pid, kind: "session" } : null,
+    lockError: durable
+      ? null
+      : (sessionOpenError ??
+        Object.assign(new Error("ERR_PI_SESSION_READ_ONLY: session is read-only"), {
+          code: "ERR_PI_SESSION_READ_ONLY",
+        })),
     profileId,
-    artifacts,
+    artifacts: durable ? artifacts : undefined,
     durable,
   }
 }

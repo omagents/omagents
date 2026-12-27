@@ -7,6 +7,8 @@ import {
   formatActivity,
   formatFailureDigest,
   formatTranscriptEntry,
+  formatTranscriptEntryHuman,
+  humanizeToolArguments,
   MAX_TRANSCRIPT_DOCUMENT_BYTES,
   parseTranscriptDocument,
   redactCredentials,
@@ -15,6 +17,7 @@ import {
   stripTerminalControls,
   truncateUtf8Bytes,
 } from "../src/transcript.js"
+import { displayWidth } from "../src/unicode.js"
 
 function makeHandle(overrides = {}) {
   let clock = 100
@@ -255,4 +258,70 @@ test("failure digest is deterministic and bounded, and formats entries readably"
     )
   )
   assert.equal(truncateUtf8Bytes("héllo", 2).text.length > 0, true)
+})
+
+test("large tool calls retain a safe summary and fresh-session warnings stay out of digests", () => {
+  const handle = makeHandle()
+  handle.record({
+    type: "tool_execution_start",
+    toolCallId: "write-1",
+    toolName: "write",
+    args: { path: "src/app.js", content: "x".repeat(4000) },
+  })
+  const entry = handle.snapshot().entries.at(-1)
+  assert.match(entry.summary, /path=src\/app\.js/)
+  assert.match(formatTranscriptEntryHuman(entry), /path=src\/app\.js/)
+  const safe = humanizeToolArguments(
+    JSON.stringify({
+      command: "curl -H 'Authorization: Bearer secret123' \u001b[31murl\u001b[0m",
+    })
+  )
+  assert.equal(safe.includes("secret123"), false)
+  assert.equal(safe.includes("\u001b"), false)
+  assert.match(safe, /redacted/)
+  assert.equal(humanizeToolArguments("[1,2,3]"), "arguments unavailable")
+
+  const warning =
+    "\u001b[33mWarning: No project session found for /work; creating /tmp/session.jsonl\u001b[0m"
+  const digest = formatFailureDigest(
+    {
+      entries: [{ kind: "stderr", text: warning }],
+    },
+    { code: "FAILED", message: "real failure" }
+  )
+  assert.equal(digest.includes("No project session found"), false)
+  assert.match(digest, /real failure/)
+})
+
+test("human transcript formatting uses timestamps and readable tool summaries, never raw JSON", () => {
+  const timestamp = 1733234401000
+  const expectedTime = new Date(timestamp).toISOString().slice(11, 19)
+  const call = formatTranscriptEntryHuman({
+    kind: "tool_call",
+    toolName: "bash",
+    ts: timestamp,
+    args: JSON.stringify({ command: "npm test -- --runInBand" }),
+  })
+  assert.equal(call, `${expectedTime} bash command=npm test -- --runInBand`)
+  assert.equal(call.includes("{"), false)
+
+  const truncated = formatTranscriptEntryHuman({
+    kind: "tool_call",
+    toolName: "write",
+    ts: timestamp,
+    args: JSON.stringify({ path: "x", content: "x".repeat(3000) }).slice(0, -1),
+  })
+  assert.equal(truncated, `${expectedTime} write arguments truncated/unavailable`)
+  assert.equal(truncated.includes("{"), false)
+
+  const activity = formatActivity({
+    toolName: "bash",
+    text: JSON.stringify({ command: `echo ${"👨‍👩‍👧‍👦".repeat(40)}` }),
+  })
+  assert.equal(activity.includes("{"), false)
+  assert.ok(displayWidth(activity) <= 120)
+  assert.equal(activity.includes('{"command":"'), false)
+
+  const partial = formatActivity({ toolName: "bash", text: '{"command":"npm te' })
+  assert.equal(partial, "bash arguments truncated/unavailable")
 })

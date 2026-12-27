@@ -52,7 +52,7 @@ test("lifecycle corpus validates against the versioned schema", async (t) => {
   assert.doesNotThrow(() => validateAgainstSchema(corpus, schema))
   const loaded = loadLifecycleCases({ root: ROOT })
   assert.equal(loaded.schemaVersion, 1)
-  assert.equal(loaded.cases.length, 18)
+  assert.equal(loaded.cases.length, 16)
   const ids = loaded.cases.map((entry) => entry.id)
   assert.equal(new Set(ids).size, ids.length, "case ids must be unique")
 })
@@ -72,8 +72,6 @@ test("the corpus covers startup, settlement, cancel, reaping, restart, watch, ov
     "snapshot-schema-rejection",
     "authorization-violation",
     "cache-evidence",
-    "core-retention-queue",
-    "core-artifact-gc-quiescence",
   ]) {
     assert.ok(scenarios.has(scenario), `missing core scenario ${scenario}`)
   }
@@ -118,14 +116,14 @@ test("default core suite runs every sample, passes at first attempt, and emits t
 
   assert.equal(summary.passed, true, JSON.stringify(summary.counts))
   assert.equal(summary.outcome, "passed")
-  assert.equal(summary.executed, 13)
-  assert.equal(summary.applicable, 13)
+  assert.equal(summary.executed, 11)
+  assert.equal(summary.applicable, 11)
   assert.equal(summary.suite, "core")
   assert.equal(summary.counts.fail, 0)
   assert.equal(summary.counts.unproven, 0)
   assert.ok(
-    summary.counts.pass >= 13,
-    `expected at least 13 core passes, got ${summary.counts.pass}`
+    summary.counts.pass >= 11,
+    `expected at least 11 core passes, got ${summary.counts.pass}`
   )
 
   for (const result of summary.results) {
@@ -218,7 +216,7 @@ test("LSP suites follow their owning implementation", async (t) => {
 
   const summary = await runLifecycleEval({ root: ROOT, suite: "all", output, echo: false })
   assert.equal(summary.passed, true, "Task 10 activates the recovery suite")
-  assert.equal(summary.counts.pass, 18, "13 core + 3 navigation + 2 recovery samples")
+  assert.equal(summary.counts.pass, 16, "11 core + 3 navigation + 2 recovery samples")
   assert.equal(summary.counts.unproven, 0)
   for (const result of summary.results.filter((entry) => entry.suite === "lsp-navigation")) {
     assert.equal(result.validity.status, "pass")
@@ -527,7 +525,7 @@ test("skipped and unproven metrics use the process-lifetime RSS high-water mark"
       echo: false,
     })
     assert.equal(skipped.outcome, "not-proven")
-    assert.equal(skipped.results.length, 13)
+    assert.equal(skipped.results.length, 11)
     for (const result of skipped.results) {
       assert.equal(result.validity.status, "skipped", result.caseId)
       assert.equal(

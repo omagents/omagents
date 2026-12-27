@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 
 import { upgradeJobSnapshot, validateJobSnapshot, validateReaping } from "../storage/schema.js"
 import { registerJobBoard } from "../job-board-brand.js"
-import { createProfileMutationQueue } from "../artifacts.js"
+import { createProfileMutationQueue } from "../serial-queue.js"
 import { assertTrustedResultWriter } from "../authorization.js"
 import { isJobBoardPersistenceDegraded } from "../capabilities.js"
 import { buildCheckpoint } from "./checkpoint.js"
@@ -418,6 +418,9 @@ function launchTombstoneKey(job) {
 
 function mergeLaunchHandoff(existing, incoming) {
   if (incoming === undefined) return existing
+  if (existing?.state === "sent" && existing.intent === undefined && incoming.state === "unknown") {
+    return { ...incoming }
+  }
   if (existing?.state === "sent") {
     // The same attempt is interrupted at most once. A repeated identical intent
     // (and a later disposal after that interrupt) must never erase proven
@@ -913,7 +916,14 @@ export class JobBoard {
       })
     }
 
+    return this.#prepareFreshLaunch({ launch, keyed, profileId })
+  }
+
+  #prepareFreshLaunch({ launch, keyed, profileId }) {
     const { hostTaskId, hostAttemptId } = this.#allocateLaunchIdentity({ launch, keyed })
+    if (!keyed && launch.previousJobId !== undefined) {
+      this.#assertUnkeyedContinuationTail(launch, profileId)
+    }
     const canonical = canonicalizeLaunchAttempt(launch, { hostAttemptId, profileId })
     if (!keyed) {
       const existing = this.#classifyExistingUnkeyedLaunch({
@@ -926,7 +936,6 @@ export class JobBoard {
     } else {
       this.#validateRetryLinkage({ launch, profileId, hostAttemptId })
     }
-
     return this.#constructFreshLaunch({
       launch,
       keyed,
@@ -986,6 +995,42 @@ export class JobBoard {
       admission: classification.admission,
       requestHash: canonical.requestHash,
       ...(classification.effects === undefined ? {} : { effects: classification.effects }),
+    }
+  }
+
+  #assertUnkeyedContinuationTail(launch, profileId) {
+    const predecessorId = launch.previousJobId
+    const predecessor =
+      this.#jobs.get(predecessorId) ??
+      this.#tombstones.find((entry) => entry.jobId === predecessorId)?.job
+    if (!predecessor) {
+      throw new LaunchError(
+        LAUNCH_ERROR_CODES.RETRY_LINKAGE,
+        "Unkeyed continuation predecessor is missing or pruned",
+        { previousJobId: predecessorId }
+      )
+    }
+    if (
+      predecessor.host !== launch.host ||
+      predecessor.profileId !== profileId ||
+      predecessor.parentSessionId !== launch.parentSessionId
+    ) {
+      throw new LaunchError(
+        LAUNCH_ERROR_CODES.RETRY_LINKAGE,
+        "Unkeyed continuation predecessor is outside the launch scope",
+        { previousJobId: predecessorId }
+      )
+    }
+    const successor = this.snapshot().jobs.find(
+      (job) => job.launch?.previousJobId === predecessorId
+    )
+    if (successor) {
+      const error = new LaunchError(
+        "ERR_LANE_SUCCESSOR_EXISTS",
+        `Lane predecessor already has a direct successor: ${successor.id}`,
+        { previousJobId: predecessorId, successorId: successor.id }
+      )
+      throw error
     }
   }
 
@@ -1458,7 +1503,11 @@ export class JobBoard {
       if (job.launch?.launchKey !== undefined) {
         this.#assertKeyedMutation(job, { attemptId, requestHash, requireWritable: true })
       }
-      if (job.launch.handoff?.state === "sent" && state !== "sent") {
+      if (
+        job.launch.handoff?.state === "sent" &&
+        state !== "sent" &&
+        !(job.launch.handoff?.intent === undefined && state === "unknown")
+      ) {
         return job
       }
       const snapshot = this.snapshot()

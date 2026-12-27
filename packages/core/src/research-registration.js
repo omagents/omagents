@@ -490,6 +490,7 @@ export function createResearchRegistrationStore({
     throw new TypeError("createResearchRegistrationStore requires a profile ownership handle")
   }
   const directory = resolve(root)
+  const runsDirectory = join(directory, "runs")
   const statePath = join(directory, "registrations.json")
   const now = normalizeClock(clock)
   let tail = Promise.resolve()
@@ -508,32 +509,42 @@ export function createResearchRegistrationStore({
   }
 
   async function loadState() {
-    let contents
+    const state = emptyState()
+    let names
     try {
-      contents = await fsImpl.readFile(statePath, "utf8")
+      names = await fsImpl.readdir(runsDirectory, { withFileTypes: true })
     } catch (error) {
-      if (error.code === "ENOENT") return emptyState()
+      if (error.code === "ENOENT") return state
       throw new ResearchError(
         RESEARCH_ERROR_CODES.INVALID_STATE,
         `Research registration metadata could not be read: ${error.message}`,
         { cause: error }
       )
     }
-    let parsed
-    try {
-      parsed = JSON.parse(contents)
-    } catch (error) {
-      throw new ResearchError(
-        RESEARCH_ERROR_CODES.INVALID_STATE,
-        "Research registration metadata is corrupt",
-        { cause: error }
-      )
+    for (const entry of names) {
+      if (!entry.isDirectory()) continue
+      const file = join(runsDirectory, entry.name, "state.json")
+      let parsed
+      try {
+        parsed = JSON.parse(await fsImpl.readFile(file, "utf8"))
+      } catch (error) {
+        if (error.code === "ENOENT") continue
+        throw new ResearchError(
+          RESEARCH_ERROR_CODES.INVALID_STATE,
+          "Research registration metadata is corrupt",
+          { cause: error }
+        )
+      }
+      state.runs[parsed.runId] = parsed
     }
-    return validateState(parsed)
+    return validateState(state)
   }
 
   async function persist(state) {
-    await writeAtomically(statePath, `${JSON.stringify(state, null, 2)}\n`, fsImpl)
+    for (const registration of Object.values(state.runs)) {
+      const file = join(runsDirectory, registration.runId, "state.json")
+      await writeAtomically(file, `${JSON.stringify(registration, null, 2)}\n`, fsImpl)
+    }
   }
 
   async function findAuthorized({ invocation, runId }) {

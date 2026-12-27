@@ -16,7 +16,7 @@ import {
 import { JobBoard } from "../src/job-board/job-board.js"
 import { canonicalLaunchRequest } from "../src/job-board/launch.js"
 import { canonicalJson } from "../src/job-board/event-payload.js"
-import { acquireProfileOwnership } from "../src/profile-ownership.js"
+import { testOwnership } from "./memory-store.js"
 import {
   authorizeRun,
   createResearchApproval,
@@ -792,14 +792,23 @@ testPinned(
       dispatchId: fixture.dispatchId,
     })
     const before = JSON.parse(
-      fs.readFileSync(path.join(fixture.root, "profile", "research", "registrations.json"), "utf8")
+      fs.readFileSync(
+        path.join(
+          fixture.root,
+          "profile",
+          "research",
+          "runs",
+          fixture.registration.runId,
+          "state.json"
+        ),
+        "utf8"
+      )
     )
-    const attempt =
-      before.runs[fixture.registration.runId].dispatches[fixture.dispatchId].generations["1"]
+    const attempt = before.dispatches[fixture.dispatchId].generations["1"]
 
     // plan digest: the sealed bytes are read through the registration store and
     // verified before any native generation is prepared.
-    const sealedPath = before.runs[fixture.registration.runId].seal.sealedPath
+    const sealedPath = before.seal.sealedPath
     const original = fs.readFileSync(sealedPath)
     fs.writeFileSync(sealedPath, planBytesFor("other-run", { query: "tampered" }))
     await assert.rejects(
@@ -812,11 +821,16 @@ testPinned(
     fs.writeFileSync(sealedPath, original)
 
     // action digest
-    const statePath = path.join(fixture.root, "profile", "research", "registrations.json")
+    const statePath = path.join(
+      fixture.root,
+      "profile",
+      "research",
+      "runs",
+      fixture.registration.runId,
+      "state.json"
+    )
     const tampered = structuredClone(before)
-    tampered.runs[fixture.registration.runId].dispatches[fixture.dispatchId].generations[
-      "1"
-    ].actionDigest = sha256("tampered")
+    tampered.dispatches[fixture.dispatchId].generations["1"].actionDigest = sha256("tampered")
     fs.writeFileSync(statePath, JSON.stringify(tampered, null, 2))
     await assert.rejects(
       fixture.dispatcher.prepareDispatch({
@@ -829,9 +843,7 @@ testPinned(
 
     // lease digest
     const leaseTampered = structuredClone(before)
-    leaseTampered.runs[fixture.registration.runId].dispatches[fixture.dispatchId].generations[
-      "1"
-    ].leaseDigest = sha256("tampered")
+    leaseTampered.dispatches[fixture.dispatchId].generations["1"].leaseDigest = sha256("tampered")
     fs.writeFileSync(statePath, JSON.stringify(leaseTampered, null, 2))
     await assert.rejects(
       fixture.dispatcher.prepareDispatch({
@@ -1890,7 +1902,14 @@ testPinned(
     const fixture = await setup(t)
     const sealed = await seal(fixture)
     const registrationBytes = fs.readFileSync(
-      path.join(fixture.root, "profile", "research", "registrations.json")
+      path.join(
+        fixture.root,
+        "profile",
+        "research",
+        "runs",
+        fixture.registration.runId,
+        "state.json"
+      )
     )
     const sealedBytes = fs.readFileSync(sealed.sealedPath)
     let engineCalls = 0
@@ -1920,7 +1939,16 @@ testPinned(
     assert.equal(engineCalls, 0)
     assert.equal(
       fs
-        .readFileSync(path.join(fixture.root, "profile", "research", "registrations.json"))
+        .readFileSync(
+          path.join(
+            fixture.root,
+            "profile",
+            "research",
+            "runs",
+            fixture.registration.runId,
+            "state.json"
+          )
+        )
         .equals(registrationBytes),
       true
     )
@@ -1933,11 +1961,16 @@ testPinned(
 testPinned("a tampered attempt record is rejected by ingestion before export", async (t) => {
   const fixture = await ingestionSetup(t)
   const { job } = await admittedJob(fixture)
-  const statePath = path.join(fixture.root, "profile", "research", "registrations.json")
+  const statePath = path.join(
+    fixture.root,
+    "profile",
+    "research",
+    "runs",
+    fixture.registration.runId,
+    "state.json"
+  )
   const state = JSON.parse(fs.readFileSync(statePath, "utf8"))
-  state.runs[fixture.registration.runId].dispatches[fixture.dispatchId].generations[
-    "1"
-  ].template.prompts.pi = "tampered prompt"
+  state.dispatches[fixture.dispatchId].generations["1"].template.prompts.pi = "tampered prompt"
   fs.writeFileSync(statePath, JSON.stringify(state, null, 2))
   const exportsBefore = fixture.engine.calls.filter((call) => call.type === "export").length
   await assert.rejects(
