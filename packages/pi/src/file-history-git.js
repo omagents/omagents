@@ -65,6 +65,24 @@ function relativeInside(root, candidate, path) {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
 }
 
+async function canonicalizePath(target, path) {
+  const fallback = path.resolve(target)
+  let current = fallback
+  const suffix = []
+  for (;;) {
+    try {
+      const canonical = await fs.realpath(current)
+      return suffix.length > 0 ? path.join(canonical, ...suffix.reverse()) : canonical
+    } catch (error) {
+      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") return fallback
+      const parent = path.dirname(current)
+      if (parent === current) return fallback
+      suffix.push(path.basename(current))
+      current = parent
+    }
+  }
+}
+
 async function fsyncDirectorySafe(directory) {
   let handle
   try {
@@ -175,8 +193,9 @@ export async function openFileHistoryStore({
 } = {}) {
   const path = platformPath(platform)
   const baseEnv = buildGitEnvironment(env, platform)
+  const longPathArgs = platform === "win32" ? ["-c", "core.longpaths=true"] : []
   const raw = (args, options = {}) =>
-    runProcess("git", args, {
+    runProcess("git", [...longPathArgs, ...args], {
       cwd: options.cwd ?? cwd,
       env: { ...baseEnv, ...(options.env ?? {}) },
       input: options.input,
@@ -193,8 +212,11 @@ export async function openFileHistoryStore({
     )
   }
   const top = await fs.realpath(decode(topResult.stdout))
+  const canonicalConfigDir = await canonicalizePath(configDir, path)
   const workspaceId = sha256(`omagents-pi-file-history-v1\0${top}`)
-  const storeRoot = path.join(configDir, "omagents", "file-history", workspaceId)
+  const candidateStoreRoot = path.join(canonicalConfigDir, "omagents", "file-history", workspaceId)
+  if (!readOnly) await fs.mkdir(candidateStoreRoot, { recursive: true, mode: 0o700 })
+  const storeRoot = await canonicalizePath(candidateStoreRoot, path)
   const workspaceFile = path.join(storeRoot, "workspace.json")
   const snapshotDir = path.join(storeRoot, "snapshot.git")
   const tmpDir = path.join(storeRoot, "tmp")
@@ -239,7 +261,6 @@ export async function openFileHistoryStore({
     }
   }
 
-  if (!readOnly) await fs.mkdir(storeRoot, { recursive: true, mode: 0o700 })
   let workspace = await readJson(workspaceFile)
   if (!workspace) {
     if (readOnly) {
@@ -317,15 +338,24 @@ export async function openFileHistoryStore({
     ]) {
       await gitChecked(["config", key, value])
     }
+    if (platform === "win32") await gitChecked(["config", "core.longpaths", "true"])
     const fsyncAll = await git(["config", "core.fsync", "all"])
     if (fsyncAll.code !== 0) await gitChecked(["config", "core.fsyncObjectFiles", "true"])
   }
 
-  const excludedRoots = [storeRoot, path.join(configDir, "sessions"), ...sessionDirectories]
+  const excludedRoots = [
+    storeRoot,
+    await canonicalizePath(path.join(canonicalConfigDir, "sessions"), path),
+    ...(await Promise.all(
+      sessionDirectories.map((directory) => canonicalizePath(directory, path))
+    )),
+  ]
     .filter((directory) => relativeInside(top, directory, path))
     .map((directory) => path.relative(top, directory).split(path.sep).join("/"))
     .filter((relative) => relative && relative !== ".")
-  const excludedFiles = sessionFiles
+  const excludedFiles = (
+    await Promise.all(sessionFiles.map((file) => canonicalizePath(file, path)))
+  )
     .filter((file) => relativeInside(top, file, path))
     .map((file) => path.relative(top, file).split(path.sep).join("/"))
   function isExcludedPath(relativePath) {

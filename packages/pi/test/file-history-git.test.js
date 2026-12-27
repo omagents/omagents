@@ -185,7 +185,9 @@ test("worktree session directories and private store are excluded, and collision
   const changes = await store.diff(snapshot.commit, snapshot.commit)
   assert.equal(changes.length, 0)
   assert.equal(
-    store.isExcludedPath(path.relative(repo, store.storeRoot).split(path.sep).join("/")),
+    store.isExcludedPath(
+      path.relative(store.workspaceRoot, store.storeRoot).split(path.sep).join("/")
+    ),
     true
   )
   assert.equal(store.isExcludedPath(".pi-agent/sessions/active.jsonl"), true)
@@ -234,7 +236,10 @@ test("tracked mode changes, identical-tree dedup, and unchanged mtime are preser
     env: { PATH: process.env.PATH },
   })
   const executable = await store.capture()
-  assert.equal((await store.readBlob(executable.commit, "a.txt")).mode, "100755")
+  assert.equal(
+    (await store.readBlob(executable.commit, "a.txt")).mode,
+    process.platform === "win32" ? "100644" : "100755"
+  )
   fs.chmodSync(path.join(repo, "a.txt"), 0o644)
   const nonExecutable = await store.capture()
   assert.equal((await store.readBlob(nonExecutable.commit, "a.txt")).mode, "100644")
@@ -268,8 +273,17 @@ test("case-only rename, special filenames, raw filters, and CRLF bytes survive s
   const first = await store.capture()
 
   fs.writeFileSync(path.join(repo, "Foo.txt"), "case\n")
-  const special = ["space name.txt", "unicodé-文件.txt", "quote'.txt", "glob*?[x].txt"]
-  if (process.platform !== "win32") special.push("back\\slash.txt", "line\nbreak.txt")
+  const special =
+    process.platform === "win32"
+      ? ["space name.txt", "unicodé-文件.txt", "quote'.txt", "glob[x].txt"]
+      : [
+          "space name.txt",
+          "unicodé-文件.txt",
+          "quote'.txt",
+          "glob*?[x].txt",
+          "back\\slash.txt",
+          "line\nbreak.txt",
+        ]
   for (const name of special) fs.writeFileSync(path.join(repo, name), `${name}\r\n`)
   const second = await store.capture()
   for (const name of special) {
@@ -476,7 +490,8 @@ test("oversized untracked glob paths fail collision checks without matching a tr
   fs.writeFileSync(path.join(repo, "globx.txt"), "tracked\n")
   git(repo, ["add", "globx.txt"])
   git(repo, ["commit", "-qm", "glob"])
-  const oversized = path.join(repo, "glob*[x].txt")
+  const oversizedName = process.platform === "win32" ? "glob[x].txt" : "glob*[x].txt"
+  const oversized = path.join(repo, oversizedName)
   fs.writeFileSync(oversized, Buffer.alloc(FILE_HISTORY_UNTRACKED_MAX_BYTES + 1, 3))
   const store = await openFileHistoryStore({
     configDir,
@@ -490,7 +505,7 @@ test("oversized untracked glob paths fail collision checks without matching a tr
         targetCommit: snapshot.commit,
         currentCommit: snapshot.commit,
         deletes: [],
-        writes: ["glob*[x].txt"],
+        writes: [oversizedName],
       }),
     (error) => error.code === "ERR_PI_FILE_HISTORY_EXCLUDED"
   )
