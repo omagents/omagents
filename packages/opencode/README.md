@@ -1,18 +1,18 @@
 # @omagents/omagents
 
-**Background subagents you can actually see — one durable Job Board for OpenCode.**
+**Background subagents you can actually see — a live Job Board for OpenCode.**
 
 [![npm version](https://img.shields.io/npm/v/@omagents/omagents.svg)](https://www.npmjs.com/package/@omagents/omagents)
 [![OpenCode plugin](https://img.shields.io/badge/opencode-1.x%20%2B%202.x-8B5CF6)](https://opencode.ai)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 OmAgents for [OpenCode](https://opencode.ai) wraps OpenCode's own background execution in a
-durable Job Board, `/ps`, and `parallel_status`, so you can see what is still running, what
+process-local Job Board, `/ps`, and `parallel_status`, so you can see what is still running, what
 finished, and what actually happened. It never replaces native subagent execution: OpenCode V1
 keeps `task(background: true)`, and OpenCode V2 keeps native `subagent(...)`. One install also adds
 31 skills, the shared MCP catalog, and the automatic Search Proxy.
 
-![OmAgents for OpenCode — a durable Job Board for background subagents](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/opencode/opencode-package-cover.png)
+![OmAgents for OpenCode — a live Job Board for background subagents](https://raw.githubusercontent.com/omagents/omagents/main/docs/assets/opencode/opencode-package-cover.png)
 
 ## Install
 
@@ -77,10 +77,10 @@ the durable layer without changing how OpenCode executes:
 - **Native execution, observed.** V1 keeps `task(background: true)`; V2 keeps native
   `subagent(...)` and reads the real child session ID from the tool result. Jobs are never
   inferred from prompt text or inactivity.
-- **A Board that survives the session.** Records persist to
-  `${XDG_DATA_HOME:-~/.local/share}/opencode/storage/omagents/job-board.json` and are reconciled
-  from authoritative execution state after a restart — never marked successful just because
-  nothing is moving.
+- **A Board that tells the truth in this process.** OpenCode V2 keeps native lifecycle records
+  in an in-memory Core `JobBoard`; a restart starts a fresh Board rather than pretending that an
+  old record is still running. Legacy files are read-only history, and storage failures never
+  block native `subagent`/`subagent_fork` admission.
 - **Cancellation with a real lifecycle.** `cancel_task` asks the host to interrupt; only the
   host's settlement produces `cancelled`, `completed`, `failed`, or `interrupted`. Repeated
   cancellation returns current state instead of sending a second interrupt.
@@ -91,10 +91,10 @@ the durable layer without changing how OpenCode executes:
   Core for the explicit OpenCode host. Both generations use Core's compact guided routing rather
   than the legacy full-body resident bootstrap, while direct native tool use remains the default;
   V1 also receives the documentation-path preference through its system prompt.
-- **Parallel Job Board**: durable records, live status injection, completion notices, restart
-  reconciliation, `/ps`, `parallel_status`, idempotent `cancel_task`, and `read_artifact`. One
-  runtime owns a durable profile Board; a second runtime keeps an instance-local Board with
-  unkeyed children and bounded inline results, never writing the shared Board or artifacts.
+- **Parallel Job Board**: process-local records, live status injection, completion notices,
+  native lifecycle reconciliation, `/ps`, `parallel_status`, idempotent `cancel_task`, and
+  `read_artifact`. Each runtime owns its own in-memory Board; there is no Board Service, RPC
+  mirror, profile tenure, or shared artifact root, and a second process is independent.
   `read_artifact` reads one authorized opaque artifact ID at a time (byte offsets, at most
   64 KiB per call, and the same not-found for missing and out-of-scope IDs). `research_dispatch`
   is registered only to return an explicit `unsupported` result: this host cannot prove the

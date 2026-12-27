@@ -10,17 +10,18 @@ export const CONTRACT_MARKER = "omagents:pi-routing-contract"
 export const PI_POLICY_MARKER = "omagents:pi-base-tool-policy"
 
 /** Version of the resident contract text, carried in request-manifest evidence. */
-export const PI_CONTRACT_VERSION = 5
+export const PI_CONTRACT_VERSION = 6
 
 /**
- * The real Pi child lifecycle. A child is a one-shot `-p --no-session` process,
- * so the adapter has no steer, resume, or input delivery and never claims one.
+ * The real Pi child lifecycle. A lane is a persisted child session. Each
+ * follow-up is a separate terminal attempt; active follow-ups queue rather than
+ * steer an in-flight process.
  */
 export const PI_CHILD_LIFECYCLE = Object.freeze({
-  continuation: "unsupported",
+  continuation: "native",
   steer: "unsupported",
-  resume: "unsupported",
-  input: "unsupported",
+  resume: "native",
+  input: "queued",
 })
 
 // Upstream Superpowers ships a Pi extension that injects the full

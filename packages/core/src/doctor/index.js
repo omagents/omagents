@@ -25,12 +25,10 @@ export {
 export {
   DOCTOR_SCHEMA_VERSION,
   DOCTOR_STATUSES,
-  repairDoctor,
   runDoctor,
   validateDoctorNativeResult,
 } from "./engine.js"
 export {
-  createBoardServiceRecoveryRepair,
   createFileBoardProbe,
   createSkillFileProbe,
   expectedSkillList,

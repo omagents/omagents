@@ -25,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import * as core from "../../packages/core/src/index.js"
 import { canonicalJson } from "../../packages/core/src/job-board/event-payload.js"
 import { createPiBoard } from "../../packages/pi/src/board.js"
+import { openSessionBoard } from "../../packages/pi/src/session-board.js"
 import { createChildRunner } from "../../packages/pi/src/runner.js"
 import { createFakeArtifacts } from "./fixtures/fake-artifacts.js"
 import { createFakeSecureMutationOperations } from "../../packages/core/test/fixtures/lsp/fake-mutation.js"
@@ -52,6 +53,8 @@ const OWNING_IMPLEMENTATION = Object.freeze({
     "packages/core/schemas/lsp-transaction-v1.json",
   ]),
 })
+
+const createEvalPiBoard = (options) => createPiBoard({ parentSessionId: "eval-parent", ...options })
 
 const ROOT = path.resolve(fileURLToPath(new URL("../../", import.meta.url)))
 
@@ -628,7 +631,7 @@ function createFakeRunner() {
         },
       }
       started.push(entry)
-      return { cancel: () => entry.cancel() }
+      return { pid: 222, cancel: () => entry.cancel() }
     },
   }
 }
@@ -808,12 +811,15 @@ async function evalArtifactFixture(ctx, name, { fsImpl } = {}) {
   const directory = path.join(ctx.workDir, name)
   fs.mkdirSync(directory, { recursive: true })
   ctx.trackStorage(directory)
-  const ownership = await core.acquireProfileOwnership({
-    lockDirectory: path.join(directory, "tenure"),
-  })
+  const ownership = {
+    status: "owned",
+    admissionOpen: true,
+    assertOwned() {},
+    async verify() {},
+    async close() {},
+  }
   const mutationQueue = core.createProfileMutationQueue()
   const board = await core.JobBoard.open({
-    store: new core.JsonJobStore({ filePath: path.join(directory, "board.json") }),
     profileId: "eval-profile",
     mutationQueue,
   })
@@ -1536,7 +1542,7 @@ const SCENARIOS = {
     const configDir = path.join(ctx.workDir, "pi-startup")
     ctx.trackStorage(configDir)
     const fake = createFakeRunner()
-    const board = await createPiBoard({ core, configDir, runner: fake })
+    const board = await createEvalPiBoard({ core, configDir, runner: fake })
     try {
       ctx.emit("board.opened", { durable: true })
       const launched = await board.launchKeyed({
@@ -1571,7 +1577,7 @@ const SCENARIOS = {
     const configDir = path.join(ctx.workDir, "pi-settlement")
     ctx.trackStorage(configDir)
     const fake = createFakeRunner()
-    const board = await createPiBoard({ core, configDir, runner: fake })
+    const board = await createEvalPiBoard({ core, configDir, runner: fake })
     try {
       const job = await board.launch({
         parentSessionId: "eval-parent",
@@ -1608,7 +1614,7 @@ const SCENARIOS = {
     const configDir = path.join(ctx.workDir, "pi-cancellation")
     ctx.trackStorage(configDir)
     const fake = createFakeRunner()
-    const board = await createPiBoard({ core, configDir, runner: fake })
+    const board = await createEvalPiBoard({ core, configDir, runner: fake })
     try {
       const job = await board.launch({
         parentSessionId: "eval-parent",
@@ -1642,7 +1648,7 @@ const SCENARIOS = {
     const configDir = path.join(ctx.workDir, "pi-restart")
     ctx.trackStorage(configDir)
     const fake = createFakeRunner()
-    const first = await createPiBoard({ core, configDir, runner: fake })
+    const first = await createEvalPiBoard({ core, configDir, runner: fake })
     const job = await first.launch({
       parentSessionId: "eval-parent",
       description: "offline restart sample",
@@ -1652,7 +1658,7 @@ const SCENARIOS = {
     await first.dispose()
     ctx.emit("board.disposed")
 
-    const second = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+    const second = await createEvalPiBoard({ core, configDir, runner: createFakeRunner() })
     try {
       ctx.emit("board.reopened")
       // Pi session shutdown interrupts live children; the shared service records
@@ -1854,61 +1860,43 @@ const SCENARIOS = {
     const directory = path.join(ctx.workDir, "snapshot")
     fs.mkdirSync(directory, { recursive: true })
     ctx.trackStorage(directory)
-    const filePath = path.join(directory, "jobs.json")
-    const original = `{\n  "version": 3, "revision": 7,\n  "jobs": [],\n  "futureOnlyField": {"nested":[1,2,3]}\n}`
+    const filePath = path.join(directory, "omagents", "sessions", "p1", "board.jsonl")
+    fs.mkdirSync(path.dirname(filePath), { recursive: true })
+    const original = `${JSON.stringify({ v: 3, type: "launch", jobId: "future" })}\n`
     fs.writeFileSync(filePath, original, "utf8")
     ctx.emit("snapshot.written", { version: 3 })
 
-    const store = new core.JsonJobStore({ filePath })
-    const failure = await store.load().then(
+    const failure = await openSessionBoard({ configDir: directory, parentSessionId: "p1" }).then(
       () => undefined,
       (error) => error
     )
-    assert.ok(failure, "a future snapshot must be rejected")
-    assert.equal(failure.name, "UnsupportedJobSnapshotVersionError")
-    assert.equal(failure.code, "ERR_JOB_SNAPSHOT_UNSUPPORTED_VERSION")
-    assert.equal(failure.version, 3)
-    ctx.emit("snapshot.rejected", { code: failure.code })
+    assert.ok(failure, "a future session event must be rejected")
+    assert.equal(failure.code, "ERR_PI_SESSION_REPLAY")
+    ctx.addFailureClass("schema")
+    ctx.emit("snapshot.rejected", { code: failure.code, version: 3 })
 
-    const empty = {
-      version: 2,
-      revision: 0,
-      jobs: [],
-      parents: [],
-      deliveries: [],
-      checkpoints: [],
-      tombstones: [],
-    }
     let refused = 0
     for (const operation of [
-      () => store.load(),
-      () => store.save(empty),
-      () => store.flush(),
-      () => store.close(),
+      () => openSessionBoard({ configDir: directory, parentSessionId: "p1" }),
+      () => openSessionBoard({ configDir: directory, parentSessionId: "p1" }),
+      () => openSessionBoard({ configDir: directory, parentSessionId: "p1" }),
+      () => openSessionBoard({ configDir: directory, parentSessionId: "p1" }),
     ]) {
-      await operation().then(
-        () => {
-          throw new Error("a future snapshot store must refuse every durable operation")
-        },
-        () => {
-          refused += 1
-        }
-      )
+      try {
+        await operation()
+      } catch {
+        refused += 1
+      }
     }
     assert.equal(refused, 4)
-    const diagnostics = store.diagnostics
-    assert.equal(diagnostics[0].code, "ERR_JOB_STORE_UNSUPPORTED_VERSION")
     assert.equal(fs.readFileSync(filePath, "utf8"), original)
-    const entries = fs.readdirSync(directory)
-    assert.deepEqual(entries, ["jobs.json"])
-    ctx.emit("snapshot.operations-refused", { refused, entries: entries.length })
-    ctx.addFailureClass("schema")
+    ctx.emit("snapshot.operations-refused", { count: refused, bytesPreserved: true })
     return {
       output: {
-        code: diagnostics[0].code,
-        version: diagnostics[0].version,
+        code: "ERR_PI_SESSION_REPLAY",
+        version: 3,
         bytesPreserved: true,
-        quarantineFiles: entries.length - 1,
+        quarantineFiles: 0,
         refusedOperations: refused,
       },
     }

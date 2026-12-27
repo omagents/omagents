@@ -8,6 +8,7 @@ import {
   createHistoryComponent,
   createWidgetComponent,
   displayWidth,
+  marqueeActivity,
   formatWidgetLines,
   stripAnsi,
   truncateToWidth,
@@ -36,7 +37,7 @@ test("width helpers handle ANSI, CJK, emoji, wrapping, and truncation", () => {
   assert.deepEqual(wrapToWidth("你好世界", 4), ["你好", "世界"])
 })
 
-test("live widget renders status glyphs, activity, retained dots, pinned lines, bounded height", () => {
+test("live widget renders all active lanes, queued state, and no pin or jobRef hint", () => {
   const model = {
     frame: 1,
     active: [
@@ -47,30 +48,64 @@ test("live widget renders status glyphs, activity, retained dots, pinned lines, 
         elapsedSeconds: 12,
         activity: "bash npm test",
       },
+      { id: "j4", alias: "delta", executionState: "queued", elapsedSeconds: 1 },
     ],
     retained: [
       { id: "j2", alias: "beta", executionState: "failed", elapsedSeconds: 4 },
       { id: "j3", alias: "gamma", executionState: "completed", elapsedSeconds: 2 },
     ],
-    pinned: {
-      id: "j1",
-      alias: "alpha",
-      executionState: "running",
-      elapsedSeconds: 12,
-      entries: Array.from({ length: 20 }, (_, index) => `entry ${index}`),
-    },
   }
   const lines = formatWidgetLines(model, 60, theme)
   assert.ok(lines.length <= 12)
   assert.ok(lines.some((line) => line.includes("alpha") && line.includes("12s")))
+  assert.ok(lines.some((line) => line.includes("delta") && line.includes("◌")))
   assert.ok(lines.some((line) => line.includes("[accent]")))
   assert.ok(lines.some((line) => line.includes("beta") && line.includes("[error]")))
   assert.ok(lines.some((line) => line.includes("gamma") && line.includes("[success]")))
-  assert.ok(lines.some((line) => line.includes("pinned")))
-  assert.ok(lines.some((line) => line.includes("entry 19")))
-  assert.ok(lines.some((line) => line.includes("/ps alpha unpin")))
+  assert.ok(lines.some((line) => line.includes("/agents")))
+  assert.equal(
+    lines.some((line) => line.includes("/ps")),
+    false
+  )
+  assert.equal(
+    lines.some((line) => line.includes("pin")),
+    false
+  )
+  assert.equal(
+    lines.some((line) => /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(line)),
+    false
+  )
+  assert.equal(
+    lines.some((line) => line.includes('{"')),
+    false
+  )
   assert.ok(lines.every((line) => displayWidth(line) <= 60))
   assert.deepEqual(formatWidgetLines({}, 40, theme), [])
+})
+
+test("completed lanes show their last tool and final message without marquee", () => {
+  const lines = formatWidgetLines(
+    {
+      frame: 99,
+      retained: [
+        {
+          id: "done",
+          alias: "done",
+          executionState: "completed",
+          elapsedSeconds: 4,
+          toolName: "bash",
+          finalMessage: "ALPHA_DONE",
+          activity: "old scrolling activity",
+        },
+      ],
+    },
+    80,
+    theme
+  )
+  const text = lines.join("\n")
+  assert.match(text, /bash ALPHA_DONE/)
+  assert.doesNotMatch(text, /old scrolling activity/)
+  assert.doesNotMatch(text, /jobRef|pin/)
 })
 
 test("widget component renders fresh model state and disposes", () => {
@@ -128,6 +163,39 @@ test("history component scrolls, follows, closes through done, and disposes repe
   component.dispose()
   assert.equal(unsubscribed, 1)
   component.close()
+})
+
+test("widget overflow, mouse targets, marquee origin, and short history height stay bounded", () => {
+  const active = Array.from({ length: 10 }, (_, index) => ({
+    id: `lane-${index}`,
+    alias: `lane-${index}`,
+    executionState: "running",
+    elapsedSeconds: index,
+  }))
+  const opened = []
+  const component = createWidgetComponent({
+    tui: { requestRender() {} },
+    theme,
+    getModel: () => ({ active }),
+    getMaxLines: () => 6,
+    onOpenLane: (id) => opened.push(id),
+  })
+  const lines = component.render(80)
+  assert.equal(lines.length, 6)
+  assert.ok(lines.some((line) => line.includes("+6 more")))
+  assert.equal(component.handleMouse({ type: "press", button: "left", y: 5 }), undefined)
+  assert.equal(component.handleMouse({ type: "press", button: "right", y: 0 }), undefined)
+  assert.equal(marqueeActivity("abcdef", 0, 4), "abcd")
+
+  const history = createHistoryComponent({
+    tui: { requestRender() {}, terminal: { rows: 10 } },
+    theme,
+    keybindings: { matches: () => false },
+    done: () => {},
+    getLines: () => Array.from({ length: 30 }, (_, index) => `line ${index}`),
+  })
+  assert.ok(history.render(80).length <= 10)
+  assert.deepEqual(opened, [])
 })
 
 test("bounded plain fallback limits lines/bytes and viewer imports no host packages", () => {

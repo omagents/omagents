@@ -299,14 +299,15 @@ test("Pi host capabilities follow proven evidence, never a static claim", () => 
     ownership: { status: "owned" },
     board: { status: "durable", writable: true, artifacts: true },
     platform: "linux",
+    extraEvidence: { activation: { tools: true } },
   })
   assert.equal(proven.hostVersionStatus, "supported")
   assert.equal(proven.capabilities.cancel.status, "supported")
   assert.equal(proven.capabilities["process-tree"].status, "supported")
   assert.equal(proven.capabilities["keyed-dispatch"].status, "supported")
   assert.equal(proven.capabilities["artifact-write"].status, "supported")
-  // One-shot child sessions never claim continuation or input.
-  assert.equal(proven.capabilities.continuation.status, "unsupported")
+  // Persisted attempts prove continuation; mid-process input remains unavailable.
+  assert.equal(proven.capabilities.continuation.status, "supported")
   assert.equal(proven.capabilities.input.status, "unsupported")
 
   // A non-owner keeps an inline Board and loses every durable operation.

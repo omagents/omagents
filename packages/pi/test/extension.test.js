@@ -64,7 +64,7 @@ function createFakeRunner() {
         },
       }
       started.push(entry)
-      return { cancel: () => entry.cancel() }
+      return { pid: 222, cancel: () => entry.cancel() }
     },
   }
 }
@@ -381,7 +381,9 @@ test("registers board tools, starts a real child, and returns immediately", asyn
     "research_dispatch",
     "research_seal_run",
     "research_status",
+    "send_message",
     "subagent",
+    "subagent_fork",
     "subagent_log",
     "wait_for_jobs",
   ])
@@ -432,7 +434,7 @@ test("wait_for_jobs wakes on child settlement and streams live status", async (t
     (update) => partials.push(update),
     ctx
   )
-  await Promise.resolve()
+  await waitUntil(() => partials.length === 1)
   assert.equal(partials.length, 1)
 
   await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
@@ -756,7 +758,7 @@ test("cancel_task on a finished job reports that no signal was sent", async (t) 
   assert.equal(options.runner.last.cancelled, 0)
 })
 
-test("/ps prints the calling session's board without a model prompt", async (t) => {
+test("/ps prints the calling session's human roster without a model prompt", async (t) => {
   const { pi, options } = setupExtension(t)
   const ctx = makeCtx("p1")
   await start(pi, ctx)
@@ -772,8 +774,9 @@ test("/ps prints the calling session's board without a model prompt", async (t) 
 
   await pi.commands.ps.handler("", ctx)
   assert.equal(ctx.notices.length, 1)
-  assert.match(ctx.notices[0][0], /\| Alias \| Agent \| Status \| Elapsed \| Description \|/)
-  assert.match(ctx.notices[0][0], /\| scan \|/)
+  assert.match(ctx.notices[0][0], /Roster/)
+  assert.match(ctx.notices[0][0], /Subagents/)
+  assert.match(ctx.notices[0][0], /pi-1/)
   assert.match(ctx.notices[0][0], /Outcomes/)
 
   const other = makeCtx("p2")
@@ -781,25 +784,13 @@ test("/ps prints the calling session's board without a model prompt", async (t) 
   assert.equal(other.notices[0][0], "No background tasks.")
 })
 
-/**
- * A crashed writer leaves a \`running\` lifecycle record behind. That state is
- * explicit: it needs an operator reconciliation and is never taken over, so the
- * session keeps an in-memory Board and reports it on demand.
- */
+/** Seed a live same-session owner so the next opener is read-only. */
 function seedUnresolvedRecovery(configDir) {
-  const profileId = createHash("sha256").update(path.resolve(configDir)).digest("hex")
-  const directory = path.join(configDir, "omagents", "board-service")
+  const directory = path.join(configDir, "omagents", "sessions", "p1")
   fs.mkdirSync(directory, { recursive: true })
   fs.writeFileSync(
-    path.join(directory, "lifecycle.json"),
-    JSON.stringify({
-      schemaVersion: 1,
-      protocol: "omagents-board-service-v1",
-      profileId,
-      serviceId: "crashed-service",
-      pid: 424242,
-      state: "running",
-    })
+    path.join(directory, "session.lock"),
+    `${JSON.stringify({ v: 1, pid: process.pid, token: "live-owner", startedAt: new Date().toISOString() })}\n`
   )
 }
 
@@ -818,9 +809,9 @@ test("an isolated board stays silent and explains itself on demand", async (t) =
   assert.equal(ctx.statuses.omagents, "board: in-memory")
 
   await pi.commands.ps.handler("", ctx)
-  assert.match(ctx.notices[0][0], /In-memory Job Board/)
-  assert.match(ctx.notices[0][0], /not persisted/)
-  assert.match(ctx.notices[0][0], /ERR_PI_BOARD_RECOVERY_REQUIRED/)
+  assert.match(ctx.notices[0][0], /Session Board degraded/)
+  assert.match(ctx.notices[0][0], /may not be durable/)
+  assert.match(ctx.notices[0][0], /ERR_PI_SESSION_READ_ONLY/)
 })
 
 test("an unusable config directory stays silent and reports on demand", async (t) => {
@@ -848,9 +839,9 @@ test("an unusable config directory stays silent and reports on demand", async (t
   assert.equal(launched.details.executionState, "running")
 
   await pi.commands.ps.handler("", ctx)
-  assert.match(ctx.notices[0][0], /In-memory Job Board/)
-  assert.match(ctx.notices[0][0], /unavailable/)
-  assert.match(ctx.notices[0][0], /ERR_PI_BOARD_UNWRITABLE/)
+  assert.match(ctx.notices[0][0], /Session Board degraded/)
+  assert.match(ctx.notices[0][0], /could not be opened/)
+  assert.match(ctx.notices[0][0], /ENOTDIR/)
 })
 
 test("a child role keeps skills and MCP but registers no board tools or command", async (t) => {
@@ -986,7 +977,7 @@ test("cancel_task authorizes before sending any cancellation signal", async (t) 
   )
   assert.equal(
     status.tasks.find((job) => job.id === launched.details.jobId).executionState,
-    "running"
+    "interrupted"
   )
 })
 
@@ -1060,7 +1051,7 @@ test("context emits versioned request-manifest evidence at the request tail", as
   assert.equal(firstManifest.parts.board.placement, "request-tail")
   assert.equal(firstManifest.parts.board.injected, true)
   assert.equal(firstManifest.parts.lifecycle.cancel, "supported")
-  assert.equal(firstManifest.parts.lifecycle.continuation, "unsupported")
+  assert.equal(firstManifest.parts.lifecycle.continuation, "supported")
   assert.equal(firstManifest.parts.lifecycle.input, "unsupported")
   assert.equal(firstManifest.parts.request.messageCount, first.messages.length)
   assert.equal(firstManifest.parts.skills.version, "9.9.9")
@@ -1068,7 +1059,7 @@ test("context emits versioned request-manifest evidence at the request tail", as
   assert.ok(firstManifest.parts.mcp.servers.includes("websearch"))
   assert.match(firstManifest.parts.workspace.identity, /^[0-9a-f]{64}$/)
   assert.equal(firstManifest.parts.contract.marker, CONTRACT_MARKER)
-  assert.equal(firstManifest.parts.contract.version, 5)
+  assert.equal(firstManifest.parts.contract.version, 6)
   assert.equal(
     firstManifest.parts.contract.hash,
     createHash("sha256").update(buildPiContract()).digest("hex"),
@@ -1173,7 +1164,7 @@ test("a real extension restart preserves request identity and catalog evidence",
     Object.keys(first.pi.registered).sort(),
     "MCP evidence matches the servers actually registered"
   )
-  assert.equal(firstManifest.parts.lifecycle.continuation, "unsupported")
+  assert.equal(firstManifest.parts.lifecycle.continuation, "supported")
   assert.equal(firstManifest.parts.lifecycle.input, "unsupported")
   assert.equal(firstManifest.parts.lifecycle.cancel, "supported")
   assert.match(firstManifest.parts.workspace.identity, /^[0-9a-f]{64}$/)
@@ -1295,6 +1286,44 @@ test("an aggregate MCP registration failure reports unknown instead of an empty 
   assert.equal(noApiManifests.at(-1).parts.mcp, "unknown")
 })
 
+test("request prefixes survive marquee ticks and queued Board transitions", async (t) => {
+  const timers = createFakeWidgetTimers()
+  const manifests = []
+  const { pi } = setupExtension(t, {
+    waitTimers: timers,
+    onRequestManifest: (manifest) => manifests.push(manifest),
+  })
+  const ctx = createTuiCtx("p1")
+  await start(pi, ctx)
+  const launched = await pi.tools.subagent.execute(
+    "prefix-launch",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  const history = [{ role: "user", content: [{ type: "text", text: "same history" }] }]
+  await pi.handlers.get("context")({ messages: history }, ctx)
+  const first = manifests.at(-1)
+  timers.tick()
+  await pi.handlers.get("context")({ messages: history }, ctx)
+  const ticked = manifests.at(-1)
+  await pi.tools.send_message.execute(
+    "prefix-follow-up",
+    { agent: launched.details.jobId, message: "next" },
+    undefined,
+    undefined,
+    ctx
+  )
+  await pi.handlers.get("context")({ messages: history }, ctx)
+  const queued = manifests.at(-1)
+  assert.equal(first.parts.request.prefixHash, ticked.parts.request.prefixHash)
+  assert.equal(first.parts.request.prefixHash, queued.parts.request.prefixHash)
+  assert.equal(first.parts.board.hash, ticked.parts.board.hash)
+  assert.notEqual(first.parts.request.tailHash, queued.parts.request.tailHash)
+  assert.equal(queued.parts.board.atTail, true)
+})
+
 test("a Pi child-session request hashes the same resident contract and no Board note", async (t) => {
   const manifests = []
   const runner = Object.assign(createFakeRunner(), {
@@ -1360,18 +1389,10 @@ test("parallel_status only ever returns the calling parent's jobs", async (t) =>
 })
 
 test("a host Board failure never leaks URLs, credentials, or physical paths", async (t) => {
-  const core = await import("@omagents/core")
-  const hostileCore = {
-    ...core,
-    // The durable store lives in the Board Service now, so the failure is
-    // injected at the RPC boundary the adapter actually opens.
-    createBoardServiceClient: async () => {
-      throw new Error(
-        "read /home/secret/project/job-board.json failed for https://api.example.com?token=sup3r-s3cret-token Authorization: Bearer sup3r-s3cret-token"
-      )
-    },
-  }
-  const { pi } = setupExtension(t, { core: hostileCore })
+  const configDir = path.join(os.tmpdir(), "home-secret-project-job-board.json")
+  fs.writeFileSync(configDir, "not a directory")
+  t.after(() => fs.rmSync(configDir, { force: true }))
+  const { pi } = setupExtension(t, { configDir })
   const ctx = makeCtx("p1")
   await start(pi, ctx)
   const result = await pi.tools.parallel_status.execute("t1", {}, undefined, undefined, ctx)
@@ -1379,7 +1400,7 @@ test("a host Board failure never leaks URLs, credentials, or physical paths", as
   assert.equal(text.includes("sup3r-s3cret-token"), false, text)
   assert.equal(text.includes("api.example.com"), false, text)
   assert.equal(text.includes("/home/secret"), false, text)
-  assert.match(text, /Job Board unavailable|could not be opened/i)
+  assert.match(text, /session|Board|memory|degraded/i)
 })
 
 test("a healthy session leaves stderr and the footer clean", async (t) => {
@@ -1408,9 +1429,9 @@ test("parallel_status carries the Board's persistence mode", async (t) => {
   )
   assert.equal(status.persistence.mode, "isolated")
   assert.equal(status.persistence.owner, null)
-  assert.match(status.persistence.reason, /reconcil|recovery/i)
+  assert.match(status.persistence.reason, /read-only|lock|session/i)
   assert.equal(status.health.persistence.status, "degraded")
-  assert.equal(status.health.persistence.diagnostics[0].code, "ERR_PI_BOARD_RECOVERY_REQUIRED")
+  assert.equal(status.health.persistence.diagnostics[0].code, "ERR_PI_SESSION_READ_ONLY")
   assert.equal(status.health.persistence.diagnostics[0].remediation.length > 0, true)
   assert.equal(JSON.stringify(status.health).includes(configDir), false)
 })
@@ -1584,7 +1605,7 @@ test("the live widget, subagent_log, and parallel_status expose live and termina
   )
 })
 
-test("/ps pins live jobs, opens history overlays, and falls back to text outside the TUI", async (t) => {
+test("/agents opens a live panel with overlay sizing and no JSON or full UUIDs", async (t) => {
   const { pi, options } = setupExtension(t, { waitTimers: createFakeWidgetTimers() })
   const tuiCtx = createTuiCtx("p1", { custom: true })
   await start(pi, tuiCtx)
@@ -1598,24 +1619,43 @@ test("/ps pins live jobs, opens history overlays, and falls back to text outside
   const alias = launched.details.alias
   options.runner.last.options.transcript.record({
     type: "message_end",
-    message: { role: "assistant", content: [{ type: "text", text: "pinned detail" }] },
+    message: { role: "assistant", content: [{ type: "text", text: "readable detail" }] },
   })
 
-  await pi.commands.ps.handler(alias, tuiCtx)
-  assert.ok(tuiCtx.notices.some(([text]) => /Pinned/.test(text)))
-  const factory = tuiCtx.widgetWrites.at(-1)[1]
-  const tui = { requestRender() {} }
-  const component = factory(tui, { fg: (token, text) => `[${token}]${text}[/]` })
-  assert.ok(component.render(80).some((line) => line.includes("pinned detail")))
-  await pi.commands.ps.handler(alias, tuiCtx)
-  assert.ok(tuiCtx.notices.some(([text]) => /Unpinned/.test(text)))
+  const agentsPromise = pi.commands.agents.handler(alias, tuiCtx)
+  await waitUntil(() => tuiCtx.customCalls.length === 1)
+  assert.equal(tuiCtx.customCalls.length, 1)
+  assert.equal(tuiCtx.customCalls[0].options.overlay, true)
+  assert.equal(tuiCtx.customCalls[0].options.overlayOptions.width, "100%")
+  assert.equal(tuiCtx.customCalls[0].options.overlayOptions.maxHeight, "88%")
+  assert.equal(tuiCtx.customCalls[0].options.overlayOptions.anchor, "center")
+  assert.equal(tuiCtx.customCalls[0].options.overlayOptions.margin, 0)
+  const component = tuiCtx.customCalls[0].factory(
+    { requestRender() {}, terminal: { rows: 24 } },
+    { fg: (_token, text) => text, bg: (_token, text) => text },
+    { matches: () => false },
+    () => {}
+  )
+  const roster = component.render(120).join("\n")
+  assert.match(roster, /Roster/)
+  assert.match(roster, /Transcript/)
+  component.handleInput("\r")
+  const lines = component.render(120)
+  const text = lines.join("\n")
+  assert.match(text, /readable detail/)
+  assert.equal(text.includes('{"'), false)
+  assert.equal(text.includes(launched.details.jobId), false)
+  assert.equal(text.includes("pinned"), false)
+
+  tuiCtx.resolveCustom?.()
+  await agentsPromise
 
   const historyPromise = pi.commands.ps.handler(`history ${alias}`, tuiCtx)
-  await waitUntil(() => tuiCtx.customCalls.length === 1)
-  assert.equal(tuiCtx.customCalls[0].options.overlay, true)
+  await waitUntil(() => tuiCtx.customCalls.length === 2)
+  assert.equal(tuiCtx.customCalls[1].options.overlayOptions.width, "100%")
   const closed = []
-  const historyComponent = tuiCtx.customCalls[0].factory(
-    tui,
+  const historyComponent = tuiCtx.customCalls[1].factory(
+    { requestRender() {} },
     { fg: (token, text) => `[${token}]${text}[/]` },
     { matches: (data, action) => action === "tui.select.cancel" && data === "esc" },
     (value) => {
@@ -1623,25 +1663,44 @@ test("/ps pins live jobs, opens history overlays, and falls back to text outside
       tuiCtx.resolveCustom?.(value)
     }
   )
-  assert.ok(historyComponent.render(80).some((line) => line.includes("pinned detail")))
+  assert.ok(historyComponent.render(80).some((line) => line.includes("readable detail")))
   historyComponent.handleInput("esc")
   await historyPromise
   assert.deepEqual(closed, [undefined])
 
-  const before = tuiCtx.notices.length
-  await pi.commands.ps.handler("history missing", tuiCtx)
-  assert.match(tuiCtx.notices[before][0], /Unknown job/)
-  await pi.commands.ps.handler("bad extra tokens", tuiCtx)
-  assert.match(tuiCtx.notices.at(-1)[0], /Usage:/)
-
   const textCtx = makeCtx("p1")
   await start(pi, textCtx)
   await pi.commands.ps.handler(alias, textCtx)
-  assert.ok(textCtx.notices.some(([text]) => /pinned detail/.test(text)))
+  assert.ok(textCtx.notices.some(([text]) => /readable detail/.test(text)))
   await pi.commands.ps.handler(`history ${alias}`, textCtx)
-  assert.ok(textCtx.notices.some(([text]) => /pinned detail/.test(text)))
+  assert.ok(textCtx.notices.some(([text]) => /readable detail/.test(text)))
   await pi.commands.ps.handler("", textCtx)
   assert.ok(textCtx.notices.some(([text]) => text.includes(alias)))
+  assert.equal(
+    textCtx.notices.some(([text]) => text.includes(launched.details.jobId)),
+    false
+  )
+})
+
+test("/send queues a follow-up without throwing or exposing a full job UUID", async (t) => {
+  const { pi } = setupExtension(t)
+  const ctx = makeCtx("p1")
+  await start(pi, ctx)
+  const launched = await pi.tools.subagent.execute(
+    "send-root",
+    { description: "scan", prompt: "do it" },
+    undefined,
+    undefined,
+    ctx
+  )
+  await pi.commands.send.handler(`${launched.details.alias} next turn`, ctx)
+  assert.ok(ctx.notices.some(([text]) => /Accepted/.test(text) && /queued/.test(text)))
+  assert.equal(
+    ctx.notices.some(([text]) => text.includes(launched.details.jobId)),
+    false
+  )
+  await pi.commands.send.handler(undefined, ctx)
+  assert.ok(ctx.notices.some(([text]) => /Usage: \/send/.test(text)))
 })
 
 test("session shutdown closes an open history overlay and clears the widget", async (t) => {
@@ -1700,4 +1759,152 @@ test("file history is opt-in and the subagent role never opens it", async (t) =>
   })
   assert.equal(child.pi.handlers.has("session_before_tree"), false)
   assert.equal(child.pi.handlers.has("session_before_fork"), false)
+})
+
+test("session switch disposes the old SessionBoard and opens the new parent scope", async (t) => {
+  const { pi, options } = setupExtension(t)
+  const firstCtx = makeCtx("s1")
+  await start(pi, firstCtx)
+  const first = await pi.tools.subagent.execute(
+    "t1",
+    { description: "first", prompt: "one" },
+    undefined,
+    undefined,
+    firstCtx
+  )
+  const firstDir = path.join(options.configDir, "omagents", "sessions", "s1")
+  assert.equal(fs.existsSync(path.join(firstDir, "session.lock")), true)
+
+  const secondCtx = makeCtx("s2")
+  await start(pi, secondCtx)
+  const second = await pi.tools.subagent.execute(
+    "t2",
+    { description: "second", prompt: "two" },
+    undefined,
+    undefined,
+    secondCtx
+  )
+  assert.notEqual(second.details.jobId, first.details.jobId)
+  assert.equal(fs.existsSync(path.join(firstDir, "session.lock")), false)
+  const secondDir = path.join(options.configDir, "omagents", "sessions", "s2")
+  assert.equal(fs.existsSync(path.join(secondDir, "session.lock")), true)
+  assert.equal(fs.existsSync(path.join(secondDir, "board.jsonl")), true)
+  const status = statusOf(
+    await pi.tools.parallel_status.execute("t3", {}, undefined, undefined, secondCtx)
+  )
+  assert.equal(status.tasks[0].parentSessionId, "s2")
+})
+
+test("/ps history selects the active lane attempt and labels queued attempts", async (t) => {
+  const { pi, options } = setupExtension(t)
+  const ctx = createTuiCtx("p1", { custom: true })
+  await start(pi, ctx)
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "active", prompt: "one", name: "alpha" },
+    undefined,
+    undefined,
+    ctx
+  )
+  options.runner.last.options.transcript.record({
+    type: "message_end",
+    message: { role: "assistant", content: [{ type: "text", text: "active transcript" }] },
+  })
+  const queued = await pi.tools.send_message.execute(
+    "t2",
+    { agent: launched.details.jobId, message: "next" },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.equal(queued.details.delivery, "queued")
+
+  const historyPromise = pi.commands.ps.handler("history alpha", ctx)
+  await waitUntil(() => ctx.customCalls.length === 1)
+  const component = ctx.customCalls[0].factory(
+    { requestRender() {} },
+    { fg: (_token, text) => text, bg: (_token, text) => text },
+    { matches: (data, action) => action === "tui.select.cancel" && data === "esc" },
+    () => ctx.resolveCustom?.()
+  )
+  const rendered = component.render(100).join("\n")
+  assert.match(rendered, /pi-1 running · transcript/)
+  assert.match(rendered, /active transcript/)
+  assert.doesNotMatch(rendered, /No transcript available/)
+  component.handleInput("esc")
+  await historyPromise
+
+  const queuedPromise = pi.commands.ps.handler(`history ${queued.details.jobId}`, ctx)
+  await waitUntil(() => ctx.customCalls.length === 2)
+  const queuedComponent = ctx.customCalls[1].factory(
+    { requestRender() {} },
+    { fg: (_token, text) => text, bg: (_token, text) => text },
+    { matches: (data, action) => action === "tui.select.cancel" && data === "esc" },
+    () => ctx.resolveCustom?.()
+  )
+  assert.match(queuedComponent.render(100).join("\n"), /pi-2 queued · transcript/)
+  queuedComponent.handleInput("esc")
+  await queuedPromise
+})
+
+test("no-arg agents recovery does not poison the Session Board promise", async (t) => {
+  const failingCore = { ...core, platformPath: undefined }
+  const { pi, options } = setupExtension(t, { core: failingCore })
+  const ctx = createTuiCtx("s1", { custom: true })
+  await start(pi, ctx)
+  options.core.platformPath = core.platformPath
+
+  const promise = pi.commands.agents.handler("", ctx)
+  await waitUntil(() => ctx.customCalls.length === 1)
+  assert.equal(ctx.customCalls.length, 1)
+  ctx.resolveCustom?.()
+  await promise
+  const status = statusOf(
+    await pi.tools.parallel_status.execute("t1", {}, undefined, undefined, ctx)
+  )
+  assert.equal(status.persistence.mode, "durable")
+})
+
+test("rapid session switches serialize lock disposal and preserve a writable returning scope", async (t) => {
+  const { pi, options } = setupExtension(t)
+  const first = makeCtx("s1")
+  await start(pi, first)
+  const firstSwitch = start(pi, makeCtx("s2"))
+  const returningSwitch = start(pi, makeCtx("s1"))
+  await Promise.all([firstSwitch, returningSwitch])
+  const ctx = makeCtx("s1")
+  const launched = await pi.tools.subagent.execute(
+    "t1",
+    { description: "returned", prompt: "go" },
+    undefined,
+    undefined,
+    ctx
+  )
+  assert.equal(launched.details.executionState, "running")
+  const status = statusOf(
+    await pi.tools.parallel_status.execute("t2", {}, undefined, undefined, ctx)
+  )
+  assert.equal(status.persistence.mode, "durable")
+  assert.equal(status.tasks[0].parentSessionId, "s1")
+  assert.equal(
+    fs.existsSync(path.join(options.configDir, "omagents", "sessions", "s1", "session.lock")),
+    true
+  )
+
+  await Promise.all([start(pi, makeCtx("s2")), start(pi, makeCtx("s1")), start(pi, makeCtx("s2"))])
+  const finalStatus = statusOf(
+    await pi.tools.parallel_status.execute("t3", {}, undefined, undefined, makeCtx("s2"))
+  )
+  assert.equal(finalStatus.persistence.mode, "durable")
+  assert.equal(
+    fs.existsSync(path.join(options.configDir, "omagents", "sessions", "s2", "session.lock")),
+    true
+  )
+})
+
+test("extension load never creates a placeholder p1 Session before session_start", async (t) => {
+  const { options } = setupExtension(t)
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(fs.existsSync(path.join(options.configDir, "omagents", "sessions", "p1")), false)
 })

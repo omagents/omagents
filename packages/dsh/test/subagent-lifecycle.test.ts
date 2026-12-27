@@ -27,40 +27,6 @@ function createBoard() {
   }
 }
 
-/**
- * Stand-in for the shared Board Service: the same Core Board, but every
- * mutation answers asynchronously over RPC. The adapter must pair a start with
- * its activation result and settle a native end exactly once across that await.
- */
-function asynchronousBoard(board: JobBoard): JobBoard {
-  const asynchronous = new Set([
-    "registerLaunch",
-    "bindHostTask",
-    "requestCancellation",
-    "markTerminal",
-    "markInjected",
-    "acknowledgeInjected",
-  ])
-  return new Proxy(board, {
-    get(target, property, receiver) {
-      if (typeof property === "string" && asynchronous.has(property)) {
-        const method = Reflect.get(target, property) as (...args: unknown[]) => unknown
-        return (...args: unknown[]) => Promise.resolve(method.apply(target, args))
-      }
-      const value = Reflect.get(target, property, receiver)
-      return typeof value === "function" ? value.bind(target) : value
-    },
-  }) as JobBoard
-}
-
-async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (!predicate()) {
-    if (Date.now() > deadline) throw new Error("condition was not met before the deadline")
-    await new Promise((resolve) => setImmediate(resolve))
-  }
-}
-
 function parent(id = "parent-1") {
   return { id: SessionId(id), session: { id: SessionId(id) }, status: "idle" }
 }
@@ -72,6 +38,9 @@ function toolRegistry() {
     register(definition) {
       definitions.set(definition.name, definition)
       return () => definitions.delete(definition.name)
+    },
+    guard(fn) {
+      return (exec) => fn(exec)
     },
   }
 }
@@ -126,11 +95,11 @@ function emitStart(root, owner, { id, runId = `run-${id}`, local = true, provide
   return info
 }
 
-function emitResult(root, owner, id, description = `Work on ${id}`) {
+function emitResult(root, owner, id, description = `Work on ${id}`, toolName = "subagent") {
   const exec = {
     callId: `call-${id}`,
     rootCallId: `call-${id}`,
-    name: "subagent",
+    name: toolName,
     arguments: { description, prompt: `Complete ${description}` },
     agent: owner,
     signal: new AbortController().signal,
@@ -157,7 +126,7 @@ function emitEnd(root, owner, start, stopReason, lastAssistantMessage) {
   })
 }
 
-test("native result/start correlation records the durable child and maps completed output once", async (t) => {
+test("native result/start correlation records the native child and maps completed output once", async (t) => {
   const { root, board } = await setup(t)
   const owner = parent()
   const start = emitStart(root, owner, { id: "child-complete" })
@@ -195,7 +164,7 @@ test("native result/start correlation records the durable child and maps complet
   assert.equal(job.executionState, "completed", "a different terminal state cannot regress")
 })
 
-test("an end with a missed start reconciles its durable job and backfills without reinjection", async (t) => {
+test("an end with a missed start reconciles its in-memory job and backfills without reinjection", async (t) => {
   const { root, board } = await setup(t)
   const owner = parent()
   const job = board.registerLaunch({
@@ -400,7 +369,96 @@ test("external one-shot cancellation settles only on subagent/end and cannot be 
   })
 })
 
-test("delayed capabilities activate once and disposal drops pending correlation without losing durable jobs", async (t) => {
+test("subagent_fork activation is tracked and settled with its native outcome", async (t) => {
+  const { root, board } = await setup(t)
+  const owner = parent()
+  const start = emitStart(root, owner, { id: "fork-child" })
+  await emitResult(root, owner, "fork-child", "Fork a completed parent turn", "subagent_fork")
+  const [job] = board.list()
+  assert.equal(job.description, "Fork a completed parent turn")
+  assert.equal(job.executionState, "running")
+  emitEnd(root, owner, start, "completed", [{ type: "text", text: "fork result" }])
+  assert.equal(job.executionState, "completed")
+  assert.equal(job.resultSummary, "fork result")
+})
+
+test("workflow metadata correlates once and workflow/agent-end alone settles nothing", async (t) => {
+  const { root, board } = await setup(t)
+  const owner = parent()
+  const start = emitStart(root, owner, { id: "workflow-child" })
+  emitEnd(root, owner, start, "completed", [{ type: "text", text: "workflow result" }])
+  root.emit(
+    scopeTarget(root.subagents, owner),
+    "workflow/agent-start",
+    { id: "workflow-run" },
+    { seq: 1, label: "Audit workflow", childId: "workflow-child" }
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  const [job] = board.list()
+  assert.equal(job.description, "Audit workflow")
+  assert.equal(job.executionState, "completed")
+  assert.equal(job.resultSummary, "workflow result")
+  assert.equal(board.list().length, 1)
+
+  root.emit(
+    scopeTarget(root.subagents, owner),
+    "workflow/agent-end",
+    { id: "workflow-run-2" },
+    { seq: 2, outcome: "completed", childId: "untracked-child" }
+  )
+  assert.equal(board.list().length, 1)
+})
+
+test("workflow metadata arriving before native start or end retains the parent scope", async (t) => {
+  const { root, board } = await setup(t)
+  const owner = parent()
+  root.emit(
+    scopeTarget(root.subagents, owner),
+    "workflow/agent-start",
+    { id: "workflow-early" },
+    { seq: 1, label: "Early workflow", childId: "early-child" }
+  )
+  const start = emitStart(root, owner, { id: "early-child" })
+  await new Promise((resolve) => setImmediate(resolve))
+  const [job] = board.list()
+  assert.equal(job.description, "Early workflow")
+  assert.equal(job.parentSessionId, owner.session.id)
+  assert.equal(job.executionState, "running")
+  emitEnd(root, owner, start, "completed", [{ type: "text", text: "early result" }])
+  assert.equal(job.executionState, "completed")
+
+  root.emit(
+    scopeTarget(root.subagents, owner),
+    "workflow/agent-start",
+    { id: "workflow-missed" },
+    { seq: 2, label: "Missed start workflow", childId: "missed-child" }
+  )
+  emitEnd(
+    root,
+    owner,
+    {
+      id: "missed-child",
+      runId: "missed-run",
+      parentSessionId: owner.session.id,
+      provider: "spawn",
+      local: true,
+    },
+    "completed",
+    [{ type: "text", text: "missed result" }]
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(board.list().length, 2)
+  assert.equal(
+    board.list().find((entry) => entry.hostTaskId === "missed-child").description,
+    "Missed start workflow"
+  )
+  assert.equal(
+    board.list().find((entry) => entry.hostTaskId === "missed-child").executionState,
+    "completed"
+  )
+})
+
+test("delayed capabilities activate once and disposal drops pending correlation without losing in-memory jobs", async (t) => {
   const root = new Context()
   t.after(() => root.fiber.dispose())
   const { board } = createBoard()
@@ -420,50 +478,17 @@ test("delayed capabilities activate once and disposal drops pending correlation 
   emitEnd(root, owner, start, "completed")
   assert.equal(board.list().length, 0)
 
-  const durable = board.registerLaunch({
+  const existing = board.registerLaunch({
     host: "dsh",
-    hostTaskId: "durable-after-disposal",
+    hostTaskId: "existing-after-disposal",
     parentSessionId: "parent-1",
     agent: "spawn",
-    description: "Durable state survives listener cleanup",
+    description: "In-memory state survives listener cleanup",
   })
   const revision = board.revision
-  emitStart(root, owner, { id: "durable-after-disposal" })
-  emitEnd(root, owner, { id: "durable-after-disposal", runId: "late" }, "error")
-  assert.equal(durable.executionState, "running")
+  emitStart(root, owner, { id: "existing-after-disposal" })
+  emitEnd(root, owner, { id: "existing-after-disposal", runId: "late" }, "error")
+  assert.equal(existing.executionState, "running")
   assert.equal(board.revision, revision)
-  await assert.rejects(tracker.cancel(durable), /disposed/)
-})
-
-test("an asynchronous service-backed Board records correlation and settlement once", async (t) => {
-  const root = new Context()
-  t.after(() => root.fiber.dispose())
-  const inner = createBoard().board
-  const board = asynchronousBoard(inner)
-  const tools = toolRegistry()
-  const subagents = subagentService()
-  root.provide("tools", tools)
-  root.provide("subagents", subagents)
-  const tracker = createSubagentTracker(root, board)
-  t.after(() => tracker.dispose())
-  await new Promise((resolve) => setImmediate(resolve))
-
-  const owner = parent()
-  const start = emitStart(root, owner, { id: "async-child" })
-  await emitResult(root, owner, "async-child", "Recorded over RPC")
-  await waitFor(() => inner.list().length === 1)
-  const [job] = inner.list()
-  assert.equal(job.hostTaskId, "async-child")
-  assert.equal(job.description, "Recorded over RPC")
-  assert.equal(job.executionState, "running")
-
-  emitEnd(root, owner, start, "completed", [{ type: "text", text: "Async verified" }])
-  await waitFor(() => job.notificationState === "injected")
-  assert.equal(job.executionState, "completed")
-  assert.equal(job.resultSummary, "Async verified")
-  // A repeated native end over an asynchronous Board is idempotent.
-  const revision = inner.revision
-  emitEnd(root, owner, start, "completed", [{ type: "text", text: "Async verified" }])
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(inner.revision, revision)
+  await assert.rejects(tracker.cancel(existing), /disposed/)
 })

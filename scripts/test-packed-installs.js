@@ -295,18 +295,7 @@ for (const invalidRoot of [
 }
 
 const openCodePackage = installed("@omagents/omagents")
-const openCodeDurableModules = {
-  "src/durable-v2/checkpoint-adapter.js": { createCheckpointAdapter: "function" },
-  "src/durable-v2/controller.js": { createDurableV2Controller: "function" },
-  "src/durable-v2/host-port.js": { assertCandidateHostPort: "function" },
-  "src/durable-v2/instructions.js": { DURABLE_V2_SYSTEM_PROMPT: "string" },
-  "src/durable-v2/request-proof.js": {
-    classifyCandidateFailure: "function",
-    hashRequestMessage: "function",
-    readCandidateRequestMessage: "function",
-    readSuccessfulPrimaryProof: "function",
-  },
-}
+const openCodeDurableModules = {}
 const openCodeDurableImports = []
 for (const [relativePath, expectedExports] of Object.entries(openCodeDurableModules)) {
   const imported = await import(pathToFileURL(path.join(openCodePackage, relativePath)).href)
@@ -644,8 +633,9 @@ assert.ok(tools.has("parallel_status"))
 assert.ok(commands.has("ps"))
 const job = await runtime.board.registerLaunch({ host: "dsh", hostTaskId: "packed-loader", parentSessionId: "packed-parent", childName: "packed-loader", agent: "spawn", description: "Packed Loader smoke" })
 await runtime.board.flush()
-const persisted = JSON.parse(fs.readFileSync(path.join(smokeProfile, "omagents", "job-board.json"), "utf8"))
-assert.equal(persisted.jobs[0].id, job.id)
+assert.equal(runtime.board.get(job.id).id, job.id)
+assert.equal(runtime.board.list().some((entry) => entry.id === job.id), true)
+assert.equal(fs.existsSync(path.join(smokeProfile, "omagents", "job-board.json")), false)
 
 const clientArtifact = path.join(profileDirectory, "node_modules", "@omagents", "omagents-dsh", "dist", "client.js")
 server = http.createServer((request, response) => {
@@ -742,7 +732,9 @@ assert.deepEqual(Object.keys(tools).sort(), [
   "research_dispatch",
   "research_seal_run",
   "research_status",
+  "send_message",
   "subagent",
+  "subagent_fork",
   "subagent_log",
   "wait_for_jobs",
 ])
@@ -981,7 +973,7 @@ test(
         openCodeV1: true,
         openCodeV2: true,
         coreDurableModules: 2,
-        openCodeDurableModules: 5,
+        openCodeDurableModules: 0,
         openCodeCandidateRootExports: 0,
         openCodeCli: true,
         codexCli: true,

@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { JobBoard, JsonJobStore } from "../src/index.js"
+import { JobBoard } from "../src/index.js"
 import { CHECKPOINT_MANIFEST_KEY, validateCheckpoint } from "../src/job-board/checkpoint.js"
 
 function clone(value) {
@@ -13,20 +13,30 @@ function clone(value) {
 
 class MemoryStore {
   constructor(snapshot = { version: 1, revision: 0, jobs: [] }) {
-    this.snapshot = clone(snapshot)
+    this.filePath = snapshot?.filePath
+    this.snapshot = clone(
+      Number.isInteger(snapshot?.version) ? snapshot : { version: 1, revision: 0, jobs: [] }
+    )
     this.saves = []
     this.flushCount = 0
     this.closed = false
   }
 
   async load() {
+    if (this.filePath) {
+      try {
+        return JSON.parse(await fs.readFile(this.filePath, "utf8"))
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error
+      }
+    }
     return clone(this.snapshot)
   }
 
-  save(snapshot) {
+  async save(snapshot) {
     this.snapshot = clone(snapshot)
     this.saves.push(clone(snapshot))
-    return Promise.resolve()
+    if (this.filePath) await fs.writeFile(this.filePath, `${JSON.stringify(snapshot, null, 2)}\n`)
   }
 
   async flush() {
@@ -288,7 +298,7 @@ test("terminal and notification transitions enqueue immediate snapshots and clos
 test("an empty terminal resultSummary is durable through flush, close, and reopen", async (t) => {
   const directory = await createTempDirectory(t)
   const filePath = join(directory, "jobs.json")
-  const store = new JsonJobStore({ filePath, clock: () => 7_000 })
+  const store = new MemoryStore({ filePath, clock: () => 7_000 })
   const board = await JobBoard.open({
     store,
     clock: () => 7_000,
@@ -312,7 +322,7 @@ test("an empty terminal resultSummary is durable through flush, close, and reope
   assert.equal(persisted.jobs[0].notificationState, "pending")
   assert.equal(persisted.jobs[0].resultSummary, "")
 
-  const reopenedStore = new JsonJobStore({ filePath, clock: () => 8_000 })
+  const reopenedStore = new MemoryStore({ filePath, clock: () => 8_000 })
   const reopened = await JobBoard.open({ store: reopenedStore, clock: () => 8_000 })
   assert.equal(reopened.get(job.id).executionState, "completed")
   assert.equal(reopened.get(job.id).notificationState, "pending")
@@ -323,7 +333,7 @@ test("an empty terminal resultSummary is durable through flush, close, and reope
 test("transition serialization failures surface through flush, close, and diagnostics", async (t) => {
   const directory = await createTempDirectory(t)
   const filePath = join(directory, "jobs.json")
-  const store = new JsonJobStore({ filePath, clock: () => 7_000 })
+  const store = new MemoryStore({ filePath, clock: () => 7_000 })
   const board = await JobBoard.open({
     store,
     clock: () => 7_000,
@@ -344,8 +354,8 @@ test("transition serialization failures surface through flush, close, and diagno
   await assert.rejects(board.close(), /BigInt/)
 
   const diagnostic = board.diagnostics.find((entry) => entry.cause?.message.includes("BigInt"))
-  assert.equal(diagnostic.code, "ERR_JOB_STORE_WRITE")
-  assert.equal(diagnostic.phase, "serialization")
+  assert.equal(diagnostic.code, "ERR_JOB_BOARD_PERSIST")
+  assert.match(diagnostic.cause.message, /BigInt/)
   const persisted = JSON.parse(await fs.readFile(filePath, "utf8"))
   assert.equal(persisted.jobs[0].executionState, "running")
   assert.equal(persisted.jobs[0].notificationState, undefined)
@@ -836,7 +846,7 @@ function realAttemptId(number) {
 }
 
 async function openRealBoard(filePath) {
-  const store = new JsonJobStore({ filePath, clock: () => 8_000 })
+  const store = new MemoryStore({ filePath, clock: () => 8_000 })
   const board = await JobBoard.open({ store, clock: () => 8_000, idGenerator: () => "real-job" })
   return { board, store }
 }

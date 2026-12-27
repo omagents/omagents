@@ -1,7 +1,7 @@
 import { SessionId } from "@deepseek-ai/dsh-session";
+import { ToolCallId } from "@deepseek-ai/dsh-llm";
 import { appendDshCapabilityDiagnostic, setDshCapabilityDiagnostics, } from "./health.js";
 import { outcomeFromSubagentEnd, queryDshSubagent, } from "./subagent-queries.js";
-import { isAsyncBoardResult } from "./runtime.js";
 const TRACKING_LISTENER_ERROR = "ERR_DSH_TRACKING_LISTENERS";
 const TRACKING_ACTIVATION_ERROR = "ERR_DSH_TRACKING_ACTIVATION";
 const TRACKING_RECOVERY_ERROR = "ERR_DSH_TRACKING_RECOVERY";
@@ -13,7 +13,9 @@ function correlationKey(parentSessionId, childId) {
     return JSON.stringify([parentSessionId, childId]);
 }
 function activationReference(exec, result) {
-    if (exec.name !== "subagent" || result.isError)
+    if (exec.name !== "subagent" && exec.name !== "subagent_fork")
+        return undefined;
+    if (result.isError)
         return undefined;
     const value = result.value;
     if (typeof value !== "object" || value === null)
@@ -43,13 +45,14 @@ function activationDescription(exec, childId) {
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
-/** Adapt native DSH lifecycle events to the durable Core Board. */
+/** Adapt native DSH lifecycle events to the process-local Core Board. */
 export function createSubagentTracker(ctx, board, health) {
     if (health)
         setDshCapabilityDiagnostics(health, "tracking", []);
     const pendingResults = new Map();
     const pendingStarts = new Map();
     const orphanEnds = new Map();
+    const workflowActivations = new Map();
     const runs = new Map();
     const runByJob = new Map();
     const jobByRun = new Map();
@@ -129,52 +132,23 @@ export function createSubagentTracker(ctx, board, health) {
             throw error;
         }
     };
-    /**
-     * Record one native terminal outcome. The shared Board answers over RPC, so a
-     * service-backed mutation is asynchronous while an in-process Board is
-     * synchronous; both are supported without changing event ordering. A Board
-     * failure is reported and never rewritten as a native success.
-     */
+    /** Record one native terminal outcome without changing native event ordering. */
     const applyTerminal = (runId, outcome) => {
         const jobId = jobByRun.get(runId);
         if (!jobId)
             return;
-        const injectPending = () => {
+        try {
+            board.markTerminal(jobId, outcome);
             // Only a delivered outcome becomes `injected`; Pi-style hosts keep their
             // own boundary, DSH keeps its committed-snapshot boundary elsewhere.
             const job = board.get(jobId);
-            if (job?.notificationState !== "pending")
-                return;
-            const injected = board.markInjected([jobId]);
-            if (isAsyncBoardResult(injected)) {
-                void Promise.resolve(injected).catch((error) => {
-                    report(TRACKING_BOARD_ERROR, "Unable to mark a recovered outcome injected", error);
-                });
-            }
-        };
-        let marking;
-        try {
-            marking = board.markTerminal(jobId, outcome);
+            if (job?.notificationState === "pending")
+                board.markInjected([jobId]);
         }
         catch (error) {
             report(TRACKING_BOARD_ERROR, "Unable to record a native subagent outcome", error);
-            return;
         }
-        if (isAsyncBoardResult(marking)) {
-            void Promise.resolve(marking).then(injectPending, (error) => {
-                report(TRACKING_BOARD_ERROR, "Unable to record a native subagent outcome", error);
-            });
-            return;
-        }
-        injectPending();
     };
-    /**
-     * Correlation is serialized per parent/child pair: a start and its activation
-     * result are paired only once, and a service-backed bind that answers
-     * asynchronously never races a later pair into a duplicate record.
-     */
-    const correlating = new Set();
-    const correlateAgain = new Set();
     const pruneCorrelation = (key) => {
         if (pendingStarts.get(key)?.length === 0)
             pendingStarts.delete(key);
@@ -189,21 +163,7 @@ export function createSubagentTracker(ctx, board, health) {
         if (end)
             applyTerminal(run.info.runId, end);
     };
-    const settleCorrelation = (key) => {
-        correlating.delete(key);
-        if (correlateAgain.delete(key)) {
-            correlate(key);
-            return;
-        }
-        pruneCorrelation(key);
-    };
     const correlate = (key) => {
-        if (correlating.has(key)) {
-            // A paired start/result arrived while the Board answered asynchronously.
-            correlateAgain.add(key);
-            return;
-        }
-        correlating.add(key);
         try {
             const starts = pendingStarts.get(key);
             const results = pendingResults.get(key);
@@ -220,26 +180,17 @@ export function createSubagentTracker(ctx, board, health) {
                     description: activationDescription(result.exec, run.info.id),
                     attemptId: run.info.id,
                 };
-                const bound = typeof board.bindHostTask === "function"
+                const job = typeof board.bindHostTask === "function"
                     ? board.bindHostTask(binding)
                     : board.registerLaunch(binding);
-                if (isAsyncBoardResult(bound)) {
-                    void Promise.resolve(bound).then((job) => {
-                        finishCorrelation(start, result, job);
-                        settleCorrelation(key);
-                    }, (error) => {
-                        report(TRACKING_BOARD_ERROR, "Unable to record a native child", error);
-                        settleCorrelation(key);
-                    });
-                    return;
-                }
-                finishCorrelation(start, result, bound);
+                finishCorrelation(start, result, job);
             }
-            settleCorrelation(key);
         }
         catch (error) {
             report(TRACKING_BOARD_ERROR, "Unable to record a native child", error);
-            settleCorrelation(key);
+        }
+        finally {
+            pruneCorrelation(key);
         }
     };
     const recordActivationResult = (exec, parentSessionId, childId) => {
@@ -324,8 +275,52 @@ export function createSubagentTracker(ctx, board, health) {
     const onStart = (info) => {
         if (disposed)
             return;
-        if (info.parentSessionId)
-            observeStart(info, info.parentSessionId);
+        if (!info.parentSessionId)
+            return;
+        const workflow = workflowActivations.get(info.id);
+        if (workflow) {
+            const key = correlationKey(info.parentSessionId, info.id);
+            const pending = pendingResults.get(key) ?? [];
+            pending.push({ ...workflow, parentSessionId: info.parentSessionId });
+            pendingResults.set(key, pending);
+            workflowActivations.delete(info.id);
+        }
+        observeStart(info, info.parentSessionId);
+    };
+    const onWorkflowAgentStart = (_info, agent) => {
+        if (disposed || !agent?.childId || typeof agent.label !== "string")
+            return;
+        const childId = String(agent.childId);
+        const parentSessionId = parentByChild.get(childId);
+        const result = {
+            exec: {
+                callId: ToolCallId("workflow"),
+                rootCallId: ToolCallId("workflow"),
+                name: "workflow",
+                arguments: { description: agent.label },
+                agent: undefined,
+                signal: new AbortController().signal,
+                token: Symbol("workflow"),
+            },
+            parentSessionId: parentSessionId,
+        };
+        if (!parentSessionId) {
+            workflowActivations.set(childId, result);
+            return;
+        }
+        const key = correlationKey(parentSessionId, childId);
+        const pending = pendingResults.get(key) ?? [];
+        pending.push(result);
+        pendingResults.set(key, pending);
+        const orphans = orphanEnds.get(key);
+        const orphan = orphans?.shift();
+        if (orphan) {
+            observeStart(orphan, parentSessionId);
+            activeRuns.delete(orphan.runId);
+            if (orphans?.length === 0)
+                orphanEnds.delete(key);
+        }
+        correlate(key);
     };
     const onEnd = (info) => {
         if (disposed)
@@ -341,7 +336,7 @@ export function createSubagentTracker(ctx, board, health) {
                     (!parentSessionId || job.parentSessionId === parentSessionId));
             }
             catch (error) {
-                // An unavailable Board never turns a native end into a fabricated
+                // A Board projection failure never turns a native end into a fabricated
                 // record; the failure is reported through tracking health.
                 report(TRACKING_BOARD_ERROR, "Unable to read the Job Board", error);
             }
@@ -361,16 +356,27 @@ export function createSubagentTracker(ctx, board, health) {
                 jobByRun.set(info.runId, existing.id);
                 parentByChild.set(info.id, existing.parentSessionId);
             }
+            else if (parentSessionId && workflowActivations.has(info.id)) {
+                const key = correlationKey(parentSessionId, info.id);
+                const workflow = workflowActivations.get(info.id);
+                const pending = pendingResults.get(key) ?? [];
+                pending.push({ ...workflow, parentSessionId });
+                pendingResults.set(key, pending);
+                workflowActivations.delete(info.id);
+                observeStart(info, parentSessionId);
+            }
             else if (parentSessionId && pendingResults.has(correlationKey(parentSessionId, info.id))) {
                 // The activation result can be observed even if this adapter attached after start.
                 observeStart(info, parentSessionId);
             }
-            else if (parentSessionId) {
-                // Retain end-before-result metadata by the same identity used for activation results.
+            else if (parentSessionId && !runs.has(info.runId)) {
+                // Only a genuinely missed start becomes an orphan end; an already
+                // observed start must not enqueue a duplicate pending run.
                 const key = correlationKey(parentSessionId, info.id);
                 const pending = orphanEnds.get(key) ?? [];
                 pending.push(info);
                 orphanEnds.set(key, pending);
+                parentByChild.set(info.id, parentSessionId);
             }
         }
         recordEnd(info);
@@ -407,7 +413,7 @@ export function createSubagentTracker(ctx, board, health) {
             return activeCleanup;
         activeCleanup = cleanup;
         try {
-            disposers.push(inner.on("tools/result", onToolResult), inner.on("subagent/start", onStart), inner.on("subagent/end", onEnd));
+            disposers.push(inner.on("tools/result", onToolResult), inner.on("subagent/start", onStart), inner.on("subagent/end", onEnd), inner.on("workflow/agent-start", onWorkflowAgentStart));
             clearFailure(TRACKING_LISTENER_ERROR);
             clearFailure(TRACKING_SUBSCRIPTION_ERROR);
         }
@@ -468,7 +474,7 @@ export function createSubagentTracker(ctx, board, health) {
                 // The DSH 0.3 user-authority interrupt returns after admission, not settlement.
                 subagents.interrupt(SessionId(current.hostTaskId), { kind: "user" });
                 if (!disposed)
-                    await board.requestCancellation(job.id);
+                    board.requestCancellation(job.id);
             })();
             pendingCancels.set(job.id, cancellation);
             try {
@@ -506,6 +512,7 @@ export function createSubagentTracker(ctx, board, health) {
                 report(TRACKING_DISPOSAL_ERROR, "Unable to dispose DSH recovery availability", error);
             }
             pendingResults.clear();
+            workflowActivations.clear();
             pendingStarts.clear();
             orphanEnds.clear();
             runs.clear();

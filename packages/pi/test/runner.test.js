@@ -136,6 +136,8 @@ function startRunner({
   drainTimeoutMs = 120,
   taskTimeoutMs = 0,
   limits,
+  session,
+  onReapingClosed,
 } = {}) {
   const exits = []
   const reapings = []
@@ -165,6 +167,8 @@ function startRunner({
     onEvent: (event) => events.push(event),
     onExit: (event) => exits.push(event),
     onReaping: (reaping) => reapings.push(reaping),
+    onReapingClosed,
+    session,
   })
   return { runner, handle, exits, reapings, events, entry: supervisor.starts.at(-1) }
 }
@@ -1334,4 +1338,60 @@ test("the supervisor runtime is resolved from the parent environment, not the al
   assert.equal(spawned.length, 1)
   assert.equal(spawned[0].command, runtimeFile)
   assert.match(spawned[0].args[0], /process-supervisor\.js$/)
+})
+
+test("a resumed child with the wrong session header fails and closes reaping", async () => {
+  const supervisor = createFakeSupervisor()
+  const closed = []
+  const running = startRunner({
+    supervisor,
+    session: {
+      mode: "resume",
+      sessionDir: "/tmp/s",
+      sessionId: "expected",
+      sessionFile: "/tmp/s/session.jsonl",
+    },
+    onReapingClosed: (event) => closed.push(event),
+  })
+  running.entry.spawn()
+  running.entry.writeStdout(jsonl([{ type: "session", version: 3, id: "different", cwd: "." }]))
+  await waitFor(() => running.exits.length === 1)
+  assert.equal(running.exits[0].state, "failed")
+  assert.equal(running.exits[0].error.code, "SESSION_ID_MISMATCH")
+  await waitFor(() => closed.length === 1)
+  assert.equal(closed.length, 1)
+})
+
+test("a valid persistent session settles completed and closes reaping once", async () => {
+  const supervisor = createFakeSupervisor()
+  const closed = []
+  const running = await runToExit({
+    supervisor,
+    session: { mode: "fresh", sessionDir: "/tmp/s", sessionId: "fixture" },
+    onReapingClosed: (event) => closed.push(event),
+  })
+  assert.equal(running.exits[0].state, "completed")
+  assert.equal(closed.length, 1)
+  assert.equal(closed[0].direct, "exited")
+})
+
+test("a synchronous supervisor start failure closes reaping instead of stranding proof", async () => {
+  const starts = []
+  const supervisor = {
+    starts,
+    capabilities: { group: true, direct: false, supported: true },
+    start(options) {
+      starts.push({ options })
+      throw Object.assign(new Error("cannot start"), { code: "EACCES" })
+    },
+  }
+  const closed = []
+  const running = startRunner({
+    supervisor,
+    onReapingClosed: (event) => closed.push(event),
+  })
+  await waitFor(() => running.exits.length === 1)
+  assert.equal(running.exits[0].state, "failed")
+  await waitFor(() => closed.length === 1)
+  assert.equal(closed[0].direct, "unknown")
 })

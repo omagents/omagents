@@ -15,7 +15,6 @@ import {
   createTrustedResultWriter,
   hashJobProjection,
   JobBoard,
-  JsonJobStore,
   JOB_BOARD_ACK,
   JOB_BOARD_HEADING,
   JOB_BOARD_PENDING_HEADING,
@@ -33,6 +32,7 @@ import {
   validateArtifactRef,
 } from "../src/index.js"
 import { AuthorizationError } from "../src/authorization.js"
+import { MemoryStore } from "./memory-store.js"
 import { fingerprintCurrentOutcome } from "../src/job-board/current-outcome.js"
 
 const HOST = "opencode-v2"
@@ -669,7 +669,7 @@ test("restart restores the model without manufacturing acknowledgement or delive
   let now = 1_000
   const clock = () => now
   const first = await JobBoard.open({
-    store: new JsonJobStore({ filePath, clock }),
+    store: new MemoryStore({ filePath, clock }),
     profileId: PROFILE,
     clock,
   })
@@ -686,7 +686,7 @@ test("restart restores the model without manufacturing acknowledgement or delive
   await first.close()
 
   const restored = await JobBoard.open({
-    store: new JsonJobStore({ filePath, clock: () => now }),
+    store: new MemoryStore({ filePath, clock: () => now }),
     profileId: PROFILE,
     clock: () => now,
   })
@@ -723,7 +723,7 @@ test("a candidate parent Board never widens a legacy parent's public projection"
     await fs.rm(directory, { recursive: true, force: true })
   })
   const board = await JobBoard.open({
-    store: new JsonJobStore({ filePath: join(directory, "job-board.json") }),
+    store: new MemoryStore({ filePath: join(directory, "job-board.json") }),
     profileId: PROFILE,
     clock: () => 1_000,
   })

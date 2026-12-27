@@ -1,8 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 
-import { acquireProfileOwnership } from "@omagents/core"
-
 import { FileHistoryError } from "./file-history-git.js"
 
 export const FILE_HISTORY_JOURNAL_VERSION = 1
@@ -49,13 +47,54 @@ export async function removeJournal(store, operationId) {
   await fs.rm(journalPath(store, operationId), { force: true })
 }
 
+function livePid(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code !== "ESRCH"
+  }
+}
+
 export async function beginTransitionTenure(store) {
-  const result = await acquireProfileOwnership({
-    lockDirectory: store.path.join(store.locksDir, "transition"),
-    clock: () => store.clock().getTime(),
-  })
-  if (!result?.owned) return { ok: false, status: result?.status ?? "recovery_required" }
-  return { ok: true, handle: result }
+  const directory = store.path.join(store.locksDir, "transition")
+  const ownerFile = store.path.join(directory, "owner.json")
+  const token = randomUUID()
+  try {
+    await fs.mkdir(directory, { recursive: false, mode: 0o700 })
+    await fs.writeFile(
+      ownerFile,
+      `${JSON.stringify({ token, pid: process.pid, startedAt: store.clock().toISOString() })}\n`,
+      { flag: "wx", mode: 0o600 }
+    )
+    return {
+      ok: true,
+      handle: {
+        async close() {
+          try {
+            const current = JSON.parse(await fs.readFile(ownerFile, "utf8"))
+            if (current.token !== token) return
+            await fs.rm(ownerFile, { force: true })
+            await fs.rmdir(directory)
+          } catch {
+            // Closing is idempotent and never steals another transition's lock.
+          }
+        },
+      },
+    }
+  } catch (error) {
+    if (error?.code !== "EEXIST") throw error
+    try {
+      const owner = JSON.parse(await fs.readFile(ownerFile, "utf8"))
+      if (Number.isInteger(owner.pid) && livePid(owner.pid)) {
+        return { ok: false, status: "busy" }
+      }
+    } catch {
+      // A dead, unreadable, or half-written lock is advisory residue.
+    }
+    await fs.rm(directory, { recursive: true, force: true })
+    return beginTransitionTenure(store)
+  }
 }
 
 export async function releaseTransitionTenure(handle) {

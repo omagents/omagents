@@ -50,7 +50,7 @@ and `packages/core/AGENTS.md` first.
 - The native `lsp` tool registers from the real `session_start`/trusted context only when the workspace resolves a server; no server means no tool and no process. Reads stay inside the workspace and are re-hashed at settlement; the stock host previews edits and returns `unsupported` for apply because it supplies no secure-mutation capability or grant. Secure document reads and secure mutation are Linux-only (`/proc/self/fd` descriptor-relative opens); registration, status, and capabilities can still work wherever a server resolves, but navigation, hover, symbols, diagnostics verification, reload synchronization, and every edit preview or apply return `unsupported` on macOS and Windows rather than a pathname fallback.
 - Trusted research registers `research_create_run`, `research_seal_run`, `research_dispatch`, and `research_status`. A repeated dispatch reuses its original attempt, only an authoritative terminal outcome opens a new generation, and crash-unknown effects are reconciled rather than retried. Trusted evidence/plan reads are Linux-only in the JavaScript path (`/proc/self/fd`), and Python registered reads fail closed where ancestor pinning is unavailable (including Windows); on macOS and Windows completion ingestion that needs a pinned read returns `unsupported` while registration/status can report existing state, and legacy non-registered deep-research keeps its single-FD fallback.
 - `read_artifact` re-authorizes every call, uses byte offsets, returns at most 64 KiB, and maps missing and out-of-scope ids to the same not-found.
-- `transcript.js` normalizes each child's JSONL stream and stderr into a bounded transcript (pinned meta/user records, sanitized display projections, 512 KiB document cap, failure digest). `runner.js` feeds it every parsed record and raw stderr chunk and freezes synchronously before `onExit`; `board.js` writes the derived transcript artifact atomically during settlement with a 2000 ms bound and trusted abandonment cleanup, never changing stdout/stderr artifact failure behavior. `subagent_log` reads live memory or the authorized terminal artifact; `parallel_status` places transcript status in a top-level `transcripts` map so `tasks[]` stays the public `JobDto`; failed outcomes add a bounded failure trace to the Board note, `wait_for_jobs`, and `/ps`. `/ps <jobRef>` pins a live expanded widget view and `/ps history <jobRef>` opens an overlay; the above-editor widget is non-modal, TUI-only, bounded to 12 lines, ticks at 250 ms only while active, and never prints to stderr or injects model context. Completed `resultBinding` research jobs keep the transcript in memory only; cross-process live activity and restart-interrupted jobs have no transcript.
+- `transcript.js` normalizes each child's JSONL stream and stderr into a bounded transcript (pinned meta/user records, sanitized display projections, 512 KiB document cap, failure digest). `runner.js` feeds it every parsed record and raw stderr chunk and freezes synchronously before `onExit`; `board.js` writes the derived transcript artifact atomically during settlement with a 2000 ms bound and trusted abandonment cleanup, never changing stdout/stderr artifact failure behavior. `subagent_log` reads live memory or the authorized terminal artifact; `parallel_status` places transcript status in a top-level `transcripts` map so `tasks[]` stays the public `JobDto`; failed outcomes add a bounded failure trace to the Board note, `wait_for_jobs`, and `/ps`. `/ps <job-id>` opens a lane detail view and `/ps history <job-id>` opens an overlay; there is no pin mode. The above-editor widget is non-modal, TUI-only, bounded to 12 lines, ticks at 250 ms only while active, and never prints to stderr or injects model context. Active lanes show live activity; completed lanes show a static last tool and final assistant message. Retained terminal rows disappear after Board-note delivery and on the next main turn, while `/agents` and `/ps` retain history. Completed `resultBinding` research jobs keep the transcript in memory only; cross-process live activity and restart-interrupted jobs have no transcript.
 
 ## Skill Routing and Shadow Diagnostics
 
@@ -60,13 +60,15 @@ Unknown project trust remains `not_checked`; untrusted roots and invalid definit
 
 ## Job Board Rules
 
-- Reuse Core `JobBoard` + `JsonJobStore`; never invent a second schema or storage path.
+- Reuse Core's public `JobDto`, typed result, and ArtifactRef contracts. `session-board.js` owns Pi's private Session event log; never reintroduce a profile-wide JSON store or a second public Board schema.
 - A child runs with `OMAGENTS_PI_ROLE=subagent`. In that role skills, MCP, PATH, and
   Python still activate, but no Board tools and no nested Board. `subagent` accepts
   `description`, `prompt`, and optional `cwd`; the child inherits the caller's model
-  and thinking level and has no per-lane model selection. Follow-up work starts a new
-  one-shot child with prior results and exact feedback rather than pretending resume
-  or input delivery exists. Parallel guidance sizes useful ready problem domains,
+  and thinking level and has no per-lane model selection. A durable child is a lane of separate attempts: `send_message` resumes an idle lane
+  from its persisted session or queues a follow-up behind the active attempt, while
+  `subagent_fork` inherits only completed parent turns. There is no mid-turn steering;
+  research and degraded Boards keep `pi --mode json -p --no-session` semantics and are
+  not continuable. Parallel guidance sizes useful ready problem domains,
   avoids redundant scouting, and requires complete owner briefs rather than per-file
   fan-out or accumulated parent history.
 - `jsonl.js` bounds and backpressures child output: the single-line allowance matches the stream allowance because Pi's `agent_end` record aggregates the whole low-level run, while malformed records and output past the stream bound are rejected and stdout artifacts stay separate from stderr. `process-supervisor.js` owns the per-job detached leader, trusted IPC, leader-local TERM/KILL, explicit `not_created` versus real direct-exit evidence, and a five-second drain deadline. The parent never signals an unproven process group, and terminal state is not proof that descendants were reaped (`reaping` keeps descendant status `unknown`).
@@ -76,33 +78,20 @@ Unknown project trust remains `not_checked`; untrusted roots and invalid definit
   hour; non-positive disables; the deadline re-arms on every streamed chunk) is
   `failed` with `CHILD_TIMEOUT`: the deadline records the failure and sends
   `SIGTERM`, then `SIGKILL` five seconds later.
-- One durable writer per config directory: the per-profile Board Service claims
-  `omagents/job-board.lock`, published atomically from a temporary hard link, and then Core's profile tenure directory. Only both locks together make a durable owner, and they are released in reverse order after the queue drains; a tenure failure releases the legacy file immediately, so old and new Pi writers cannot each hold one lock and enter the durable path. Every Pi process
-  connects to that service, so a second live Pi process shares the durable Board
-  instead of keeping an in-memory one. If the service cannot start or own the
-  profile — including an unwritable config directory — Pi keeps only its
-  instance-local, non-durable Board. An unreadable or empty lock is held
-  for a short grace window before takeover. Every save re-reads the lock and refuses
-  to write when it names another process, so a lost lock degrades that Board instead
-  of clobbering the owner's file. Ownership compares host before PID, because a shared
-  network profile can show the same PID on two machines. Never scan PIDs to infer
-  success, reattach pipes, or adopt another process's job. A legacy lock from an
-  unprobeable host may be cleared manually once no Pi process is running, but that is
-  not Core-tenure recovery: a leftover or unreadable `profile-tenure` leaves the Board
-  read-only in `recovery_required` until an operator confirms a quiescent maintenance
-  window with every writer stopped and explicitly clears the tenure. Deleting only
-  `job-board.lock` never restores durability.
-- The Board Service child runs under a resolved JavaScript runtime: packaged Pi uses its embedded Bun through `BUN_BE_BUN=1`, so the Board needs no separate Node.js or Bun installation; `OMAGENTS_NODE`, a current node/bun executable, or `node`/`bun` on `PATH` are fallbacks, and a missing runtime maps to `ERR_PI_BOARD_UNWRITABLE`.
-- Restart reconciliation marks unfinished jobs `interrupted` with a `HOST_RESTARTED`
-  diagnostic, and only the lock owner performs it.
+- Each parent Session owns `<config-dir>/omagents/sessions/<parentSessionId>/` with `board.jsonl`, `subagents/`, `transcripts/`, and `session.lock`. Directories are `0700` and files `0600`. The log is append-only; a truncated final JSONL line is ignored with a warning, while malformed complete lines and future event versions fail closed without rewriting the file. There is no profile-wide Board Service, RPC daemon, profile tenure, or online migration of legacy files.
+- The Session lock is a live-PID guard, not a recovery workflow. A second live Pi process opening the same parent Session becomes a read-only observer: it may refresh and inspect but cannot launch, cancel, or queue follow-ups. A dead or unreadable lock is taken over automatically. An unwritable config directory falls back to an ephemeral in-memory Board with no durable continuation; native work remains available.
+- Restart reconciliation is fail-open and Session-local: prepared/running/cancelling jobs without a live PID become `interrupted` with `HOST_RESTARTED`; live orphans are settled conservatively without inventing writer-safe proof. A terminal job never becomes running again. A queued prompt lives only in process memory and is never replayed after a crash.
+- Ordinary durable attempts spawn `pi --mode json -p` with a persistent child session under the parent Session's `subagents/`; research and degraded Boards retain `pi --mode json -p --no-session` and are not continuable. Transcripts and raw artifacts are Session-local, authorized on every read, and capped at 64 KiB per page.
 - Pi has no acknowledgement boundary. New outcomes become `injected` only; the adapter
   never claims `acknowledged`, provider inclusion, or human reading.
 - `parallel_status` is the authoritative complete read. `/ps` is a human view and does
   not acknowledge outcomes.
-- `wait_for_jobs` joins a snapshot of the current parent's jobs with a default
+- `wait_for_jobs` joins the current parent's dynamic lane/attempt selection with a default
   120000 ms timeout and returns `settled`, `timeout`, `aborted`, or `no-active`.
   Partial `onUpdate` results render live status only; they never enter the
-  transcript or replace Board-note result delivery. Abort never cancels children.
+  transcript or replace Board-note result delivery. Follow-ups admitted during a wait
+  are included before the final settlement snapshot; observed attempts stay bounded
+  with recent failures retained. Abort never cancels children.
   Join at a dependency or synthesis barrier rather than after every dispatch or turn;
   on timeout inspect `parallel_status` before waiting again or cancelling.
 - `wake.js` observes `agent_start` and `agent_settled`. Only an idle TUI parent

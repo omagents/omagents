@@ -357,10 +357,10 @@ test("host onboarding violation meta-test detects a missing decision and a wrong
   )
   const misdeclared = {
     ...HOST_ONBOARDING_BASELINE,
-    pi: { ...HOST_ONBOARDING_BASELINE.pi, ownership: "direct" },
+    pi: { ...HOST_ONBOARDING_BASELINE.pi, ownership: "service" },
   }
   assert.match(
     hostOnboardingViolations({ baseline: misdeclared, manifests: core.HOST_MANIFESTS }).join("\n"),
-    /pi: a direct-ownership adapter must not use the Board Service client/
+    /pi: a service host adapter must use createBoardServiceClient/
   )
 })

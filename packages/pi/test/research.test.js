@@ -9,6 +9,7 @@ import * as core from "@omagents/core"
 
 import { createPiBoard } from "../src/board.js"
 import { createPiResearch } from "../src/research.js"
+import { registerPiTools } from "../src/tools.js"
 import { removePiTempProfile } from "./remove-temp-profile.js"
 
 const PARENT = "parent-research"
@@ -20,7 +21,6 @@ const sha256 = (value) => createHash("sha256").update(value).digest("hex")
 function makeConfigDir(t) {
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-research-"))
   t.after(async () => {
-    await core.stopBoardService?.({ profileRoot: configDir }).catch(() => {})
     fs.rmSync(configDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 })
   })
   return configDir
@@ -196,7 +196,7 @@ pinnedTest(
     const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-")))
     t.after(() => removePiTempProfile(project))
     const runner = createFakeRunner()
-    const piBoard = await createPiBoard({ core, configDir, runner })
+    const piBoard = await createPiBoard({ core, configDir, parentSessionId: PARENT, runner })
     const engine = fakeResearchEngine()
     const research = createPiResearch({
       core,
@@ -301,7 +301,123 @@ pinnedTest(
     assert.match(ingested.result.contentHash, /^[0-9a-f]{64}$/)
     assert.equal(ingested.result.artifacts.length, 2)
     assert.equal(ingested.resultSummary, "native completed")
+
+    const artifactId = ingested.result.artifacts[0].id
+    const artifactRead = await researchState.board.researchArtifacts.readArtifact(
+      { artifactId, maxBytes: 4 },
+      invocation(piBoard.profileId, project)
+    )
+    assert.equal(artifactRead.bytes.length, 4)
+    assert.equal(artifactRead.eof, false)
+    const otherInvocation = core.createInvocationContext({
+      principal: { host: "pi", profileId: piBoard.profileId, sessionId: "other", kind: "local" },
+      scope: { host: "pi", profileId: piBoard.profileId, parentSessionId: "other" },
+      trustedRoot: project,
+    })
+    await assert.rejects(
+      researchState.board.researchArtifacts.readArtifact({ artifactId }, otherInvocation),
+      { code: "ERR_ARTIFACT_NOT_FOUND" }
+    )
+    await assert.rejects(
+      researchState.board.researchArtifacts.readArtifact(
+        { artifactId, maxBytes: 65537 },
+        invocation(piBoard.profileId, project)
+      ),
+      /maxBytes/
+    )
+    await assert.rejects(
+      researchState.board.researchArtifacts.readArtifact(
+        { artifactId, offsetBytes: -1 },
+        invocation(piBoard.profileId, project)
+      ),
+      /offsetBytes/
+    )
+
+    const coldResearch = createPiResearch({
+      core,
+      ensureBoard: async () => piBoard,
+      getSessionId: () => PARENT,
+      configDir,
+      engine,
+      env: {},
+    })
+    const coldState = await coldResearch.getRuntime()
+    const coldRead = await coldState.board.researchArtifacts.readArtifact(
+      { artifactId, maxBytes: 4 },
+      invocation(piBoard.profileId, project)
+    )
+    assert.equal(coldRead.bytes.toString(), artifactRead.bytes.toString())
+
+    registerPiTools(api, {
+      core,
+      ensureBoard: async () => piBoard,
+      getSessionId: () => PARENT,
+    })
+    const wrappedRead = await piBoard.artifacts.readArtifact(
+      { artifactId, maxBytes: 4 },
+      invocation(piBoard.profileId, project)
+    )
+    assert.equal(wrappedRead.bytes.toString(), artifactRead.bytes.toString())
+    const unrootedInvocation = core.createInvocationContext({
+      principal: { host: "pi", profileId: piBoard.profileId, sessionId: PARENT, kind: "local" },
+      scope: { host: "pi", profileId: piBoard.profileId, parentSessionId: PARENT },
+    })
+    const unrootedRead = await piBoard.artifacts.readArtifact(
+      { artifactId, maxBytes: 4 },
+      unrootedInvocation
+    )
+    assert.equal(unrootedRead.bytes.toString(), artifactRead.bytes.toString())
+    await assert.rejects(
+      piBoard.artifacts.readArtifact(
+        { artifactId, maxBytes: 4 },
+        {
+          principal: { host: "pi", profileId: piBoard.profileId, sessionId: PARENT, kind: "local" },
+          scope: { host: "pi", profileId: piBoard.profileId, parentSessionId: PARENT },
+        }
+      ),
+      TypeError
+    )
+    const noCwdToolRead = await tool(
+      api,
+      "read_artifact",
+      { artifactId, maxBytes: 4 },
+      { sessionManager: { getSessionId: () => PARENT } }
+    )
+    assert.equal(noCwdToolRead.isError, false, noCwdToolRead.content?.[0]?.text)
+    const toolRead = await tool(api, "read_artifact", { artifactId, maxBytes: 4 }, ctx)
+    assert.equal(toolRead.isError, false, toolRead.content?.[0]?.text)
+    assert.equal(toolRead.content[0].text, artifactRead.bytes.toString())
+    const otherToolRead = await tool(
+      api,
+      "read_artifact",
+      { artifactId, maxBytes: 4 },
+      { cwd: project, sessionManager: { getSessionId: () => "other" } }
+    )
+    assert.equal(otherToolRead.isError, true)
+
     await piBoard.dispose?.()
+    const restarted = await createPiBoard({
+      core,
+      configDir,
+      parentSessionId: PARENT,
+      runner: createFakeRunner(),
+    })
+    const restartedResearch = createPiResearch({
+      core,
+      ensureBoard: async () => restarted,
+      getSessionId: () => PARENT,
+      configDir,
+      engine,
+      env: {},
+    })
+    restartedResearch.registerTools(fakePiApi())
+    restartedResearch.attachBoard(restarted)
+    const restartedRead = await restarted.artifacts.readArtifact(
+      { artifactId, maxBytes: 4 },
+      invocation(restarted.profileId, project)
+    )
+    assert.equal(restartedRead.bytes.toString(), artifactRead.bytes.toString())
+    await restarted.dispose()
   }
 )
 
@@ -309,7 +425,12 @@ pinnedTest("Pi rejects a default or project-root research workspace", async (t) 
   const configDir = makeConfigDir(t)
   const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-")))
   t.after(() => removePiTempProfile(project))
-  const piBoard = await createPiBoard({ core, configDir, runner: createFakeRunner() })
+  const piBoard = await createPiBoard({
+    core,
+    configDir,
+    parentSessionId: PARENT,
+    runner: createFakeRunner(),
+  })
   const research = createPiResearch({
     core,
     ensureBoard: async () => piBoard,
@@ -351,7 +472,7 @@ pinnedTest("a real Python run reconciles a Pi terminal failure into generation 2
   const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "omagents-pi-project-")))
   t.after(() => removePiTempProfile(project))
   const runner = createFakeRunner()
-  const piBoard = await createPiBoard({ core, configDir, runner })
+  const piBoard = await createPiBoard({ core, configDir, parentSessionId: PARENT, runner })
   const engine = core.createPythonResearchEngine({
     python,
     scriptPath: path.join(scriptsDir, "deep_research.py"),
@@ -443,4 +564,38 @@ pinnedTest("a real Python run reconciles a Pi terminal failure into generation 2
   assert.equal(runner.started.length, 2)
   assert.notEqual(second.details.jobId, first.details.jobId)
   await piBoard.dispose?.()
+})
+
+pinnedTest("research runtime and artifact authorization follow the current Board", async (t) => {
+  const configDir = makeConfigDir(t)
+  const first = await createPiBoard({
+    core,
+    configDir,
+    parentSessionId: "research-a",
+    runner: createFakeRunner(),
+  })
+  const second = await createPiBoard({
+    core,
+    configDir,
+    parentSessionId: "research-b",
+    runner: createFakeRunner(),
+  })
+  let current = first
+  const research = createPiResearch({
+    core,
+    ensureBoard: async () => current,
+    getSessionId: () =>
+      current.board.list()[0]?.parentSessionId ?? (current === first ? "research-a" : "research-b"),
+    configDir,
+    engine: fakeResearchEngine(),
+    env: {},
+  })
+  const firstRuntime = await research.getRuntime()
+  assert.equal(firstRuntime.board, first)
+  current = second
+  const secondRuntime = await research.getRuntime()
+  assert.equal(secondRuntime.board, second)
+  assert.equal(second.researchArtifacts, secondRuntime.board.researchArtifacts)
+  await first.dispose()
+  await second.dispose()
 })

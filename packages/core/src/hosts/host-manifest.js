@@ -29,6 +29,8 @@ export class HostManifestError extends Error {
 export const BASE_TOOL_IDS = Object.freeze([
   "delegate",
   "join",
+  "message",
+  "fork",
   "status",
   "cancel",
   "read-artifact",
@@ -127,8 +129,12 @@ const CAPABILITY_METADATA = {
       cancel: operation(true, "DSH interrupts the durable child session", {
         anyOf: ["hook:subagents.interrupt"],
       }),
-      continuation: operation(false, "DSH subagent runs are one-shot in this adapter"),
-      input: operation(false, "DSH exposes no verified input delivery for a running child"),
+      continuation: operation(true, "DSH keeps native continuable subagent sessions", {
+        anyOf: ["hook:subagents.send-message"],
+      }),
+      input: operation(true, "DSH delivers messages to running native children", {
+        anyOf: ["hook:subagents.send-message"],
+      }),
       lsp: operation(true, "DSH can host the Core LSP engine as a native tool", {
         allOf: ["activation:tools", "lsp:engine"],
       }),
@@ -179,8 +185,14 @@ const CAPABILITY_METADATA = {
       cancel: operation(true, "the per-job supervisor owns the child process group", {
         anyOf: ["os:process-group", "os:process-direct"],
       }),
-      continuation: operation(false, "Pi child sessions are one-shot `-p --no-session` runs"),
-      input: operation(false, "Pi exposes no verified input delivery for a running child"),
+      continuation: operation(
+        true,
+        "Pi resumes child sessions through separate persisted attempts",
+        {
+          allOf: ["activation:tools", "board:durable"],
+        }
+      ),
+      input: operation(false, "Pi queues follow-ups rather than delivering mid-process input"),
       lsp: operation(true, "Pi can host the Core LSP engine as a native tool", {
         allOf: ["activation:tools", "lsp:engine"],
       }),
@@ -235,6 +247,9 @@ const POLICY_DEFINITIONS = {
   "opencode-v1": {
     host: "opencode-v1",
     capabilityHost: "opencode-v2",
+    followUp:
+      "Continue completed native child sessions with their native follow-up form; there is no verified running steer channel.",
+    forkGuidance: "No separately proven parent-session fork primitive.",
     displayName: "OpenCode 1.x",
     placement: "system",
     delegation: {
@@ -261,6 +276,7 @@ const POLICY_DEFINITIONS = {
     unsupported: {
       research:
         "`research_dispatch` is registered only as an explicit `unsupported` capability: this host cannot prove the durable pre-start barrier.",
+      fork: "OpenCode has no separately proven parent-session fork primitive.",
       transcript:
         "OpenCode keeps native child sessions that you can open directly, so there is no `subagent_log` tool.",
     },
@@ -268,6 +284,9 @@ const POLICY_DEFINITIONS = {
   "opencode-v2": {
     host: "opencode-v2",
     displayName: "OpenCode 2.x",
+    followUp:
+      "Continue completed native child sessions with their native follow-up form; there is no verified running steer channel.",
+    forkGuidance: "No separately proven parent-session fork primitive.",
     placement: "system",
     delegation: {
       tool: "subagent",
@@ -293,6 +312,7 @@ const POLICY_DEFINITIONS = {
     unsupported: {
       research:
         "`research_dispatch` is registered only as an explicit `unsupported` capability: this host cannot prove the durable pre-start barrier.",
+      fork: "OpenCode has no separately proven parent-session fork primitive.",
       transcript:
         "OpenCode keeps native child sessions that you can open directly, so there is no `subagent_log` tool.",
     },
@@ -300,6 +320,9 @@ const POLICY_DEFINITIONS = {
   codex: {
     host: "codex",
     displayName: "Codex",
+    followUp:
+      "Use native multi-agent follow-up (`send_input`/`resume_agent` on V1, `followup_task` on V2).",
+    forkGuidance: "No separately proven parent-session fork primitive.",
     placement: "skill-only",
     placementReason:
       "Codex exposes no OmAgents system or context channel; guidance renders into skill text",
@@ -327,6 +350,7 @@ const POLICY_DEFINITIONS = {
       },
     },
     unsupported: {
+      fork: "Codex has no separately proven parent-session fork primitive.",
       status: "Codex has no OmAgents Job Board, so there is no `parallel_status`.",
       cancel:
         "Codex has no OmAgents Job Board, so there is no `cancel_task`; close lanes with native `close_agent`.",
@@ -355,9 +379,14 @@ const POLICY_DEFINITIONS = {
       guidance: "DSH delivers native subagent settlement; there is no explicit join tool.",
       synthesis: "Acknowledge pending outcomes shown by the Job Board before your final response",
     },
-    continuation: "one-shot",
+    continuation: "native",
+    followUp:
+      "Use native `send_message` to continue a child with new instructions; it wakes an idle child or delivers at the running child's next step.",
+    forkGuidance:
+      "Use native `subagent_fork` when the parent's completed turns are useful; use `subagent` for a fresh self-contained brief.",
     childFacts: [
-      "DSH subagent runs are one-shot in this adapter, and there is no verified input delivery for a running child.",
+      "DSH keeps continuable local subagent sessions: `send_message` wakes an idle child or delivers input at the running child's next step.",
+      "`subagent_fork` inherits completed parent turns; `subagent` starts a fresh, self-contained brief.",
       "DSH 0.3 has no `cwd` argument: a child starts in the caller's workspace directory, so name absolute paths inside the prompt.",
     ],
     scale:
@@ -382,7 +411,7 @@ const POLICY_DEFINITIONS = {
       tool: "subagent",
       call: "`subagent`",
       concurrency:
-        "multiple `subagent` calls in one message run concurrently, each as a real one-shot (`pi --mode json -p --no-session`) child process",
+        "multiple `subagent` calls in one message run concurrently, each as a real persisted-attempt (`pi --mode json -p`) child process",
     },
     delivery:
       "Completion, failure, and cancellation arrive as Job Board outcomes, never as inline output",
@@ -393,15 +422,23 @@ const POLICY_DEFINITIONS = {
       synthesis:
         "At the barrier, pass all required lane IDs; do not join after every dispatch or turn",
     },
-    continuation: "one-shot",
+    continuation: "native",
     childFacts: [
-      "A child keeps skills, MCP, PATH, and Python, but gets no parent history, and there is no steer, resume, or input delivery for a running child.",
-      "Its prompt must carry absolute paths, acceptance criteria, and expected output. It inherits the caller's model and thinking level and has no per-lane model selection; follow-up uses a new one-shot child with prior results and exact feedback.",
-      "A child role registers no Board tools, so it never launches nested lanes.",
+      "A child keeps skills, MCP, PATH, and Python, but gets no parent history. It inherits the caller's model and thinking level and has no per-lane model selection.",
+      "Each attempt is a separate terminal `pi --mode json -p` process. `send_message` resumes an idle lane with its persisted context or queues a follow-up after the active attempt; it never steers an in-flight process.",
+      "`subagent_fork` inherits only completed parent turns. Resumed attempts inherit the lane's original cwd, and a child role registers no Board tools, so it never launches nested lanes.",
     ],
     scale:
       "Launch all useful, ready independent lanes together; roughly eight is a batching threshold, not a target.",
     tools: {
+      message: {
+        name: "`send_message`",
+        line: "`send_message` resumes an idle child or queues the next turn on the same lane; it never steers a running process.",
+      },
+      fork: {
+        name: "`subagent_fork`",
+        line: "`subagent_fork` starts a child with the parent's completed turns, not the in-flight turn.",
+      },
       join: {
         name: "`wait_for_jobs`",
         line: "`wait_for_jobs` joins lanes with live partial status; aborting stops only the wait.",
@@ -431,6 +468,8 @@ const OWN_TOOLS = {
   pi: [
     "delegate",
     "join",
+    "message",
+    "fork",
     "status",
     "cancel",
     "read-artifact",
@@ -442,10 +481,10 @@ const OWN_TOOLS = {
 }
 
 const NATIVE_TOOLS = {
-  "opencode-v1": ["delegate", "join"],
-  "opencode-v2": ["delegate", "join"],
-  codex: ["delegate", "join"],
-  dsh: ["delegate", "join"],
+  "opencode-v1": ["delegate", "join", "message"],
+  "opencode-v2": ["delegate", "join", "message"],
+  codex: ["delegate", "join", "message"],
+  dsh: ["delegate", "join", "message", "fork"],
   pi: [],
 }
 
@@ -484,6 +523,8 @@ const NAMING = {
   pi: {
     human_view: "/ps",
     subagent: "subagent",
+    subagent_fork: "subagent_fork",
+    send_message: "send_message",
     parallel_status: "parallel_status",
     cancel_task: "cancel_task",
     read_artifact: "read_artifact",

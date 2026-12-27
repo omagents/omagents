@@ -1,10 +1,14 @@
 import fs from "node:fs/promises"
 
-import { inspectProfileOwnership, recoverProfileOwnership } from "@omagents/core"
-
 import { hashSessionKey, openFileHistoryStore } from "./file-history-git.js"
 import { parseLedgerEntries } from "./file-history-ledger.js"
-import { listJournals, removeJournal, writeJournal } from "./file-history-transitions.js"
+import {
+  beginTransitionTenure,
+  listJournals,
+  releaseTransitionTenure,
+  removeJournal,
+  writeJournal,
+} from "./file-history-transitions.js"
 
 export const FILE_HISTORY_ORPHAN_GRACE_SECONDS = 24 * 60 * 60
 
@@ -238,13 +242,15 @@ export async function planGc({
 
 async function clearStaleTenure(store) {
   const lockDirectory = store.path.join(store.locksDir, "transition")
-  const inspected = await inspectProfileOwnership(lockDirectory)
-  if (inspected.status === "free") return { recovered: false }
-  return recoverProfileOwnership({
-    lockDirectory,
-    confirmQuiescent: true,
-    operator: "omagents-pi-history",
-  })
+  const existed = await fs.stat(lockDirectory).then(
+    () => true,
+    () => false
+  )
+  const tenure = await beginTransitionTenure(store)
+  if (!tenure.ok)
+    throw new Error("Cannot run file-history maintenance while a transition is active.")
+  await releaseTransitionTenure(tenure.handle)
+  return { recovered: existed }
 }
 
 export async function applyGc({ store, plan, prune = "24.hours.ago" }) {

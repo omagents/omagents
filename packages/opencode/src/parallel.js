@@ -3,15 +3,16 @@
  *
  * Tool-call correlation, host parsing, interruption, event subscription, and
  * TUI projection stay here. Job state, notifications, recovery transitions,
- * and durable JSON persistence are owned by Core.
+ * and process-local lifecycle state are owned by Core.
  */
 
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
 import {
-  createBoardServiceClient,
+  JobBoard,
   createInvocationContext,
   createTrustedResultWriter,
   describeUnsupportedJobSnapshot,
@@ -23,7 +24,6 @@ import {
   JOB_BOARD_HEADING,
   JOB_BOARD_SENTINEL,
   renderHostToolPolicy,
-  resolveBoardServicePaths,
   resolveHostCapabilities,
   resolveHostToolPolicy,
   sanitizePublicText,
@@ -36,8 +36,6 @@ import {
   buildTuiState,
   matchOpenCodePresentedOutcomes,
 } from "./job-presenters.js"
-import { assertCandidateHostPort } from "./durable-v2/host-port.js"
-import { DURABLE_V2_SYSTEM_PROMPT } from "./durable-v2/instructions.js"
 import { getJobStorePath, getTuiStatePath } from "./job-store-paths.js"
 
 const HOST = "opencode-v2"
@@ -403,142 +401,9 @@ async function acknowledgeLegacyInjected(entry, parentSessionId) {
   return commitLegacyAcknowledgement(entry, parentSessionId, entries)
 }
 
-const SERVICE_OWNERSHIP_LOST_CODE = "ERR_OPENCODE_PROFILE_TENURE_LOST"
-
-/**
- * Adapter ownership facade over the shared Board Service connection.
- *
- * The service process, not this host, owns the profile tenure, mutation queue,
- * Board store, and artifact root. This handle only proves that the live service
- * connection is still admitting durable operations, so existing fail-closed
- * checks keep their meaning without opening a second writer here.
- */
-function createServiceOwnership(client, entry) {
-  const lost = () => {
-    const error = new Error(
-      "Profile tenure is no longer provable; durable Job Board writes are closed"
-    )
-    error.code = SERVICE_OWNERSHIP_LOST_CODE
-    return error
-  }
-  return {
-    status: "owned",
-    owned: true,
-    get admissionOpen() {
-      return client.durable === true && !persistenceDegraded(entry)
-    },
-    assertOwned() {
-      if (!this.admissionOpen) throw lost()
-    },
-    async verify() {
-      if (client.durable !== true || persistenceDegraded(entry)) throw lost()
-      return true
-    },
-    async close() {
-      await client.dispose?.()
-    },
-  }
-}
-
-function createUnavailableBoard(profileId) {
-  let listeners = new Set()
-  const unavailable = () => {
-    const error = new Error(
-      "The profile Board Service is unavailable; durable Board operations are closed"
-    )
-    error.code = "ERR_BOARD_SERVICE_UNAVAILABLE"
-    throw error
-  }
-  const snapshot = () => ({
-    version: 2,
-    revision: 0,
-    jobs: [],
-    parents: [],
-    deliveries: [],
-    gates: [],
-    checkpoints: [],
-    tombstones: [],
-  })
-  return {
-    profileId,
-    revision: 0,
-    diagnostics: [],
-    mutationQueue: undefined,
-    now: () => Date.now(),
-    get: () => undefined,
-    list: () => [],
-    listPendingOutcomes: () => [],
-    subscribe(listener) {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
-    snapshot,
-    exportLegacySnapshot: () => ({ version: 1, revision: 0, jobs: [], deliveries: [] }),
-    getParentProtocol: () => undefined,
-    listSemanticEvents: () => [],
-    getLaunchGate: () => undefined,
-    flush: unavailable,
-    close: async () => {
-      listeners = new Set()
-    },
-    registerLaunch: unavailable,
-    bindHostTask: unavailable,
-    prepareLaunch: unavailable,
-    requestCancellation: unavailable,
-    markTerminal: unavailable,
-    markInjected: unavailable,
-    acknowledgeInjected: unavailable,
-    recordResult: unavailable,
-    reconcile: unavailable,
-    updateReaping: unavailable,
-    recordLaunchAdmission: unavailable,
-    markLaunchHandoff: unavailable,
-    requestLaunchCancellation: unavailable,
-    disposeLaunch: unavailable,
-    enterLaunchGate: unavailable,
-    reconcileHostRestart: unavailable,
-    observePresentedOutcomes: unavailable,
-    acknowledgePresentedOutcomes: unavailable,
-    restorePresentedOutcomes: unavailable,
-    prune: unavailable,
-    activateCandidateParent: unavailable,
-    appendSemanticEvent: unavailable,
-    prepareCheckpoint: unavailable,
-    reopenForRevert: unavailable,
-    prepareAttempt: unavailable,
-    recordAdmission: unavailable,
-    markSegmentDelivered: unavailable,
-    acknowledgeSegmentAttempt: unavailable,
-    beginRecoveryPass: unavailable,
-    blockCurrentAttempt: unavailable,
-  }
-}
-
 function pathProfileRoot(filePath) {
   const storageRoot = path.dirname(filePath)
   return path.basename(storageRoot) === "omagents" ? path.dirname(storageRoot) : storageRoot
-}
-
-function serviceUnavailableDiagnostic(error) {
-  if (error?.code === "ERR_BOARD_SERVICE_RECOVERY_REQUIRED") {
-    return {
-      code: "ERR_OPENCODE_BOARD_RECOVERY_REQUIRED",
-      message:
-        "The profile Board Service requires explicit recovery before it admits durable Board operations",
-      recoveryRequired: true,
-    }
-  }
-  if (error?.code === "ERR_BOARD_SERVICE_SNAPSHOT_UNREADABLE") {
-    return {
-      code: "ERR_OPENCODE_BOARD_NON_DURABLE",
-      message:
-        "The durable Job Board snapshot is unreadable or corrupt; it was preserved without starting a writer, so Board operations are closed",
-    }
-  }
-  return {
-    code: "ERR_OPENCODE_BOARD_NON_DURABLE",
-    message: "The profile Board Service is unavailable; durable Board operations are closed",
-  }
 }
 
 function getBoardEntry(ctx) {
@@ -560,7 +425,7 @@ function getBoardEntry(ctx) {
   if (boardEntriesByPath.has(filePath)) return boardEntriesByPath.get(filePath)
 
   const profileRoot = pathProfileRoot(filePath)
-  const profileId = resolveBoardServicePaths(profileRoot).profileId
+  const profileId = createHash("sha256").update(profileRoot).digest("hex")
   const entry = {
     filePath,
     profileRoot,
@@ -574,67 +439,16 @@ function getBoardEntry(ctx) {
     },
   }
   entry.promise = (async () => {
-    let client
-    try {
-      if (ctx?.omagents?.boardServiceClient) {
-        client = ctx.omagents.boardServiceClient
-      } else {
-        client = await createBoardServiceClient({
-          profileRoot,
-          host: "opencode-v2",
-          profileId,
-          timeoutMs: 15000,
-        })
-      }
-      if (client.durable !== true) {
-        const recoveryRequired = client.recovery?.requiresReconciliation === true
-        const diagnostic = serviceUnavailableDiagnostic(
-          recoveryRequired ? { code: "ERR_BOARD_SERVICE_RECOVERY_REQUIRED" } : undefined
-        )
-        entry.serviceUnavailable = diagnostic
-        entry.storageDurable = false
-        reportAdapterDiagnostic(entry, diagnostic)
-        await client.dispose?.().catch(() => {})
-        const board = createUnavailableBoard(profileId)
-        entry.board = board
-        entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
-        return board
-      }
-      entry.client = client
-      entry.board = client.board
-      entry.artifacts = client.artifacts
-      entry.storageDurable = true
-      entry.ownership = createServiceOwnership(client, entry)
-      entry.resultWriter = createTrustedResultWriter({
-        host: HOST,
-        profileId,
-        kind: "runner",
-      })
-      return entry.board
-    } catch (error) {
-      if (isUnsupportedJobSnapshotVersionError(error)) {
-        const described = describeUnsupportedJobSnapshot(error)
-        entry.storageUnsupported = described
-        entry.storageDurable = false
-        reportAdapterDiagnostic(entry, {
-          code: "ERR_OPENCODE_JOB_STORE_UNSUPPORTED_VERSION",
-          message: described.message,
-        })
-        const board = createUnavailableBoard(profileId)
-        entry.board = board
-        entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
-        return board
-      }
-      const diagnostic = serviceUnavailableDiagnostic(error)
-      entry.serviceUnavailable = diagnostic
-      entry.storageDurable = false
-      reportAdapterDiagnostic(entry, diagnostic)
-      await client?.dispose?.().catch(() => {})
-      const board = createUnavailableBoard(profileId)
-      entry.board = board
-      entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
-      return board
-    }
+    // OpenCode owns the native child lifecycle. Keep only a process-local
+    // projection for status and human views; no daemon or artifact store is
+    // needed, and plugin persistence can never block native subagents.
+    const board = await JobBoard.open({ profileId, keyedLaunch: true })
+    entry.board = board
+    entry.ownership = { status: "owned" }
+    entry.storageDurable = false
+    entry.resultWriter = createTrustedResultWriter({ host: HOST, profileId, kind: "runner" })
+    entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
+    return board
   })()
   boardEntriesByPath.set(filePath, entry)
   return entry
@@ -680,11 +494,14 @@ function acquireBoardRuntime(entry, ctx, query) {
         // Preserve the original initialization failure.
       }
       entry.ownership = undefined
-      const diagnostic = serviceUnavailableDiagnostic(error)
-      entry.serviceUnavailable = diagnostic
+      entry.serviceUnavailable = undefined
       entry.storageDurable = false
-      reportAdapterDiagnostic(entry, diagnostic)
-      const board = createUnavailableBoard(entry.profileId)
+      reportAdapterDiagnostic(entry, {
+        code: "ERR_OPENCODE_BOARD_NON_DURABLE",
+        message:
+          "The process-local Board was reinitialized after an initialization failure; native lifecycle continues",
+      })
+      const board = await JobBoard.open({ profileId: entry.profileId, keyedLaunch: true })
       entry.board = board
       entry.unsubscribe = board.subscribe(() => writeTuiState(board, entry.tuiStatePath))
       return { board, entry }
@@ -714,6 +531,14 @@ function createBoardRuntime(ctx, query) {
 
 const MAX_CANDIDATE_DIAGNOSTICS = 100
 
+function observeCandidateWork(promise) {
+  Promise.resolve(promise).catch((error) => {
+    warnIfDebug("[omagents] native lifecycle work failed:", error?.message || error)
+  })
+}
+
+function reportUnsupportedCandidate() {}
+
 function durableStoreRequiredError() {
   const error = new Error("Candidate activation and dispatch require durable storage")
   error.code = "ERR_DURABLE_STORE_REQUIRED"
@@ -726,183 +551,6 @@ function isCandidateParent(board, parentSessionId) {
     return board.getParentProtocol(parentSessionId).mode === "candidate"
   } catch {
     return false
-  }
-}
-
-function candidateParents(board) {
-  return (board.snapshot().parents || [])
-    .filter((parent) => parent.mode === "candidate")
-    .map((parent) => parent.parentSessionId)
-}
-
-function reportCandidateDiagnostic(entry, { code, parentSessionId, message }) {
-  const diagnostics = (entry.candidateDiagnostics ||= [])
-  const existing = diagnostics.find(
-    (diagnostic) => diagnostic.code === code && diagnostic.parentSessionId === parentSessionId
-  )
-  if (existing) {
-    existing.occurrences += 1
-    return
-  }
-  diagnostics.push({ code, parentSessionId, message, occurrences: 1 })
-  if (diagnostics.length > MAX_CANDIDATE_DIAGNOSTICS) diagnostics.shift()
-}
-
-function reportUnsupportedCandidate(entry, parentSessionId) {
-  reportCandidateDiagnostic(entry, {
-    code: "ERR_CANDIDATE_HOST_UNSUPPORTED",
-    parentSessionId,
-    message: "Candidate recovery is paused because the supported host port is unavailable",
-  })
-}
-
-function observeCandidateWork(promise) {
-  Promise.resolve(promise).catch((error) => {
-    warnIfDebug("[omagents] v2 candidate work failed:", error?.message || error)
-  })
-}
-
-function supportedCandidateHost(host) {
-  try {
-    return assertCandidateHostPort(host)
-  } catch {
-    return null
-  }
-}
-
-function currentCandidateHost(entry) {
-  return supportedCandidateHost(entry.candidateHost)
-}
-
-function requireCurrentCandidateHost(entry) {
-  const host = currentCandidateHost(entry)
-  if (!host) throw new TypeError("candidate host port is unavailable")
-  return host
-}
-
-async function attachCandidateHost(runtime, host) {
-  const { entry } = runtime
-  const supported = supportedCandidateHost(host)
-  if (!supported) return null
-
-  const attachment = { host: supported }
-  const attachments = (entry.candidateAttachments ||= new Map())
-  attachments.set(attachment, supported)
-  entry.candidateAttachment = attachment
-  entry.candidateHost = supported
-  if (entry.candidateController) return attachment
-
-  // Keep the inactive candidate's package imports off the source-only adapter load path.
-  const { createDurableV2Controller } = await import("./durable-v2/controller.js")
-  if (entry.candidateController) return attachment
-
-  const dynamicHost = {
-    get hostVersion() {
-      return entry.candidateHost?.hostVersion
-    },
-    get capabilities() {
-      return entry.candidateHost?.capabilities
-    },
-    getModelRef(...args) {
-      return requireCurrentCandidateHost(entry).getModelRef(...args)
-    },
-    getCompactionEpoch(...args) {
-      return requireCurrentCandidateHost(entry).getCompactionEpoch(...args)
-    },
-    synthetic(...args) {
-      return requireCurrentCandidateHost(entry).synthetic(...args)
-    },
-    supportsInstructionEntries() {
-      const host = currentCandidateHost(entry)
-      return ["readInstructionEntries", "writeInstructionEntry", "deleteInstructionEntry"].every(
-        (method) => typeof host?.[method] === "function"
-      )
-    },
-    readInstructionEntries(...args) {
-      return requireCurrentCandidateHost(entry).readInstructionEntries(...args)
-    },
-    writeInstructionEntry(...args) {
-      return requireCurrentCandidateHost(entry).writeInstructionEntry(...args)
-    },
-    deleteInstructionEntry(...args) {
-      return requireCurrentCandidateHost(entry).deleteInstructionEntry(...args)
-    },
-  }
-  const controller = createDurableV2Controller({
-    board: entry.board,
-    host: dynamicHost,
-    storageDurable: entry.storageDurable === true,
-    onDiagnostic: (diagnostic) => reportCandidateDiagnostic(entry, diagnostic),
-  })
-  const requireDurable = () => {
-    // Live evidence: a post-start persistence failure closes durable admission.
-    if (!durableAdmissionOpen(entry)) throw durableStoreRequiredError()
-  }
-  entry.candidateController = {
-    async activate(parentSessionId) {
-      requireDurable()
-      return controller.activate(parentSessionId)
-    },
-    async trigger(parentSessionId, reason) {
-      requireDurable()
-      return controller.trigger(parentSessionId, reason)
-    },
-    async handleCompactionCompleted(parentSessionId, epoch) {
-      requireDurable()
-      return controller.handleCompactionCompleted(parentSessionId, epoch)
-    },
-    handleFork: (input) => controller.handleFork(input),
-    async handleRevert(input) {
-      requireDurable()
-      return controller.handleRevert(input)
-    },
-    handleInboxDelivered: (event) => controller.handleInboxDelivered(event),
-    observeContext: (input) => controller.observeContext(input),
-    handleExperimentalIdle: (event) => controller.handleExperimentalIdle(event),
-    handlePrimaryFailure: (error, parentSessionId) =>
-      controller.handlePrimaryFailure(error, parentSessionId),
-    handleUnprovedSuccessfulIdle: (parentSessionId) =>
-      controller.handleUnprovedSuccessfulIdle(parentSessionId),
-    dispose: () => controller.dispose(),
-  }
-  return attachment
-}
-
-function detachCandidateHost(entry, attachment) {
-  if (!attachment || !entry.candidateAttachments?.has(attachment)) return
-  entry.candidateAttachments.delete(attachment)
-  if (entry.candidateAttachment !== attachment) return
-  const current = [...entry.candidateAttachments.keys()].at(-1) || null
-  entry.candidateAttachment = current
-  entry.candidateHost = current?.host || null
-}
-
-function recoverCandidateParents(runtime, controller) {
-  const { entry, board } = runtime
-  for (const parentSessionId of candidateParents(board)) {
-    if (!controller || !currentCandidateHost(entry)) {
-      reportUnsupportedCandidate(entry, parentSessionId)
-      continue
-    }
-    const activationFailed = () =>
-      reportCandidateDiagnostic(entry, {
-        code: "ERR_CANDIDATE_ACTIVATION",
-        parentSessionId,
-        message: "Candidate recovery activation failed; dispatch remains paused",
-      })
-    let activation
-    try {
-      // Core's existing-candidate branch is idempotent and does not repeat the
-      // legacy projection. The controller needs this to recreate memory-only
-      // parent state before its single post-reconciliation setup pass.
-      activation = controller.activate(parentSessionId)
-    } catch (error) {
-      if (error?.code !== "ERR_DURABLE_STORE_REQUIRED") activationFailed()
-      continue
-    }
-    Promise.resolve(activation).catch((error) => {
-      if (error?.code !== "ERR_DURABLE_STORE_REQUIRED") activationFailed()
-    })
   }
 }
 
@@ -928,7 +576,6 @@ async function releaseBoardRuntime(runtime) {
     const { board } = await runtime.ready
     entry.unsubscribe?.()
     try {
-      await entry.candidateController?.dispose()
       if (entry.storageDurable === true) await board.flush()
       await board.close()
     } finally {
@@ -1822,19 +1469,6 @@ export async function setupParallelV2(ctx, options = {}) {
   // A live reader: durable admission and artifact support can be withdrawn later.
   options.onCapabilities?.(() => resolveEntryCapabilities(entry))
   options.onBoardServiceClient?.(entry.client)
-  const hasCandidateOption = Object.hasOwn(options, "candidateHost")
-  const candidateAttachment = hasCandidateOption
-    ? await attachCandidateHost({ entry, board }, options.candidateHost)
-    : null
-  if (hasCandidateOption) options.onCandidateController?.(entry.candidateController)
-  if (candidateAttachment) {
-    // Every genuine supported attachment gets one idempotent existing-candidate
-    // recovery activation. The controller and its per-parent queues stay shared.
-    recoverCandidateParents({ entry, board }, entry.candidateController)
-  } else if (!currentCandidateHost(entry)) {
-    recoverCandidateParents({ entry, board }, undefined)
-  }
-
   let closed = false
   const continuationCalls = new Map()
   const parentTails = new Map()
@@ -1935,8 +1569,8 @@ export async function setupParallelV2(ctx, options = {}) {
 
   function requestCandidatePass(parentSessionId, reason) {
     if (closed || !isCandidateParent(board, parentSessionId)) return
-    const controller = entry.candidateController
-    if (!controller || !currentCandidateHost(entry)) {
+    const controller = undefined
+    if (!controller || !null) {
       reportUnsupportedCandidate(entry, parentSessionId)
       return
     }
@@ -2012,8 +1646,8 @@ export async function setupParallelV2(ctx, options = {}) {
   }
 
   async function readCandidateHostContext(parentSessionId) {
-    const host = currentCandidateHost(entry)
-    if (!entry.candidateController || !host) return null
+    const host = null
+    if (!undefined || !host) return null
     try {
       const [modelRef, compactionEpoch] = await Promise.all([
         host.getModelRef(parentSessionId),
@@ -2059,8 +1693,8 @@ export async function setupParallelV2(ctx, options = {}) {
 
   function requestAcceptedHumanPass(human) {
     if (pendingHumanPasses.get(human.key) !== human) return
-    const controller = entry.candidateController
-    if (!controller || !currentCandidateHost(entry)) {
+    const controller = undefined
+    if (!controller || !null) {
       reportUnsupportedCandidate(entry, human.parentSessionId)
       return
     }
@@ -2086,8 +1720,6 @@ export async function setupParallelV2(ctx, options = {}) {
     }
 
     return enqueueCandidate(parentSessionId, async () => {
-      if (entry.candidateController) await entry.candidateController.handleInboxDelivered(event)
-      else reportUnsupportedCandidate(entry, parentSessionId)
       if (human) requestAcceptedHumanPass(human)
     })
   }
@@ -2131,7 +1763,7 @@ export async function setupParallelV2(ctx, options = {}) {
         const epoch = data.epoch ?? event.epoch ?? data.compactionEpoch ?? event.compactionEpoch
         observeCandidateWork(
           enqueueCandidate(sessionID, async () => {
-            const controller = entry.candidateController
+            const controller = undefined
             if (!controller) {
               reportUnsupportedCandidate(entry, sessionID)
               return
@@ -2157,8 +1789,8 @@ export async function setupParallelV2(ctx, options = {}) {
         return false
       },
       handle: (_context, { parentSessionId, forkSessionId }) => {
-        const controller = entry.candidateController
-        if (controller && currentCandidateHost(entry)) {
+        const controller = undefined
+        if (controller && null) {
           observeCandidateWork(controller.handleFork({ parentSessionId, forkSessionId }))
         } else {
           reportUnsupportedCandidate(entry, parentSessionId)
@@ -2192,7 +1824,7 @@ export async function setupParallelV2(ctx, options = {}) {
       handle: ({ event, data }, { parentSessionId }) => {
         observeCandidateWork(
           enqueueCandidate(parentSessionId, async () => {
-            const controller = entry.candidateController
+            const controller = undefined
             if (!controller) {
               reportUnsupportedCandidate(entry, parentSessionId)
               return
@@ -2228,7 +1860,7 @@ export async function setupParallelV2(ctx, options = {}) {
       handle: ({ event, sessionID }) => {
         observeCandidateWork(
           enqueueCandidate(sessionID, async () => {
-            const controller = entry.candidateController
+            const controller = undefined
             if (!controller) {
               reportUnsupportedCandidate(entry, sessionID)
               return
@@ -2254,7 +1886,7 @@ export async function setupParallelV2(ctx, options = {}) {
       handle: ({ data, sessionID }) => {
         observeCandidateWork(
           enqueueCandidate(sessionID, async () => {
-            const controller = entry.candidateController
+            const controller = undefined
             if (!controller) {
               reportUnsupportedCandidate(entry, sessionID)
               return
@@ -2478,24 +2110,6 @@ export async function setupParallelV2(ctx, options = {}) {
       const messages = event.messages
       if (!Array.isArray(messages) || messages.length === 0) return
       const candidate = isCandidateParent(board, event.sessionID)
-      if (
-        !candidate &&
-        requestKind === "primary" &&
-        event.sessionID &&
-        entry.candidateController &&
-        currentCandidateHost(entry)
-      ) {
-        await entry.candidateController.handleFork({ forkSessionId: event.sessionID })
-      }
-      if (candidate && requestKind === "primary") {
-        if (
-          !event.system.some(
-            (part) => part?.type === "text" && part.text === DURABLE_V2_SYSTEM_PROMPT
-          )
-        ) {
-          event.system.push({ type: "text", text: DURABLE_V2_SYSTEM_PROMPT })
-        }
-      }
       const legacyScope =
         !candidate && typeof event.sessionID === "string" && event.sessionID
           ? await initializePrimaryScope(event.sessionID, messages)
@@ -2519,7 +2133,7 @@ export async function setupParallelV2(ctx, options = {}) {
 
       if (candidate) {
         if (requestKind === "primary") {
-          entry.candidateController?.observeContext({
+          undefined?.observeContext({
             parentSessionId: event.sessionID,
             requestKind,
             messages,
@@ -2769,7 +2383,6 @@ export async function setupParallelV2(ctx, options = {}) {
     closed = true
     continuationCalls.clear()
     clearAllLegacyPresentations(entry)
-    detachCandidateHost(entry, candidateAttachment)
     controller.abort()
     await releaseBoardRuntime(runtime)
   }

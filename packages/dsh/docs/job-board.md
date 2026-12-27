@@ -8,12 +8,12 @@ Open **OmAgents** in the DSH Web sidebar. The Client registers a keyed `main` pa
 
 ### Filters and details
 
-| Filter | Included jobs |
-| :--- | :--- |
-| **All** | Every job in the authorized scope |
-| **Running** | `running` and `cancelling` |
+| Filter                 | Included jobs                                                            |
+| :--------------------- | :----------------------------------------------------------------------- |
+| **All**                | Every job in the authorized scope                                        |
+| **Running**            | `running` and `cancelling`                                               |
 | **Attention required** | `failed`, `interrupted`, or a job whose parent notification is `pending` |
-| **Finished** | `completed`, `failed`, `cancelled`, or `interrupted` |
+| **Finished**           | `completed`, `failed`, `cancelled`, or `interrupted`                     |
 
 The table shows status, task, agent, elapsed time, notification state, start time, and actions. Details include result or structured error information and parent/child identity. The panel also presents loading, empty, stale/disconnected, permission-denied, action-error, and degraded-health states.
 
@@ -44,36 +44,30 @@ Use the job's cancellation action and read the confirmation dialog before procee
 
 Cancellation admission means only that DSH accepted an interrupt request. The Board enters `cancelling` and waits for authoritative settlement; it must not jump directly to `cancelled`.
 
-| Run kind | Actual behavior |
-| :--- | :--- |
-| **Local child** | Stops the current turn. Its descendants continue unless cancelled separately. Native continuation may still exist, but OmAgents adds no new resume feature. |
-| **External one-shot** | Stops permanently and cannot resume or receive follow-ups. |
+| Run kind              | Actual behavior                                                                                                                                             |
+| :-------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Local child**       | Stops the current turn. Its descendants continue unless cancelled separately. Native continuation may still exist, but OmAgents adds no new resume feature. |
+| **External one-shot** | Stops permanently and cannot resume or receive follow-ups.                                                                                                  |
 
 The Remote response is the current Board record after admission, normally `cancelling`. Terminal state arrives only from native lifecycle information or authoritative reconciliation. Repeated cancellation of unknown, terminal, or already-settled work does not invent a new outcome.
 
 Structured failures include `omagents/job-not-found` for an unknown job and `omagents/cancel-failed` when native cancellation cannot be admitted. Authorization failures use `remote-access/denied`.
 
-## Recovery
+## Recovery and restart semantics
 
-The Host stores the Board in the active DSH profile:
+Each Host runtime owns an independent process-local Core `JobBoard`. It does not start a Board Service, read or write `job-board.json`, acquire profile tenure, or create a shared artifact root. Legacy files are ignored and never migrated or repaired. Native `subagent` and `subagent_fork` calls are never denied because that legacy storage is missing, corrupt, or from a newer version.
 
-```text
-$DSH_HOME/profiles/<active-profile>/omagents/job-board.json
-```
+Recovery applies to records in the current runtime. Recovery triggers are startup after live-Agent and Session-query capabilities activate, manual refresh through `listJobs`, every new `watchJobs` stream (including reconnection), and authoritative lifecycle events. Startup reconciliation waits for those query capabilities; Remote refreshes and initial/reconnect baselines reconcile only authorized active jobs, while lifecycle events apply their native outcomes directly. Cold Remote queries also defer until the query capabilities are available. There is no periodic running-job poll:
 
-The durable Board is owned by the per-profile Board Service (`omagents/board-service/`), not by the DSH process. The service is the profile's only durable writer, holds the single mutation queue and the shared artifact root, and serializes writes with atomic replacement; running, cancelling, and outcome-pending jobs survive terminal-history retention. DSH opens one bounded client connection through Core and reads a revisioned mirror that the service keeps current with `board.changed` notifications, so a second DSH process on the same profile is a full participant. When the service cannot start or cannot own the profile, DSH fails closed: it creates no host-local in-memory Board, reports the degradation through persistence health (`ERR_DSH_BOARD_UNAVAILABLE`, or `ERR_DSH_BOARD_RECOVERY_REQUIRED` for an unresolved crash), and makes Board and Remote operations unavailable instead of answering an empty list. A corrupt or newer snapshot is preserved unchanged and never replaced by an empty Board. The service's kernel lock and tenure mean a crashed service needs explicit operator reconciliation; a deterministic startup failure releases the tenure so a repaired profile starts again. Tracking lifecycle observation has an independent health record.
+| Current native situation                                                                    | Reconciled result                                                                        |
+| :------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------- |
+| Native run is still active                                                                  | Preserve `running` or `cancelling`                                                       |
+| Native run settled with a readable outcome                                                  | Record `completed`, `failed`, `cancelled`, or `interrupted` as supported by that outcome |
+| Native run or outcome is missing/unreadable and no active run is authoritatively observable | Record `interrupted` with an explicit reason and pending parent notification             |
+| An observed active external run has a cold, missing Session read                            | Keep it active; do not misclassify an in-flight run as interrupted                       |
+| Terminal job still needs parent delivery in this runtime                                    | Retain the outcome and deliver it without duplicating an earlier notice                  |
 
-Recovery triggers are startup after live-Agent and Session-query capabilities activate, manual refresh through `listJobs`, every new `watchJobs` stream (including reconnection), and authoritative lifecycle events. Startup reconciliation waits for those query capabilities; Remote refreshes and initial/reconnect baselines reconcile only authorized active jobs, while lifecycle events apply their native outcomes directly. Cold Remote queries also defer until the query capabilities are available. There is no periodic running-job poll:
-
-| Persisted situation | Reconciled result |
-| :--- | :--- |
-| Native run is still active | Preserve `running` or `cancelling` |
-| Native run settled with a readable outcome | Record `completed`, `failed`, `cancelled`, or `interrupted` as supported by that outcome |
-| Native run or outcome is missing/unreadable and no active run is authoritatively observable | Record `interrupted` with an explicit reason and pending parent notification |
-| An observed active external run has a cold, missing Session read | Keep it active; do not misclassify an in-flight run as interrupted |
-| Terminal job still needs parent delivery | Retain the outcome and deliver it without duplicating an earlier notice |
-
-No timer marks a quiet job complete. `interrupted` communicates an unconfirmed outcome and must not be presented as success. Local research/hyperplan recovery retains the original host task IDs, run IDs, and run-scoped queues; external one-shot runs remain interrupted and cannot resume.
+No timer marks a quiet job complete. `interrupted` communicates an unconfirmed outcome and must not be presented as success. Disposing or restarting the Host empties the Board; old job IDs, outcomes, and notification state are not restored. Run-scoped research/hyperplan queues keep their own task identity and may start fresh native attempts after restart. External one-shot semantics remain non-resumable.
 
 ## Authorization and Security
 
@@ -94,7 +88,7 @@ Confirm that the bare `@omagents/omagents-dsh` Loader row is enabled and restart
 
 ### Permission denied
 
-Verify that the current Web identity may access the requested parent session in the active DSH profile. A denied response intentionally clears jobs. Copying another profile's `job-board.json` is not a supported workaround.
+Verify that the current Web identity may access the requested parent session in the active DSH profile. A denied response intentionally clears jobs. Copying a legacy `job-board.json` is not a supported workaround because the process-local runtime does not load it.
 
 ### Stale or disconnected data
 
@@ -110,7 +104,7 @@ Admission alone only produces `cancelling`. Inspect native settlement and capabi
 
 ### Degraded capability diagnostics
 
-Read the specific Host, persistence, tracking, skills, MCP, Python, tools, commands, or context diagnostic. Capabilities fail independently; a degraded Python or MCP record does not imply that Job Board execution state is invalid. A persistence diagnostic means the in-memory fallback is not durable; a tracking diagnostic means native lifecycle observation or recovery is degraded rather than an empty Board being healthy.
+Read the specific Host, persistence, tracking, skills, MCP, Python, tools, commands, or context diagnostic. Capabilities fail independently; a degraded Python or MCP record does not imply that Job Board execution state is invalid. The Board makes no durability claim; a persistence diagnostic describes the current in-memory container, while a tracking diagnostic means native lifecycle observation or recovery is degraded rather than an empty Board being healthy.
 
 ### Python-backed skills fail
 

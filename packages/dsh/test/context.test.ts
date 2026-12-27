@@ -1,15 +1,13 @@
 import { after, test } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import fs from "node:fs/promises"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { Context } from "@deepseek-ai/cordis"
 import { SUBAGENT_DESCRIPTOR_VERSION } from "@deepseek-ai/dsh-subagent"
 import PersistedSessionDataService from "@deepseek-ai/dsh-session-data-persisted"
 import { renderContextSnapshot, renderPrompt } from "@deepseek-ai/dsh-system-prompt"
-import { getCorePaths, JobBoard, JsonJobStore, resolveHostCapabilities } from "@omagents/core"
+import { getCorePaths, JobBoard, resolveHostCapabilities } from "@omagents/core"
 
 import { createHealthRecords } from "../dist/host/health.js"
 import {
@@ -65,8 +63,8 @@ function dshCapabilities() {
     hostVersion: "0.3.0",
     evidence: {
       ownership: "owned",
-      board: { status: "durable", writable: true, artifacts: true },
-      hooks: { "subagents.interrupt": true },
+      board: { status: "inline", writable: false, artifacts: false },
+      hooks: { "subagents.interrupt": true, "subagents.send-message": true },
     },
   })
 }
@@ -604,25 +602,15 @@ function completedSession(id) {
 }
 
 test("a recovered outcome is injected once and acknowledged at the real parent turn boundary", async (t) => {
-  const temporaryDirectory = await fs.mkdtemp(join(tmpdir(), "omagents-dsh-context-recovery-"))
-  const filePath = join(temporaryDirectory, "job-board.json")
-  const seed = createBoard()
-  const recovered = seed.registerLaunch(launch({ description: "Recovered parent outcome" }))
-  const otherParent = seed.registerLaunch(
+  const board = createBoard()
+  const recovered = board.registerLaunch(launch({ description: "Recovered parent outcome" }))
+  const otherParent = board.registerLaunch(
     launch({
       hostTaskId: "context-child-other",
       parentSessionId: "parent-2",
       description: "Other recovered parent outcome",
     })
   )
-  const seedStore = new JsonJobStore({ filePath })
-  await seedStore.save({ version: 1, revision: seed.revision, jobs: seed.list() })
-  await seedStore.close()
-
-  const board = await JobBoard.open({
-    store: new JsonJobStore({ filePath }),
-    profileId: "default",
-  })
   const sessions = new Map([
     [recovered.hostTaskId, completedSession(recovered.hostTaskId)],
     [otherParent.hostTaskId, completedSession(otherParent.hostTaskId)],
@@ -646,7 +634,6 @@ test("a recovered outcome is injected once and acknowledged at the real parent t
     tracker.dispose()
     await board.close()
     await root.fiber.dispose()
-    await fs.rm(temporaryDirectory, { recursive: true, force: true })
   })
   await new Promise((resolveTurn) => setImmediate(resolveTurn))
   await new Promise((resolveTurn) => setImmediate(resolveTurn))
@@ -729,8 +716,8 @@ test("DSH versions the system-context request manifest and preserves the snapsho
   assert.equal(firstManifest.parts.host, "dsh")
   assert.equal(firstManifest.parts.hostVersion, "0.3.0")
   assert.equal(firstManifest.parts.lifecycle.cancel, "supported")
-  assert.equal(firstManifest.parts.lifecycle.continuation, "unsupported")
-  assert.equal(firstManifest.parts.lifecycle.input, "unsupported")
+  assert.equal(firstManifest.parts.lifecycle.continuation, "supported")
+  assert.equal(firstManifest.parts.lifecycle.input, "supported")
 
   const boardPart = boardPartOf(firstManifest)
   assert.equal(boardPart.placement, "system-context")

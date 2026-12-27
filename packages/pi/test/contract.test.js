@@ -279,20 +279,21 @@ function compose(messages, note) {
   return note === undefined ? withContract : insertNote(withContract, note)
 }
 
-test("the Pi contract states the real one-shot child lifecycle", () => {
+test("the Pi contract states persisted lane attempts and queued follow-ups", () => {
   const contract = buildPiPolicyBlock()
 
-  assert.equal(PI_CONTRACT_VERSION, 5)
+  assert.equal(PI_CONTRACT_VERSION, 6)
   assert.deepEqual(PI_CHILD_LIFECYCLE, {
-    continuation: "unsupported",
+    continuation: "native",
     steer: "unsupported",
-    resume: "unsupported",
-    input: "unsupported",
+    resume: "native",
+    input: "queued",
   })
-  assert.match(contract, /one-shot/i)
-  assert.match(contract, /--no-session/)
-  assert.match(contract, /there is no steer, resume, or input/i)
-  assert.doesNotMatch(contract, /resume the child|steer the child|send input to the child/i)
+  assert.match(contract, /persisted-attempt/i)
+  assert.match(contract, /send_message/)
+  assert.match(contract, /subagent_fork/)
+  assert.match(contract, /never steers an in-flight process/i)
+  assert.doesNotMatch(contract, /--no-session|there is no steer, resume, or input/i)
   assert.doesNotMatch(contract, /createWorkspace|create_workspace|new worktree/i)
 })
 

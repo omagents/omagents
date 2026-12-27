@@ -111,6 +111,28 @@ test("listJobs filters unscoped reads and returns only an authorized explicit sc
   assert.equal(own.notificationState, undefined)
 })
 
+test("Remote ignores the removed Board Service availability gate", async (t) => {
+  const { remote, board } = await setup(t)
+  const job = board.registerLaunch(launch())
+  Object.defineProperty(board, "available", { value: false })
+
+  const listed = await remote.listJobs({ parentSessionId: "parent-1" })
+  assert.deepEqual(
+    listed.map((entry) => entry.id),
+    [job.id]
+  )
+  const stream = remote
+    .watchJobs({ parentSessionId: "parent-1" }, new AbortController().signal)
+    [Symbol.asyncIterator]()
+  const baseline = await stream.next()
+  assert.equal(baseline.done, false)
+  assert.deepEqual(
+    baseline.value.jobs.map((entry) => entry.id),
+    [job.id]
+  )
+  await stream.return()
+})
+
 test("listJobs reconciles authorized active jobs before returning their current state", async (t) => {
   const { remote, board, queries } = await setup(t, {
     query: async () => ({ kind: "terminal", state: "completed", resultSummary: "manual refresh" }),

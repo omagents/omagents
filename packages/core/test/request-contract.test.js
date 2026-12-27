@@ -353,7 +353,7 @@ test("lifecycle evidence is the resolved host capability, fail closed", () => {
   const piManifest = fingerprintRequestManifest({ capabilities: pi })
   assert.deepEqual(piManifest.parts.lifecycle, {
     cancel: "supported",
-    continuation: "unsupported",
+    continuation: "unknown",
     input: "unsupported",
   })
 

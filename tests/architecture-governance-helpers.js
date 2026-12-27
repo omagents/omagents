@@ -705,7 +705,7 @@ export function hostOnboardingViolations({ baseline, manifests, root = ROOT }) {
   for (const host of hosts) {
     if (!baseline[host]) {
       violations.push(
-        `host ${host}: no onboarding entry (declare service/direct/none ownership, adapter, and tests)`
+        `host ${host}: no onboarding entry (declare service/direct/memory/session/none ownership, adapter, and tests)`
       )
     }
   }
@@ -729,12 +729,20 @@ export function hostOnboardingViolations({ baseline, manifests, root = ROOT }) {
       for (const test of tests) {
         if (!fs.existsSync(path.join(root, test))) violations.push(`${host}: missing test ${test}`)
       }
-    } else if (entry.ownership === "direct") {
+    } else if (["direct", "memory", "session"].includes(entry.ownership)) {
       if (text.includes("createBoardServiceClient")) {
-        violations.push(`${host}: a direct-ownership adapter must not use the Board Service client`)
+        violations.push(
+          `${host}: a ${entry.ownership}-ownership adapter must not use the Board Service client`
+        )
+      }
+      if (entry.ownership === "session" && !text.includes("openSessionBoard")) {
+        violations.push(`${host}: a session-ownership adapter must use openSessionBoard`)
+      }
+      for (const test of entry.tests ?? []) {
+        if (!fs.existsSync(path.join(root, test))) violations.push(`${host}: missing test ${test}`)
       }
     } else if (entry.ownership !== "none") {
-      violations.push(`${host}: ownership must be one of service, direct, none`)
+      violations.push(`${host}: ownership must be one of service, direct, memory, session, none`)
     }
   }
   const hostPackages = ["opencode", "codex", "dsh", "pi"]

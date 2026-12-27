@@ -302,7 +302,7 @@ export function registerDshTools(
         async execute(args, exec) {
           const invocation = invocationFor(board, exec)
           if (!artifacts) {
-            throw new Error("Artifact reads are unavailable for this runtime")
+            throw new Error("No authorized artifact exists for the supplied identity")
           }
           try {
             const read = await artifacts.readArtifact(
@@ -322,8 +322,8 @@ export function registerDshTools(
               text: read.bytes.toString("utf8"),
             }
           } catch (error: any) {
-            // Unknown, unauthorized, and unavailable reads fail closed with the
-            // same bounded message.
+            // Unknown, unauthorized, and unavailable reads share one bounded
+            // not-found message.
             throw new Error("No authorized artifact exists for the supplied identity")
           }
         },

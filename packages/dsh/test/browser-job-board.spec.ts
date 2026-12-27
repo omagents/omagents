@@ -224,13 +224,9 @@ async function restartOmAgents(host) {
   return { ...host, runtime }
 }
 
-/**
- * The Board mirror is replaced on every refresh and a restarted Host has a new
- * runtime, so mutable job fields are always read from the current Board rather
- * than from the record captured when the lane started.
- */
+/** Always read mutable fields from the current process-local Board. */
 function liveJob(host, lane) {
-  return host.runtime.board.get(lane.job.id) ?? lane.job
+  return host.runtime.board.get(lane.job.id)
 }
 
 const TERMINAL_JOB_STATES = new Set(["completed", "failed", "cancelled", "interrupted"])
@@ -278,7 +274,7 @@ async function endJob(
     stopReason,
     lastAssistantMessage: [{ type: "text", text }],
   })
-  // The terminal write is an async service RPC; wait for the Board to record it.
+  // Await the terminal condition and read the live Board, never a captured lane.
   await waitFor(
     () => TERMINAL_JOB_STATES.has(liveJob(host, lane).executionState),
     `${lane.job.description} terminal state`
@@ -319,70 +315,15 @@ function readQueue(summary, skill) {
   return JSON.parse(fs.readFileSync(queuePath(summary, skill), "utf8"))
 }
 
-async function persistActiveLane(host, summary, lane) {
-  const root = summary.profileDirectory
-  const { Session } = await importFrom(
-    root,
-    "node_modules/@deepseek-ai/dsh-session-store/lib/index.js"
-  )
-  const { SUBAGENT_DESCRIPTOR_VERSION } = await importFrom(
-    root,
-    "node_modules/@deepseek-ai/dsh-subagent/lib/index.js"
-  )
-  const id = lane.job.hostTaskId
-  const persistence = host.ctx.get("sessionPersistence")
-  assert.ok(persistence, "DSH session persistence is required for same-run recovery")
-  const existing = await persistence.stat(id)
-  // 0.3 routes Session construction and persistence through `ctx.sessionData`:
-  // `create` owns a fresh write handle, while `open(..., { mode: "write" })`
-  // adopts a stored log (closing any interrupted turn). Flush then stores only
-  // the events appended here.
-  const data = existing
-    ? await host.ctx.sessionData.open(id, { mode: "write" })
-    : await host.ctx.sessionData.create(id)
-  const before = data.snapshotEvents()
-  const session = Session.fromData(data, { mode: existing ? "restore" : "create" })
-  if (before.length === 0) {
-    session.append("subagent/descriptor", {
-      version: SUBAGENT_DESCRIPTOR_VERSION,
-      mode: "continuable",
-      provider: "spawn",
-      label: lane.job.description,
-    })
-    session.append("turn/start", { turn: 1 })
-    session.append("step/start", { turn: 1, step: 1 })
-  } else {
-    const openTurns = new Set()
-    for (const event of before) {
-      if (event.type === "turn/start") openTurns.add(event.data.turn)
-      else if (event.type === "turn/end") openTurns.delete(event.data.turn)
-    }
-    if (openTurns.size === 0) {
-      const turn =
-        Math.max(
-          0,
-          ...before.filter((event) => event.type === "turn/start").map((event) => event.data.turn)
-        ) + 1
-      session.append("turn/start", { turn })
-      session.append("step/start", { turn, step: 1 })
-    }
-  }
-  await data.flush()
-  await data.close()
-}
-
-async function resumeOriginalLane(host, summary, lane, skill) {
+async function resumeOriginalQueueTask(host, summary, lane, skill) {
   const next = JSON.parse(runLoop(summary, skill, ["next", skill]))
   assert.equal(next.task_id, lane.job.hostTaskId, "recovery must resume the original queue task")
-  const before = host.runtime.board.list().length
-  // A host restart ends the host-spawned child, so the service records the
-  // interruption instead of pretending the job still runs. Recovery therefore
-  // requeues the original queue task and dispatches a fresh attempt, keeping the
-  // interrupted job as history rather than rewriting it.
-  await waitFor(
-    () => liveJob(host, lane).executionState === "interrupted",
-    `${lane.job.description} interruption`
+  assert.equal(
+    host.runtime.board.get(lane.job.id),
+    undefined,
+    "a process-local Host restart does not restore the old Board record"
   )
+  const before = host.runtime.board.list().length
   runLoop(summary, skill, ["fail", skill, next.task_id, "host restarted"])
   const requeued = JSON.parse(runLoop(summary, skill, ["next", skill]))
   assert.equal(requeued.task_id, next.task_id, "the failed attempt must requeue the same task")
@@ -397,7 +338,7 @@ async function resumeOriginalLane(host, summary, lane, skill) {
   assert.equal(
     host.runtime.board.list().length,
     before + 1,
-    "recovery keeps the interrupted job and adds one fresh attempt"
+    "recovery adds one fresh attempt to the new process-local Board"
   )
   runLoop(summary, skill, ["complete", skill, next.task_id, liveJob(host, resumed).resultSummary])
   return resumed
@@ -920,35 +861,24 @@ test(
       scenarios.push("light-dark-themes")
 
       await host.runtime.board.flush()
-      const persisted = JSON.parse(
-        fs.readFileSync(path.join(summary.profileDirectory, "omagents", "job-board.json"), "utf8")
+      assert.equal(
+        fs.existsSync(path.join(summary.profileDirectory, "omagents", "job-board.json")),
+        false,
+        "the process-local Board never writes a profile snapshot"
       )
-      assert.ok(
-        persisted.jobs.some(
-          (job) => job.id === completed.job.id && job.notificationState === "injected"
-        )
-      )
-      const completedId = completed.job.id
-      await persistActiveLane(host, summary, researchTwo)
-      await persistActiveLane(host, summary, criticThree)
       host = await restartOmAgents(host)
       page.host = host
-      const restored = host.runtime.board.get(completedId)
-      assert.equal(restored.executionState, "completed")
-      assert.equal(restored.notificationState, "injected")
-      // A host restart ends the host-spawned children; the tracker's native
-      // recovery closes their open turns as interrupted once reconciliation
-      // settles. Wait for that settled state instead of reading the transient
-      // pre-reconcile snapshot.
-      await waitFor(
-        () =>
-          host.runtime.board.get(researchTwo.job.id)?.executionState === "interrupted" &&
-          host.runtime.board.get(criticThree.job.id)?.executionState === "interrupted" &&
-          host.runtime.board.get(secret.job.id)?.executionState === "interrupted",
-        "host restart interruption"
+      assert.deepEqual(host.runtime.board.list(), [])
+      for (const lane of [completed, researchTwo, criticThree, secret]) {
+        assert.equal(host.runtime.board.get(lane.job.id), undefined)
+      }
+      const recoveredResearch = await resumeOriginalQueueTask(
+        host,
+        summary,
+        researchTwo,
+        researchSkill
       )
-      const recoveredResearch = await resumeOriginalLane(host, summary, researchTwo, researchSkill)
-      const recoveredHyperplan = await resumeOriginalLane(
+      const recoveredHyperplan = await resumeOriginalQueueTask(
         host,
         summary,
         criticThree,
@@ -959,17 +889,7 @@ test(
         state: "visible",
       })
       await page.getByRole("button", { name: "Reconnect", exact: true }).click()
-      await assertWebAgreement(page, { job: restored, parent: PARENT }, "Completed")
-      const restoredRevision = host.runtime.board.revision
-      await endJob(
-        host,
-        { run: completed.run, job: restored, parent: PARENT },
-        "completed",
-        "Browser completion injected exactly once"
-      )
-      assert.equal(host.runtime.board.revision, restoredRevision)
-      assert.equal(restored.notificationState, "injected")
-      scenarios.push("restart-recovery/reconnect/no-reinjection")
+      scenarios.push("process-local-restart/reconnect/fresh-attempts")
 
       await assertWebAgreement(page, recoveredResearch, "Completed")
       await assertWebAgreement(page, recoveredHyperplan, "Completed")
@@ -987,41 +907,40 @@ test(
       )
       assert.equal(recoveredHyperplanQueue.tasks[1].result, undefined)
       await host.runtime.board.flush()
-      const recoveredSnapshot = JSON.parse(
-        fs.readFileSync(path.join(summary.profileDirectory, "omagents", "job-board.json"), "utf8")
-      )
-      // Native turn-stopping can acknowledge notifications after this flush and
-      // advance the Board revision. The recovered execution states must remain durable.
       for (const lane of [recoveredResearch, recoveredHyperplan]) {
-        const persisted = recoveredSnapshot.jobs.find((job) => job.id === lane.job.id)
-        assert.equal(
-          persisted?.executionState,
-          "completed",
-          `${lane.job.description} must persist before full Host shutdown: ${JSON.stringify({ persisted, health: host.runtime.health.persistence })}`
-        )
+        assert.equal(liveJob(host, lane).executionState, "completed")
       }
+      assert.equal(
+        fs.existsSync(path.join(summary.profileDirectory, "omagents", "job-board.json")),
+        false
+      )
       await host.shutdown.shutdown(0)
       host = await startHost(summary, port)
       page.host = host
-      assert.equal(host.runtime.board.get(secret.job.id).executionState, "interrupted")
-      assert.equal(host.runtime.board.get(recoveredResearch.job.id).executionState, "completed")
-      assert.equal(host.runtime.board.get(recoveredHyperplan.job.id).executionState, "completed")
+      assert.deepEqual(host.runtime.board.list(), [])
+      const afterFullRestart = await startJob(host, {
+        id: "browser-after-full-restart",
+        description: "Process-local post-restart lane",
+      })
+      await endJob(host, afterFullRestart, "completed", "Fresh Host remains fully usable")
       await page.getByRole("button", { name: "OmAgents", exact: true }).click()
       await page.getByRole("heading", { name: "OmAgents Job Board", exact: true }).waitFor({
         state: "visible",
       })
       await page.getByRole("button", { name: "Reconnect", exact: true }).click()
+      await assertWebAgreement(page, afterFullRestart, "Completed")
       const recovery = {
         runId: recoveryRunId,
         researchHostTaskId: recoveredResearch.job.hostTaskId,
         researchRunId: recoveredResearch.run.runId,
         hyperplanHostTaskId: recoveredHyperplan.job.hostTaskId,
         hyperplanRunId: recoveredHyperplan.run.runId,
-        externalOneShotState: host.runtime.board.get(secret.job.id).executionState,
+        afterFullRestartHostTaskId: afterFullRestart.job.hostTaskId,
+        externalOneShotState: "not-retained",
         researchQueueCreatedAt,
         hyperplanQueueCreatedAt,
       }
-      scenarios.push("deep-research-hyperplan-recovery")
+      scenarios.push("deep-research-hyperplan-process-local-recovery")
 
       await host.runtime.board.flush()
       await page.screenshot({

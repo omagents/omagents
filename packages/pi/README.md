@@ -60,11 +60,11 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
   session with its own context. The actual child outcome determines completion;
   inactivity alone never marks a task complete. The explicit no-outcome deadline
   described below is the only inactivity-based failure.
-- **A Job Board that tells the truth.** Jobs persist to
-  `<config-dir>/omagents/job-board.json`. Cancellation stays `cancelling` until the
-  child exits. Restart Pi and unfinished jobs become `interrupted`, never
-  `completed`. Terminal outcomes are injected once and stay `injected` because Pi
-  has no acknowledgement boundary.
+- **A Job Board that tells the truth.** Each parent Session persists its own
+  `<config-dir>/omagents/sessions/<parentSessionId>/board.jsonl`. Cancellation stays
+  `cancelling` until the child exits. Restart Pi and unfinished jobs become
+  `interrupted`, never `completed`. Terminal outcomes are injected once and stay
+  `injected` because Pi has no acknowledgement boundary.
 - **The batteries, loaded lazily.** 31 skills (16 OmAgents + 15 pinned Superpowers),
   the shared MCP catalog, PATH setup, and a nonblocking first-session Python base —
   with skill bodies and large MCP schemas kept out of the resident prompt.
@@ -104,8 +104,8 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
   legacy full bootstrap before inserting the compact contract. This replaces and
   unifies duplicate guidance rather than merely skipping OmAgents whenever a marker
   is present.
-- **Background subagents:** `subagent`, `wait_for_jobs`, `parallel_status`,
-  `cancel_task`, `read_artifact`, `subagent_log`, and `/ps`. Each `subagent` call starts a real background `pi`
+- **Background subagents:** `subagent`, `subagent_fork`, `send_message`, `wait_for_jobs`, `parallel_status`,
+  `cancel_task`, `read_artifact`, `subagent_log`, `/ps`, `/agents`, and `/send`. Each `subagent` call starts a real background `pi`
   child session and returns a Job Board ID immediately. Use `wait_for_jobs` for
   an explicit join, or end a TUI turn and let wake-on-idle deliver completion.
   `read_artifact` reads one authorized opaque artifact ID with byte offsets and at most 64 KiB
@@ -125,10 +125,12 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
 - **Subagent transcripts:** each child's input, assistant text, tool calls/results,
   stderr, and errors are normalized into a bounded transcript. The TUI shows a
   non-modal live activity widget above the editor (editor input stays usable),
-  `/ps <jobRef>` pins an expanded live view, and `/ps history <jobRef>` opens a
-  scrollable overlay. The parent model can call `subagent_log` for bounded,
+  `/ps <job-id>` opens lane detail, and `/ps history <job-id>` opens a
+  scrollable overlay; there is no pin mode. The parent model can call `subagent_log` for bounded,
   authorized slices; failed jobs include a short failure trace in the Board note
-  and `wait_for_jobs`. Transcripts are bounded derived evidence: raw stdout/stderr
+  and `wait_for_jobs`. Active lanes show live activity, while completed lanes show a static last tool
+  and final assistant message without marquee. Terminal rows disappear after Board-note delivery and on the next main turn;
+  `/agents` and `/ps` retain history. Transcripts are bounded derived evidence: raw stdout/stderr
   artifacts remain canonical, live activity is process-local, and completed
   trusted-research jobs keep transcripts in memory only.
 - **Cache-friendly Board delivery:** the Board note is re-injected per request at the
@@ -164,10 +166,25 @@ do not reserve names. The doctor never mutates user skills and never treats an i
 as permission to synchronize or delete it. Compare the active path and raw-byte hash in a
 fresh-session observation before concluding which skill body routed the model.
 
+
+## Lane sessions and continuation
+
+Durable Pi children use private JSONL sessions beneath
+`<config-dir>/omagents/sessions/<parentSessionId>/subagents/`, beside the parent Session's
+`board.jsonl` and `transcripts/`. These directories are plaintext sensitive local data,
+normal sessions are never automatically garbage-collected, and `omagents-pi-doctor` reports
+only bounded `{ directoryConfigured, count, bytes, readable }` health without reading session
+content. Resume inherits the session header's original `cwd`; it never silently moves a child
+to the caller's current directory. A queued follow-up is memory-only until its attempt starts,
+so a parent crash interrupts it rather than replaying a prompt. Research jobs and ephemeral or
+read-only Boards deliberately remain `pi --mode json -p --no-session` and cannot be continued.
+Clean up sessions through Pi's session picker **All** view after reviewing the plaintext sessions
+you want to remove.
+
 ## Background Job Board
 
-Records persist at `<config-dir>/omagents/job-board.json`, where the config directory
-is `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+Records persist at `<config-dir>/omagents/sessions/<parentSessionId>/board.jsonl`, where the config directory
+is `PI_CODING_AGENT_DIR` or `~/.pi/agent`. Legacy profile files are read-only history and are not migrated.
 
 ### Waiting without polling
 
@@ -204,25 +221,15 @@ startup reconciliation never auto-wake. Wake acceptance is not acknowledgement.
   while descendant status stays `unknown`.
 - Cancellation sends `SIGTERM`, escalates to `SIGKILL` after five seconds, and stays
   `cancelling` until the child exits; cancellation admission alone is not `cancelled`.
-- The profile Board has one durable writer: the per-profile Board Service claims the legacy
-  `omagents/job-board.lock` and then the Core `omagents/profile-tenure` directory, releasing
-  both in reverse order. Every Pi process connects to that service, so a second terminal is a
-  full participant rather than an in-memory fallback. A legacy lock whose owner is gone may be
-  taken over, but that alone never restores durability: a leftover or unreadable Core tenure
-  leaves durable state read-only in `recovery_required` until an operator confirms a quiescent
-  maintenance window with every writer stopped and explicitly clears the tenure. With every Pi
-  session stopped, `omagents-pi-doctor --repair --yes` performs that explicit maintenance action and
-  refuses with `ERR_BOARD_SERVICE_RECOVERY_BUSY` while a live service still owns the profile.
-  Deleting only `job-board.lock` is not recovery. Every durable save re-reads the legacy compatibility lock and
-  refuses to write when it names another process, so a lost lock degrades that Board instead of
-  overwriting the owner's file. Core tenure loss is a separate recovery condition and is not
-  re-verified on each save. The claim is retried over a bounded window (about one second), so a
-  second Pi started while the first is still flushing or shutting down becomes the durable owner
-  instead of degrading. When the service cannot start or own the profile, Pi keeps only an
-  instance-local, non-durable Board and reports it through the footer chip and `/ps` instead of
-  printing at startup. The service child uses Pi's embedded Bun (`BUN_BE_BUN=1`) when Pi is
-  packaged, so the Board needs no separate Node.js or Bun installation; `OMAGENTS_NODE`, a current
-  node/bun executable, and `node`/`bun` on `PATH` are fallbacks.
+- Each parent Session has its own live-PID `session.lock`. A second live Pi process opening that
+  same Session is a read-only observer: it can refresh and inspect but cannot launch, cancel, or
+  queue follow-ups. A dead or unreadable lock is taken over automatically; there is no
+  `recovery_required` state or doctor repair flow. An unwritable config directory uses an
+  ephemeral in-memory Board, reported through the footer chip and `/ps`, with no durable
+  continuation. Native work remains available in either degraded mode.
+- On reopen, prepared/running/cancelling jobs without a live PID become `interrupted` with
+  `HOST_RESTARTED`; a live orphan is settled conservatively without inventing writer-safe proof.
+  A terminal job never becomes running again, and a queued prompt is never replayed after a crash.
 - A parent restart reconciles unfinished jobs to `interrupted`; OmAgents never
   reattaches to an old process or infers success.
 - Terminal outcomes are injected once and marked `injected`. Pi has no

@@ -104,6 +104,32 @@ test("DSH doctor consumes supplied runtime health without loading the Host runti
   assert.ok(degradedReport.diagnostics.some((entry) => entry.code === "FIXTURE_DEGRADED"))
 })
 
+test("DSH doctor neither probes nor repairs legacy Board Service storage", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-doctor-memory-board-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const profileDirectory = path.join(root, "profiles", "web")
+  const dataDirectory = path.join(profileDirectory, "omagents")
+  fs.mkdirSync(path.join(dataDirectory, "profile-tenure"), { recursive: true })
+  const boardPath = path.join(dataDirectory, "job-board.json")
+  fs.writeFileSync(boardPath, "not json", "utf8")
+
+  const adapter = createDshDoctorAdapter({
+    env: {},
+    profileDirectory,
+    hostVersion: "fixture-version",
+    coreVersion: "fixture-core",
+    expectedSkills: { skills: [] },
+    mcpServers: {},
+  })
+  assert.equal(adapter.repair, undefined)
+  const board = await adapter.probes.board({})
+  assert.equal(board.status, "not_checked")
+  assert.equal(board.evidence.reason, "runtime_health_required_for_process_local_board")
+  assert.match(board.remediation, /process-local/)
+  assert.equal(fs.readFileSync(boardPath, "utf8"), "not json")
+  assert.equal(fs.existsSync(path.join(dataDirectory, "board-service")), false)
+})
+
 test("DSH standalone CLI reads an exported runtime health JSON file", (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-doctor-cli-"))
   t.after(() => fs.rmSync(home, { recursive: true, force: true }))

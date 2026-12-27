@@ -28,19 +28,14 @@ test("parallel engine exists", () => {
   assert.ok(fs.existsSync(path.join(PLUGINS_DIR, "parallel.js")))
 })
 
-test("OpenCode parallel execution delegates state and persistence to Core", () => {
+test("OpenCode parallel execution delegates an in-memory Board to Core", () => {
   const source = fs.readFileSync(path.join(PLUGINS_DIR, "parallel.js"), "utf8")
   assert.ok(!source.includes("jobBoard = new Map()"), "legacy global board must be removed")
   assert.ok(!source.includes("function persistJobBoard"), "legacy persistence must be removed")
-  assert.ok(
-    source.includes("createBoardServiceClient"),
-    "the adapter connects to the shared Board Service"
-  )
-  assert.ok(!source.includes("JobBoard.open("), "the host never opens the durable Board itself")
-  assert.ok(
-    !source.includes("new JsonJobStore"),
-    "the host never opens the durable JSON store itself"
-  )
+  assert.ok(source.includes("JobBoard.open("), "the host opens the Core in-memory Board")
+  assert.ok(source.includes("keyedLaunch: true"), "keyed native launches keep their identity")
+  assert.ok(!source.includes("createBoardServiceClient"), "no Board Service is started")
+  assert.ok(!source.includes("new JsonJobStore"), "no durable JSON store is opened")
 })
 
 test("index.js exports dual V1/V2 entry point", async () => {
@@ -226,12 +221,6 @@ async function getRegisteredMcps(env, configuredMcps = {}) {
     await p.config(config);
     await p.dispose?.();
     console.log(JSON.stringify(config.mcp));
-    // Windows refuses to delete a profile a live Board Service still owns, so
-    // stop that service before the removal and retry while it exits.
-    try {
-      const { stopBoardService } = await import("@omagents/core");
-      await stopBoardService({ profileRoot: storage });
-    } catch {}
     try {
       fs.rmSync(storage, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     } catch {}

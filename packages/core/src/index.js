@@ -28,22 +28,6 @@ export {
   renderHostToolPolicy,
   resolveHostToolPolicy,
 } from "./hosts/tool-policy.js"
-export {
-  BOARD_SERVICE_JSONRPC_VERSION,
-  BOARD_SERVICE_MAX_FRAME_BYTES,
-  BOARD_SERVICE_PROTOCOL,
-  BOARD_SERVICE_RECOVERY_CODES,
-  BOARD_SERVICE_SCHEMA_VERSION,
-  acquireBoardServiceKernelLock,
-  callBoardService,
-  classifyBoardServiceRecovery,
-  connectBoardService,
-  createBoardServiceClient,
-  ensureBoardService,
-  recoverBoardServiceProfile,
-  resolveBoardServicePaths,
-  stopBoardService,
-} from "./board-service/index.js"
 export { JobBoard } from "./job-board/job-board.js"
 export {
   buildJobResult,
@@ -56,21 +40,6 @@ export {
   resultProjectionConflict,
   validateJobResult,
 } from "./job-board/result.js"
-export {
-  acquireProcessProfileRuntime,
-  acquireProfileOwnership,
-  assertProfileWriterWindow,
-  inspectProfileWriter,
-  PROFILE_WRITER_MARKER,
-  writeProfileWriterMarker,
-  assertWriterWindow,
-  inspectProfileOwnership,
-  PROFILE_OWNERSHIP_CODES,
-  PROFILE_OWNERSHIP_PROTOCOL,
-  PROFILE_OWNERSHIP_SCHEMA_VERSION,
-  ProfileOwnershipError,
-  recoverProfileOwnership,
-} from "./profile-ownership.js"
 export {
   assertJobAuthorized,
   assertTrustedResultWriter,
@@ -128,19 +97,9 @@ export {
   normalizeHealthRecords,
   resolveDoctorHealth,
 } from "./health.js"
-export {
-  ARTIFACT_CODES,
-  ARTIFACT_LIMITS,
-  ARTIFACT_READ_MAX_BYTES,
-  ARTIFACT_STATES,
-  ArtifactStoreError,
-  artifactIdFor,
-  createArtifactAbandonmentGrant,
-  createArtifactStore,
-  createProfileMutationQueue,
-  toPublicArtifactRef,
-  validateArtifactRef,
-} from "./artifacts.js"
+export { createProfileMutationQueue } from "./serial-queue.js"
+export { ARTIFACT_READ_MAX_BYTES, artifactIdFor, createArtifactStore } from "./local-artifacts.js"
+export { toPublicArtifactRef, validateArtifactRef } from "./artifact-ref.js"
 export { fingerprintCurrentOutcome } from "./job-board/current-outcome.js"
 export {
   bindHostTask,
@@ -195,7 +154,6 @@ export {
   JOB_BOARD_PENDING_HEADING,
   JOB_BOARD_SENTINEL,
 } from "./job-board/presenters.js"
-export { inspectJobSnapshotVersion, JsonJobStore } from "./storage/json-job-store.js"
 export {
   describeUnsupportedJobSnapshot,
   isUnsupportedJobSnapshotVersionError,

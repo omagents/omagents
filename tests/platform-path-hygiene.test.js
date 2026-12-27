@@ -72,8 +72,8 @@ test("authored code uses fileURLToPath instead of URL pathname for filesystem pa
 test("platform-aware runtime resolvers cover both win32 and POSIX path semantics", () => {
   const resolvers = [
     {
-      file: "packages/core/src/board-service/client.js",
-      test: "packages/core/test/board-service.test.js",
+      file: "packages/pi/src/session-board.js",
+      test: "packages/pi/test/session-board.test.js",
       markers: ['platform: "win32"', 'platform: "linux"', "platformPath("],
     },
     {

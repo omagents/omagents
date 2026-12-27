@@ -19,6 +19,7 @@ import {
   beginTransitionTenure,
   createTransitionJournal,
   executeTransition,
+  releaseTransitionTenure,
 } from "../src/file-history-transitions.js"
 
 const path = platformPath(process.platform)
@@ -447,13 +448,18 @@ test("recovery clears a stale transition tenure and fork accept without a child 
   })
   const tenure = await beginTransitionTenure(store)
   assert.equal(tenure.ok, true)
+  await releaseTransitionTenure(tenure.handle)
+  const transitionDirectory = path.join(store.locksDir, "transition")
+  fs.mkdirSync(transitionDirectory, { recursive: true })
+  fs.writeFileSync(
+    path.join(transitionDirectory, "owner.json"),
+    JSON.stringify({ token: "stale", pid: 99999999, startedAt: new Date(0).toISOString() })
+  )
   await assert.rejects(
     () => applyRecovery({ store, decision: "accept", journal }),
     /without a child session file/
   )
-  const { inspectProfileOwnership } = await import("@omagents/core")
-  const inspected = await inspectProfileOwnership(path.join(store.locksDir, "transition"))
-  assert.equal(inspected.status, "free")
+  assert.equal(fs.existsSync(transitionDirectory), false)
 })
 
 test("forget refuses a session with an unresolved operation journal", async (t) => {

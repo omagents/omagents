@@ -7,5 +7,5 @@ export interface DshSubagentTracker {
     cancel(job: DshJobRecord): Promise<void>;
     dispose(): void;
 }
-/** Adapt native DSH lifecycle events to the durable Core Board. */
+/** Adapt native DSH lifecycle events to the process-local Core Board. */
 export declare function createSubagentTracker(ctx: Context, board: DshJobBoard, health?: DshHealth): DshSubagentTracker;

@@ -10,9 +10,7 @@ import {
   resolveMcpServers,
 } from "@omagents/core"
 import {
-  createBoardServiceRecoveryRepair,
   createCommandVersionProbe,
-  createFileBoardProbe,
   createPythonProbe,
   createSkillFileProbe,
   createStdioMcpDeepProbe,
@@ -247,9 +245,6 @@ export function createDshDoctorAdapter(options = {}) {
       options.baseVenvPath ?? path.join(home, ".venvs", "omagents"),
       options.platform ?? process.platform
     )
-  const boardPath = profileDirectory
-    ? path.join(profileDirectory, "omagents", "job-board.json")
-    : undefined
   const defaultProbes = {
     hostVersion: options.hostVersion
       ? undefined
@@ -272,13 +267,12 @@ export function createDshDoctorAdapter(options = {}) {
     python: createPythonProbe({ interpreter, env, cwd }),
     board: runtimeHealth
       ? undefined
-      : boardPath
-        ? createFileBoardProbe({ filePath: boardPath })
-        : () => ({
-            status: "not_checked",
-            evidence: { reason: "active_profile_or_runtime_health_required" },
-            remediation: "Supply an explicit active profile directory or exported runtime health.",
-          }),
+      : () => ({
+          status: "not_checked",
+          evidence: { reason: "runtime_health_required_for_process_local_board" },
+          remediation:
+            "Supply exported runtime health from the running DSH Host; the process-local Board has no standalone storage probe.",
+        }),
     mcpRoute: resolvedMcpRoute,
     mcpDeep: usesResolvedMcp
       ? () => ({
@@ -313,11 +307,7 @@ export function createDshDoctorAdapter(options = {}) {
     health: runtimeHealth ?? undefined,
     healthCheckIds: HEALTH_CHECK_IDS,
     diagnostics: [...runtimeDiagnostics(runtimeHealth), ...(options.diagnostics ?? [])],
-    repair:
-      options.repair ??
-      (boardPath
-        ? createBoardServiceRecoveryRepair({ boardPath, executable: "omagents-dsh-doctor" })
-        : undefined),
+    repair: options.repair,
   }
 }
 

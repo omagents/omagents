@@ -10,7 +10,6 @@ import {
   resolveMcpServers,
 } from "@omagents/core"
 import {
-  createBoardServiceRecoveryRepair,
   createCommandVersionProbe,
   createFileBoardProbe,
   createPythonProbe,
@@ -301,9 +300,7 @@ export function createOpenCodeDoctorAdapter(options = {}) {
     mcpEffectiveKnown: !usesResolvedMcp && registrationState.valid && registrationState.registered,
     probes: { ...defaultProbes, ...(options.probes ?? {}) },
     diagnostics: options.diagnostics ?? [],
-    repair:
-      options.repair ??
-      createBoardServiceRecoveryRepair({ boardPath, executable: "omagents-doctor" }),
+    repair: options.repair,
   }
 }
 

@@ -43,6 +43,8 @@ export class HostToolPolicyError extends Error {
 const TOOL_OPERATIONS = Object.freeze({
   delegate: null,
   join: null,
+  message: "continuation",
+  fork: "continuation",
   status: null,
   cancel: "cancel",
   "read-artifact": "artifact-write",
@@ -87,6 +89,9 @@ const VERIFICATION_GUIDANCE =
 const SHARED_TOOL_LINES = Object.freeze({
   delegate:
     "`subagent` starts a lane and returns its Job Board ID immediately; completion, failure, and cancellation arrive as Job Board outcomes.",
+  message:
+    "`send_message` resumes an idle child or queues the next turn on the same lane; it never steers a running process.",
+  fork: "`subagent_fork` starts a child with the parent's completed turns, not the in-flight turn.",
   status:
     "`parallel_status` is the authoritative complete read and `/ps` is a human view; neither acknowledges an outcome.",
   cancel:
@@ -103,6 +108,8 @@ const SHARED_TOOL_LINES = Object.freeze({
 const TOOL_NAME_KEYS = Object.freeze({
   delegate: "subagent",
   join: "wait_for_jobs",
+  message: "send_message",
+  fork: "subagent_fork",
   status: "parallel_status",
   cancel: "cancel_task",
   "read-artifact": "read_artifact",
@@ -145,6 +152,12 @@ function nativeLine(definition, id) {
   if (id === "join") {
     return definition.join.guidance
   }
+  if (id === "message") {
+    return definition.followUp
+  }
+  if (id === "fork") {
+    return definition.forkGuidance
+  }
   return undefined
 }
 
@@ -168,7 +181,11 @@ function toolEntry(manifest, id) {
       id,
       kind: "native",
       name:
-        id === "delegate" ? `\`${definition.delegation.tool}\`` : `\`${definition.join.model}\``,
+        id === "delegate"
+          ? `\`${definition.delegation.tool}\``
+          : id === "join"
+            ? `\`${definition.join.model}\``
+            : undefined,
       line: nativeLine(definition, id),
     })
   }
@@ -342,9 +359,17 @@ function renderSection(policy) {
   ]
 
   const visible = policy.tools.filter((tool) => tool.kind === "own" && tool.line)
+  const nativeFollowups = policy.tools.filter(
+    (tool) => tool.kind === "native" && ["message", "fork"].includes(tool.id) && tool.line
+  )
   const missing = policy.tools.filter((tool) => tool.kind === "unavailable" && tool.line)
-  if (visible.length > 0) {
-    lines.push("## Background tools", ...visible.map((tool) => `- ${tool.line}`), "")
+  if (visible.length > 0 || nativeFollowups.length > 0) {
+    lines.push(
+      "## Background tools",
+      ...visible.map((tool) => `- ${tool.line}`),
+      ...nativeFollowups.map((tool) => `- ${tool.line}`),
+      ""
+    )
   }
   if (policy.childFacts.length > 0) {
     lines.push("## Child facts", ...policy.childFacts.map((fact) => `- ${fact}`), "")
@@ -391,6 +416,11 @@ function renderDeclaration(policy) {
     ...policy.childFacts.map((fact) => sentence(fact)),
     ...policy.tools
       .filter((tool) => tool.kind === "own" && tool.line)
+      .map((tool) => sentence(tool.line)),
+    ...policy.tools
+      .filter(
+        (tool) => tool.kind === "native" && ["message", "fork"].includes(tool.id) && tool.line
+      )
       .map((tool) => sentence(tool.line)),
     ...missing.map((tool) => sentence(tool.line)),
     sentence(EXTERNAL_WAIT_RULE),

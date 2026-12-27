@@ -25,9 +25,11 @@ import {
 } from "./runtime.js"
 import { discoverPiSkillNames, materializePiSkills } from "./skills.js"
 import { createPiResearch } from "./research.js"
-import { formatTranscriptEntry, sliceTranscript } from "./transcript.js"
+import { projectPiLanes, laneRootId, resolveLaneReference } from "./lanes.js"
+import { createAgentsComponent, formatRosterLines } from "./agents-view.js"
+import { formatTranscriptEntry, formatTranscriptEntryHuman, sliceTranscript } from "./transcript.js"
 import { registerPiTools } from "./tools.js"
-import { boundedPlainText, createHistoryComponent, createWidgetComponent } from "./viewer.js"
+import { createHistoryComponent, createWidgetComponent } from "./viewer.js"
 import { createPiWake } from "./wake.js"
 
 /**
@@ -54,7 +56,7 @@ export default function omagentsPiExtension(pi, options = {}) {
     ? undefined
     : createPiResearch({
         core: coreModule,
-        ensureBoard: () => ensureBoard(),
+        ensureBoard: (parentSessionId) => ensureBoard(parentSessionId),
         getSessionId: () => activeSessionId,
         configDir,
         env,
@@ -66,12 +68,18 @@ export default function omagentsPiExtension(pi, options = {}) {
 
   let boardPromise
   let boardFailure
+  let boardSessionId
+  let boardGeneration = 0
+  let boardDisposePromise = Promise.resolve()
   let activeSessionId
   let currentBoard
   let sessionCtx
   let pinnedJobId
   let pinnedSessionId
   let pinnedCache = { jobId: undefined, lines: [], reason: undefined }
+  const agentTranscriptCache = new Map()
+  let agentLaneStatusCache = new Map()
+  let agentLaneStatusGeneration = 0
   let widgetMounted = false
   let widgetComponent
   let widgetTui
@@ -140,6 +148,7 @@ export default function omagentsPiExtension(pi, options = {}) {
    * and the refusal itself stays visible through the footer and `/ps`.
    */
   function reportBoardFailure(error) {
+    if (error?.code === "ERR_PI_SESSION_SUPERSEDED") return
     if (boardFailure !== undefined && error?.code === boardFailure.code) return
     note(
       "ERR_PI_BOARD_UNAVAILABLE",
@@ -188,16 +197,29 @@ export default function omagentsPiExtension(pi, options = {}) {
     await board.board.refresh?.()
     const invocation = parentInvocationFor(board, parentSessionId)
     if (!invocation) return undefined
-    const job = board.board.get(ref)
-    if (!job) return undefined
+    let lane
+    try {
+      lane = resolveLaneReference(board.board.list({ parentSessionId }), ref)
+    } catch {
+      return undefined
+    }
+    const job = lane.job
     const dto = publicJobFor(coreModule, invocation, job)
     if (!dto) return undefined
-    return { job, dto, invocation }
+    return { job, dto, invocation, lane }
+  }
+
+  function safeLaneRootId(board, job) {
+    try {
+      return laneRootId(job, new Map(board.board.list().map((entry) => [entry.id, entry])))
+    } catch {
+      return job.id
+    }
   }
 
   function transcriptLinesFor(result) {
     return Array.isArray(result?.entries)
-      ? result.entries.map((entry) => formatTranscriptEntry(entry))
+      ? result.entries.map((entry) => formatTranscriptEntryHuman(entry))
       : []
   }
 
@@ -309,42 +331,282 @@ export default function omagentsPiExtension(pi, options = {}) {
     return undefined
   }
 
+  function agentTranscriptLines(board, attemptId) {
+    const handle = board?.liveTranscript?.(attemptId)
+    if (handle) return handle.snapshot().entries.map(formatTranscriptEntryHuman)
+    return agentTranscriptCache.get(attemptId)?.lines ?? []
+  }
+
+  async function refreshAgentLaneStatusCache() {
+    const board = currentBoard
+    const parentSessionId = activeSessionId
+    if (!board || !parentSessionId || typeof board.laneStatuses !== "function") return
+    const generation = ++agentLaneStatusGeneration
+    try {
+      const statuses = await board.laneStatuses(parentSessionId)
+      if (
+        generation !== agentLaneStatusGeneration ||
+        board !== currentBoard ||
+        parentSessionId !== activeSessionId
+      )
+        return
+      agentLaneStatusCache = new Map(statuses.map((lane) => [lane.id, lane]))
+      widgetTui?.requestRender?.()
+    } catch {
+      // Keep the last proven status when a refresh fails.
+    }
+  }
+
+  function agentsModel(laneRef, selectionRef) {
+    const board = currentBoard
+    if (!board || !activeSessionId) return { lanes: [], transcript: { lines: [] } }
+    const jobs = board.board.list({ parentSessionId: activeSessionId })
+    const jobsById = new Map(jobs.map((job) => [job.id, job]))
+    const liveOwned = new Set(board.board.snapshot?.().liveOwnedJobIds ?? [])
+    const queuedAttemptIds = new Set(
+      jobs
+        .filter(
+          (job) =>
+            job.launch?.admission === "prepared" &&
+            board.board.getLaunchGate?.(job.id)?.state === "prepared" &&
+            liveOwned.has(job.id)
+        )
+        .map((job) => job.id)
+    )
+    const orphanAttemptIds = new Set(
+      jobs
+        .filter(
+          (job) =>
+            job.launch?.admission === "prepared" &&
+            !queuedAttemptIds.has(job.id) &&
+            !liveOwned.has(job.id)
+        )
+        .map((job) => job.id)
+    )
+    const now = typeof board.board.now === "function" ? board.board.now() : Date.now()
+    const resumableRoots = new Map(
+      [...agentLaneStatusCache.values()].map((lane) => [lane.id, lane.resumable])
+    )
+    const lanes = projectPiLanes(jobs, { queuedAttemptIds, orphanAttemptIds, resumableRoots }).map(
+      (lane) => {
+        const attempts = lane.attemptIds.map((id) => jobsById.get(id)).filter(Boolean)
+        const active = lane.activeAttemptId ? jobsById.get(lane.activeAttemptId) : undefined
+        const latest = jobsById.get(lane.latestJobId) ?? attempts.at(-1)
+        const elapsedJob = active ?? latest
+        const end = active ? now : Number(latest?.terminalAt ?? now)
+        const elapsedSeconds = Math.max(
+          0,
+          Math.round((end - Number(elapsedJob?.launchedAt ?? now)) / 1000)
+        )
+        const attemptId =
+          lane.activeAttemptId ??
+          attempts.filter((job) => !queuedAttemptIds.has(job.id)).at(-1)?.id ??
+          lane.latestJobId
+        return {
+          ...lane,
+          childName: lane.name,
+          alias: latest?.alias ?? lane.name,
+          aliases: [...new Set([lane.name, ...attempts.map((job) => job.alias)].filter(Boolean))],
+          executionState:
+            lane.state === "queued" ? "queued" : (active?.executionState ?? lane.executionState),
+          activeExecutionState: active?.executionState,
+          elapsedSeconds,
+          activity: active ? board.activityFor?.(active.id, 80) : undefined,
+          selectedAttemptId: attemptId,
+        }
+      }
+    )
+    const reference = selectionRef ?? laneRef
+    const selectedLaneId = reference
+      ? (lanes.find(
+          (lane) =>
+            lane.id === reference ||
+            lane.name === reference ||
+            lane.aliases?.includes(reference) ||
+            lane.attemptIds?.includes(reference)
+        )?.id ?? reference)
+      : lanes[0]?.id
+    const selectedLane = lanes.find((lane) => lane.id === selectedLaneId) ?? lanes[0]
+    const attemptId =
+      selectedLane?.selectedAttemptId ?? selectedLane?.activeAttemptId ?? selectedLane?.latestJobId
+    return {
+      lanes,
+      selectedLaneId,
+      frame: widgetFrame,
+      transcript: {
+        lines: agentTranscriptLines(board, attemptId),
+        activeAttemptId: attemptId,
+        queuedCount: selectedLane?.queuedAttemptIds?.length ?? 0,
+      },
+    }
+  }
+
+  async function prefetchAgentTranscript(board, attemptId) {
+    if (!board || !attemptId) return
+    const invocation = parentInvocationFor(board, activeSessionId)
+    if (!invocation) return
+    try {
+      const result = await board.readTranscript(board.board.get(attemptId), invocation, {
+        tail: 50,
+      })
+      if (result?.available) {
+        agentTranscriptCache.set(attemptId, {
+          lines: result.entries.map(formatTranscriptEntryHuman),
+          reason: undefined,
+        })
+      } else {
+        agentTranscriptCache.set(attemptId, {
+          lines: [],
+          reason: result?.reason ?? "No transcript available",
+        })
+      }
+    } catch {
+      // Keep the previous transcript when a refresh fails.
+    } finally {
+      try {
+        widgetTui?.requestRender?.()
+      } catch {
+        // A closed TUI must not turn transcript prefetch into a Board error.
+      }
+    }
+  }
+
+  async function cancelExactAttempt(target) {
+    if (!currentBoard || typeof currentBoard.cancelExactAttempt !== "function") {
+      return { accepted: false, executionState: "stale" }
+    }
+    try {
+      return await currentBoard.cancelExactAttempt(target)
+    } catch {
+      return { accepted: false, executionState: "stale" }
+    }
+  }
+
+  async function openAgents(ctx, laneRef) {
+    if (openHistory) {
+      ctx?.ui?.notify?.("An agent panel is already open.", "info")
+      return
+    }
+    const token = { pending: true }
+    openHistory = token
+    try {
+      const board = await ensureBoard(currentSessionId(ctx))
+      await board.board.refresh?.()
+      await refreshAgentLaneStatusCache()
+      if (!canUseUi(ctx, "custom")) {
+        const model = agentsModel(laneRef)
+        if (laneRef) {
+          const lane = model.lanes.find((entry) => entry.id === model.selectedLaneId)
+          if (lane && typeof board.detailsText === "function") {
+            ctx?.ui?.notify?.(await board.detailsText({ lane }, activeSessionId), "info")
+          } else {
+            ctx?.ui?.notify?.(`Unknown job: ${laneRef}`, "warning")
+          }
+        } else {
+          const rendered = formatRosterLines(model, 80, widgetTheme)
+          ctx?.ui?.notify?.(rendered.lines.join("\n"), "info")
+        }
+        return
+      }
+      const initialModel = agentsModel(laneRef)
+      await prefetchAgentTranscript(board, initialModel.transcript.activeAttemptId)
+      const promise = ctx.ui.custom(
+        (tui, theme, keybindings, done) => {
+          widgetTui = tui
+          widgetTheme = theme
+          const component = createAgentsComponent({
+            tui,
+            theme,
+            keybindings,
+            done,
+            getModel: (selectedLaneId) => agentsModel(laneRef, selectedLaneId),
+            onCancel: cancelExactAttempt,
+            onSelectionChange: (selectedLaneId) => {
+              const selected = agentsModel(laneRef, selectedLaneId)
+              void prefetchAgentTranscript(board, selected.transcript.activeAttemptId)
+            },
+            initialLaneId: initialModel.selectedLaneId,
+          })
+          Object.assign(token, { component, done })
+          return component
+        },
+        {
+          overlay: true,
+          overlayOptions: {
+            width: "100%",
+            maxHeight: "88%",
+            anchor: "center",
+            margin: 0,
+          },
+        }
+      )
+      await promise
+    } catch (error) {
+      const message =
+        typeof coreModule.sanitizePublicText === "function"
+          ? coreModule.sanitizePublicText(error.message)
+          : error.message
+      ctx?.ui?.notify?.(`Job Board unavailable: ${message}`, "warning")
+    } finally {
+      if (openHistory === token) openHistory = undefined
+    }
+  }
+
   function buildWidgetModel() {
     const board = currentBoard
     const model = { frame: widgetFrame, active: [], retained: [], pinned: undefined }
     if (!board || !activeSessionId) return model
     const jobs = board.board.list({ parentSessionId: activeSessionId })
     const now = typeof board.board.now === "function" ? board.board.now() : Date.now()
-    const toModel = (job, withActivity) => {
-      const end = Number.isFinite(job.terminalAt) ? job.terminalAt : now
-      const elapsedSeconds = Math.max(0, Math.round((end - Number(job.launchedAt ?? now)) / 1000))
+    const liveOwned = new Set(board.board.snapshot?.().liveOwnedJobIds ?? [])
+    const queuedAttemptIds = new Set(
+      jobs
+        .filter(
+          (job) =>
+            job.launch?.admission === "prepared" &&
+            board.board.getLaunchGate?.(job.id)?.state === "prepared" &&
+            liveOwned.has(job.id)
+        )
+        .map((job) => job.id)
+    )
+    const orphanAttemptIds = new Set(
+      jobs
+        .filter(
+          (job) =>
+            job.launch?.admission === "prepared" &&
+            !queuedAttemptIds.has(job.id) &&
+            !liveOwned.has(job.id)
+        )
+        .map((job) => job.id)
+    )
+    const lanes = projectPiLanes(jobs, { queuedAttemptIds, orphanAttemptIds })
+    for (const lane of lanes) {
+      if (lane.state === "idle" && !retainedTerminalIds.includes(lane.latestJobId)) continue
+      const attemptId = lane.activeAttemptId ?? lane.latestJobId
+      const attempt = jobs.find((job) => job.id === attemptId) ?? jobs.at(-1)
+      if (!attempt) continue
+      const end = Number.isFinite(attempt.terminalAt) ? attempt.terminalAt : now
       const entry = {
-        id: job.id,
-        alias: job.alias,
-        executionState: job.executionState,
-        elapsedSeconds,
+        id: lane.id,
+        alias: lane.name,
+        childName: lane.name,
+        executionState:
+          lane.state === "orphaned"
+            ? "failed"
+            : lane.state === "queued"
+              ? "queued"
+              : lane.executionState,
+        elapsedSeconds: Math.max(0, Math.round((end - Number(attempt.launchedAt ?? now)) / 1000)),
       }
-      if (withActivity) {
-        const activity = board.activityFor?.(job.id, 120)
+      if (lane.state !== "idle") {
+        const activity = board.activityFor?.(attemptId, 120)
         if (activity) entry.activity = activity
-      }
-      return entry
-    }
-    for (const job of jobs) {
-      if (ACTIVE_STATES.has(job.executionState)) {
-        model.active.push({ ...toModel(job, true), pinned: job.id === pinnedJobId })
-      } else if (retainedTerminalIds.includes(job.id)) {
-        model.retained.push(toModel(job, false))
-      }
-    }
-    if (pinnedJobId && pinnedSessionId === activeSessionId) {
-      const pinnedJob = jobs.find((job) => job.id === pinnedJobId) ?? board.board.get(pinnedJobId)
-      if (pinnedJob && pinnedJob.parentSessionId === activeSessionId) {
-        model.pinned = {
-          ...toModel(pinnedJob, false),
-          entries: pinnedTranscriptLines(board, pinnedJob),
-          reason: pinnedTranscriptReason(board, pinnedJob),
-        }
+        model.active.push(entry)
+      } else if (attempt.notificationState === "pending") {
+        const completion = board.completionSummaryFor?.(attemptId)
+        entry.toolName = completion?.toolName
+        entry.finalMessage = completion?.finalMessage ?? attempt.resultSummary
+        model.retained.push(entry)
       }
     }
     return model
@@ -413,7 +675,13 @@ export default function omagentsPiExtension(pi, options = {}) {
       const factory = (tui, theme) => {
         widgetTui = tui
         widgetTheme = theme
-        widgetComponent = createWidgetComponent({ tui, theme, getModel: buildWidgetModel })
+        widgetComponent = createWidgetComponent({
+          tui,
+          theme,
+          getModel: buildWidgetModel,
+          getMaxLines: () => Math.max(4, Math.min(12, tui?.terminal?.rows ?? 12)),
+          onOpenLane: (laneId) => openAgents(sessionCtx ?? statusCtx, laneId),
+        })
         return widgetComponent
       }
       try {
@@ -440,64 +708,106 @@ export default function omagentsPiExtension(pi, options = {}) {
     retainedTerminalIds = []
   }
 
-  function ensureBoard() {
+  function supersededBoardError() {
+    const error = new Error("The Session Board was replaced before initialization completed")
+    error.code = "ERR_PI_SESSION_SUPERSEDED"
+    return error
+  }
+
+  async function ensureBoard(parentSessionId) {
+    const targetSessionId = parentSessionId ?? activeSessionId
+    if (targetSessionId && targetSessionId !== boardSessionId) {
+      const previous = currentBoard
+      const previousPromise = boardPromise
+      currentBoard = undefined
+      boardPromise = undefined
+      boardFailure = undefined
+      boardSessionId = targetSessionId
+      boardGeneration += 1
+      activeSessionId = targetSessionId
+      agentTranscriptCache.clear()
+      agentLaneStatusCache = new Map()
+      observedJobStates = new Map()
+      detachBoardWatchers()
+      teardownWidget()
+      boardDisposePromise = boardDisposePromise
+        .catch(() => {})
+        .then(async () => {
+          if (previous) {
+            await previous.dispose({ interrupt: false })
+          } else if (previousPromise) {
+            const settled = await previousPromise.catch(() => undefined)
+            await settled?.dispose?.({ interrupt: false })
+          }
+        })
+    }
     if (isSubagent) return Promise.resolve(undefined)
-    // A newer durable snapshot is not corrupt and cannot be adopted: the
-    // failure is latched so no later attempt re-reads, rewrites, launches, or
-    // replays anything from it. Ordinary I/O failures stay retryable.
     if (boardFailure) return Promise.reject(unavailableBoardError())
     if (!boardPromise) {
-      boardPromise = createPiBoard({
-        core: coreModule,
-        configDir,
-        runner,
-        hostVersion,
-        supervisorCapabilities: runner.supervisorCapabilities,
-        clock: options.clock,
-        idGenerator: options.idGenerator,
-        // The Board reports internal failures through the same channel as every
-        // other degradation instead of printing them above the TUI.
-        report: (code, message) => note(code, message),
-        onTerminal: (job) => {
-          wake.terminal(job)
-          research?.terminal(job)
-        },
-      })
-        .then((board) => {
-          currentBoard = board
-          attachBoardWatchers(board)
-          if (board.persistence === "isolated") {
-            const reason = board.lockError?.code
-            const message =
-              reason === "ERR_PI_BOARD_RECOVERY_REQUIRED"
-                ? "The profile Board Service needs explicit recovery before it can admit mutations, so this session keeps its jobs in memory instead of writing the shared Board. Jobs still run; run /ps for details, stop every Pi session, run omagents-pi-doctor --repair --yes, and restart Pi."
-                : reason === "ERR_PI_BOARD_IN_MEMORY"
-                  ? "The profile Board Service is not admitting durable operations (another writer or an unresolved state), so this session keeps its jobs in memory instead of writing the shared Board. Jobs still run; run /ps for details."
-                  : `The profile Board Service could not be opened (${board.lockError?.message ?? "unknown failure"}). Jobs still run, but this session keeps them in memory and never writes the profile Board.`
-            note(reason ?? "ERR_PI_BOARD_UNWRITABLE", message, {
-              status: "board: in-memory",
-              detail: { lockPath: board.lockPath, owner: board.owner ?? null },
-            })
-          }
-          syncWidget()
-          return board
+      const requestedSessionId = boardSessionId ?? targetSessionId
+      const generation = boardGeneration
+      const disposeBeforeOpen = boardDisposePromise
+      boardPromise = (async () => {
+        await disposeBeforeOpen.catch(() => {})
+        if (generation !== boardGeneration || requestedSessionId !== boardSessionId) {
+          throw supersededBoardError()
+        }
+        const board = await createPiBoard({
+          core: coreModule,
+          configDir,
+          parentSessionId: requestedSessionId,
+          runner,
+          hostVersion,
+          supervisorCapabilities: runner.supervisorCapabilities,
+          clock: options.clock,
+          idGenerator: options.idGenerator,
+          report: (code, message) => note(code, message),
+          onTerminal: (job) => {
+            wake.terminal(job)
+            research?.terminal(job)
+          },
         })
-        .catch((error) => {
+        if (generation !== boardGeneration || requestedSessionId !== boardSessionId) {
+          await board.dispose({ interrupt: false })
+          throw supersededBoardError()
+        }
+        research?.attachBoard?.(board)
+        currentBoard = board
+        attachBoardWatchers(board)
+        if (board.persistence === "isolated") {
+          const reason = board.lockError?.code
+          const message =
+            reason === "ERR_PI_SESSION_READ_ONLY"
+              ? "This Session Board is read-only because another live Pi process owns its session.lock. Native work continues, but this process cannot launch, cancel, or continue lanes; use the owning Pi session or /ps for details."
+              : reason === "ERR_PI_SESSION_EPHEMERAL"
+                ? "The Session Board is memory-only because its private directory is unavailable. Native work continues, but durable continuation and restart recovery are unavailable; run /ps for details."
+                : `The Session Board could not be opened (${board.lockError?.message ?? "unknown failure"}). Native work continues, but this process uses an isolated in-memory Board and cannot provide durable continuation.`
+          note(reason ?? "ERR_PI_BOARD_UNWRITABLE", message, {
+            status: "board: in-memory",
+            detail: { lockPath: board.lockPath, owner: board.owner ?? null },
+          })
+        }
+        syncWidget()
+        return board
+      })().catch((error) => {
+        if (generation === boardGeneration && requestedSessionId === boardSessionId) {
           boardPromise = undefined
-          if (coreModule.isUnsupportedJobSnapshotVersionError?.(error)) {
-            const described = coreModule.describeUnsupportedJobSnapshot(error)
-            boardFailure = {
-              ...described,
-              capabilities: capabilitiesFor({ status: "unsupported" }),
-            }
-            note("ERR_PI_BOARD_UNSUPPORTED_VERSION", described.message, {
-              severity: "error",
-              status: "board: unavailable",
-            })
-            throw unavailableBoardError()
+          boardSessionId = undefined
+        }
+        if (coreModule.isUnsupportedJobSnapshotVersionError?.(error)) {
+          const described = coreModule.describeUnsupportedJobSnapshot(error)
+          boardFailure = {
+            ...described,
+            capabilities: capabilitiesFor({ status: "unsupported" }),
           }
-          throw error
-        })
+          note("ERR_PI_BOARD_UNSUPPORTED_VERSION", described.message, {
+            severity: "error",
+            status: "board: unavailable",
+          })
+          throw unavailableBoardError()
+        }
+        throw error
+      })
     }
     return boardPromise
   }
@@ -674,7 +984,7 @@ export default function omagentsPiExtension(pi, options = {}) {
     }
     if (!isSubagent) {
       try {
-        await ensureBoard()
+        await ensureBoard(currentSessionId(ctx))
         syncWidget(ctx)
       } catch (error) {
         reportBoardFailure(error)
@@ -722,7 +1032,7 @@ export default function omagentsPiExtension(pi, options = {}) {
 
     if (!isSubagent) {
       try {
-        const board = await ensureBoard()
+        const board = await ensureBoard(currentSessionId(ctx))
         capabilities = board?.capabilities ?? capabilities
         const parentSessionId = currentSessionId(ctx)
         if (board && parentSessionId) {
@@ -733,6 +1043,10 @@ export default function omagentsPiExtension(pi, options = {}) {
             boardNote = block.text
             // The complete block is now in the request being assembled.
             await board.markInjected(block.pendingIds)
+            retainedTerminalIds = retainedTerminalIds.filter(
+              (id) => board.board.get(id)?.notificationState === "pending"
+            )
+            syncWidget(ctx)
             wake.delivered(ctx, block.pendingIds)
           }
         }
@@ -786,6 +1100,11 @@ export default function omagentsPiExtension(pi, options = {}) {
       syncWidget(ctx)
       wake.agentStart(ctx)
     })
+    pi.on("turn_start", (_event, ctx) => {
+      if (ctx?.ui) sessionCtx = ctx
+      clearRetainedTerminals()
+      syncWidget(ctx)
+    })
     pi.on("agent_settled", async (_event, ctx) => wake.agentSettled(_event, ctx))
 
     registerPiTools(pi, {
@@ -799,11 +1118,12 @@ export default function omagentsPiExtension(pi, options = {}) {
 
     if (typeof pi.registerCommand === "function") {
       pi.registerCommand("ps", {
-        description: "Show the background Job Board, pin a job, or open its transcript history",
+        description:
+          "Show the background Job Board, open a lane detail, or read its transcript history",
         handler: async (args, ctx) => {
           let board
           try {
-            board = await ensureBoard()
+            board = await ensureBoard(currentSessionId(ctx))
           } catch (error) {
             ctx?.ui?.notify?.(
               `Job Board unavailable: ${
@@ -827,7 +1147,7 @@ export default function omagentsPiExtension(pi, options = {}) {
                 text = await board.snapshotText(parentSessionId)
                 if (board.persistence === "isolated") {
                   text +=
-                    "\n\nIn-memory Job Board: the profile Board Service is unavailable or not admitting mutations, so these jobs are not persisted; see the persistence capability health below."
+                    "\n\nSession Board degraded: this Session is read-only or memory-only, so jobs may not be durable or continuable; see the persistence capability health below."
                 }
               }
             } catch (error) {
@@ -847,133 +1167,193 @@ export default function omagentsPiExtension(pi, options = {}) {
               ctx?.ui?.notify?.(`Unknown job: ${tokens[0]}`, "warning")
               return
             }
-            const alias = resolved.dto.alias
-            const id = resolved.dto.id
-            if (pinnedJobId === id && pinnedSessionId === parentSessionId) {
-              pinnedJobId = undefined
-              pinnedSessionId = undefined
-              pinnedCache = { jobId: undefined, lines: [], reason: undefined }
-              syncWidget(ctx)
-              ctx?.ui?.notify?.(`Unpinned ${alias}.`, "info")
-              return
-            }
-            pinnedJobId = id
-            pinnedSessionId = parentSessionId
-            pinnedCache = { jobId: id, lines: [], reason: undefined }
-            await refreshPinnedCache(board)
-            if (canUseUi(ctx, "setWidget")) {
-              syncWidget(ctx)
-              ctx?.ui?.notify?.(
-                `Pinned ${alias}. Expanded live transcript is shown above the editor; run /ps ${alias} to unpin.`,
-                "info"
-              )
-            } else {
-              const result = await board.readTranscript(resolved.job, resolved.invocation, {
-                tail: 50,
-              })
-              if (!result?.available) {
-                ctx?.ui?.notify?.(
-                  `No transcript available for ${alias} (${id}): ${
-                    result?.reason ?? "unavailable"
-                  }`,
-                  "info"
-                )
-              } else {
-                const text = boundedPlainText(transcriptLinesFor(result), {
-                  maxLines: 50,
-                  maxBytes: 8192,
-                })
-                ctx?.ui?.notify?.(
-                  `${alias} (${id}) ${resolved.job.executionState}\n${text || "(no transcript entries)"}`,
-                  "info"
-                )
-              }
-            }
+            const laneId = safeLaneRootId(board, resolved.job)
+            await openAgents(ctx, laneId)
             return
           }
           if (tokens.length === 2 && tokens[0] === "history") {
-            const resolved = await resolveJobRef(board, parentSessionId, tokens[1])
-            if (!resolved) {
-              ctx?.ui?.notify?.(`Unknown job: ${tokens[1]}`, "warning")
+            if (openHistory && canUseUi(ctx, "custom")) {
+              ctx?.ui?.notify?.("An agent panel is already open.", "info")
               return
             }
-            if (canUseUi(ctx, "custom")) {
-              const job = resolved.job
+            const token = { pending: true }
+            openHistory = token
+            try {
+              const resolved = await resolveJobRef(board, parentSessionId, tokens[1])
+              if (!resolved) {
+                ctx?.ui?.notify?.(`Unknown job: ${tokens[1]}`, "warning")
+                return
+              }
+              let job = resolved.job
+              if (resolved.lane?.kind === "lane") {
+                const attempts = resolved.lane.attempts ?? []
+                job =
+                  attempts
+                    .filter(
+                      (attempt) =>
+                        attempt.launch?.admission !== "prepared" &&
+                        (attempt.executionState === "running" ||
+                          attempt.executionState === "cancelling")
+                    )
+                    .at(-1) ??
+                  attempts.filter((attempt) => attempt.launch?.admission !== "prepared").at(-1) ??
+                  resolved.lane.latest
+              }
+              const dto = publicJobFor(coreModule, resolved.invocation, job) ?? resolved.dto
               const invocation = resolved.invocation
-              let lines = transcriptLinesFor(
-                await board.readTranscript(job, invocation, { all: true })
-              )
-              if (lines.length === 0) {
-                const fallback = await board.readTranscript(job, invocation, { all: true })
-                lines = fallback?.available
-                  ? ["(no transcript entries)"]
-                  : [`No transcript available: ${fallback?.reason ?? "unavailable"}`]
-              }
-              const title = `${resolved.dto.alias} ${resolved.job.executionState} · transcript`
-              const promise = ctx.ui.custom(
-                (tui, theme, keybindings, done) => {
-                  const component = createHistoryComponent({
-                    tui,
-                    theme,
-                    keybindings,
-                    done,
-                    title,
-                    getLines: () => lines,
-                    subscribe: (listener) => {
-                      const refresh = async () => {
-                        try {
-                          const result = await board.readTranscript(job, invocation, {
-                            all: true,
-                          })
-                          if (result?.available) lines = transcriptLinesFor(result)
-                        } catch {
-                          // Keep the last readable transcript on refresh failure.
+              const displayState =
+                job.launch?.admission === "prepared" && job.executionState === "running"
+                  ? "queued"
+                  : job.executionState
+              if (canUseUi(ctx, "custom")) {
+                const result = await board.readTranscript(job, invocation, { all: true })
+                let lines = transcriptLinesFor(result)
+                if (lines.length === 0) {
+                  lines = result?.available
+                    ? ["(no transcript entries)"]
+                    : [`No transcript available: ${result?.reason ?? "unavailable"}`]
+                }
+                const title = `${dto.alias} ${displayState} · transcript`
+                const promise = ctx.ui.custom(
+                  (tui, theme, keybindings, done) => {
+                    const component = createHistoryComponent({
+                      tui,
+                      theme,
+                      keybindings,
+                      done,
+                      title,
+                      getLines: () => lines,
+                      subscribe: (listener) => {
+                        const refresh = async () => {
+                          try {
+                            const next = await board.readTranscript(job, invocation, { all: true })
+                            if (next?.available) lines = transcriptLinesFor(next)
+                          } catch {
+                            // Keep the last readable transcript on refresh failure.
+                          }
+                          listener?.()
                         }
-                        listener?.()
-                      }
-                      const offActivity = board.subscribeActivity?.(refresh) ?? (() => {})
-                      let offHandle
-                      try {
-                        offHandle = board.liveTranscript?.(job.id)?.subscribe(refresh)
-                      } catch {
-                        offHandle = undefined
-                      }
-                      return () => {
-                        offActivity?.()
-                        offHandle?.()
-                      }
+                        const offActivity = board.subscribeActivity?.(refresh) ?? (() => {})
+                        let offHandle
+                        try {
+                          offHandle = board.liveTranscript?.(job.id)?.subscribe(refresh)
+                        } catch {
+                          offHandle = undefined
+                        }
+                        return () => {
+                          offActivity?.()
+                          offHandle?.()
+                        }
+                      },
+                    })
+                    Object.assign(token, { component, done })
+                    return component
+                  },
+                  {
+                    overlay: true,
+                    overlayOptions: {
+                      width: "100%",
+                      maxHeight: "88%",
+                      anchor: "center",
+                      margin: 0,
                     },
-                  })
-                  openHistory = { component, done }
-                  return component
-                },
-                { overlay: true }
-              )
-              try {
+                  }
+                )
                 await promise
-              } finally {
-                openHistory = undefined
+                return
               }
-              return
+              const laneId = safeLaneRootId(board, resolved.job)
+              const model = agentsModel(laneId)
+              const lane = model.lanes.find((entry) => entry.id === model.selectedLaneId)
+              if (lane && typeof board.detailsText === "function") {
+                ctx?.ui?.notify?.(
+                  await board.detailsText(
+                    { lane: { ...lane, selectedAttemptId: job.id } },
+                    parentSessionId
+                  ),
+                  "info"
+                )
+              } else {
+                ctx?.ui?.notify?.(`${dto.alias} · transcript unavailable`, "info")
+              }
+            } catch (error) {
+              const message =
+                typeof coreModule.sanitizePublicText === "function"
+                  ? coreModule.sanitizePublicText(error.message)
+                  : error.message
+              ctx?.ui?.notify?.(`Transcript unavailable: ${message}`, "warning")
+            } finally {
+              if (openHistory === token) openHistory = undefined
             }
-            const result = await board.readTranscript(resolved.job, resolved.invocation, {
-              all: true,
-            })
-            const lines = result?.available
-              ? transcriptLinesFor(result)
-              : [`No transcript available: ${result?.reason ?? "unavailable"}`]
-            ctx?.ui?.notify?.(
-              `${resolved.dto.alias} (${resolved.dto.id}) ${
-                resolved.job.executionState
-              }\n${boundedPlainText(lines)}`,
-              "info"
-            )
             return
           }
-          ctx?.ui?.notify?.("Usage: /ps | /ps <jobRef> | /ps history <jobRef>", "warning")
+          ctx?.ui?.notify?.("Usage: /ps | /ps <job-id> | /ps history <job-id>", "warning")
         },
       })
     }
+  }
+
+  if (!isSubagent) {
+    pi.registerCommand("send", {
+      description: "Send a follow-up to a background subagent: /send <job-id> <message>",
+      handler: async (args, ctx) => {
+        const [reference, ...messageParts] = String(args ?? "")
+          .trim()
+          .split(/\s+/)
+        if (!reference || messageParts.length === 0) {
+          ctx?.ui?.notify?.("Usage: /send <job-id> <message>", "warning")
+          return
+        }
+        try {
+          const board = await ensureBoard(currentSessionId(ctx))
+          const parentSessionId = currentSessionId(ctx)
+          if (!parentSessionId) {
+            ctx?.ui?.notify?.(
+              "Cannot send a follow-up before the Pi session is initialized.",
+              "warning"
+            )
+            return
+          }
+          const result = await board.sendMessage({
+            parentSessionId,
+            reference,
+            message: messageParts.join(" "),
+            cwd: ctx?.cwd,
+            model: ctx?.model,
+            thinking: ctx?.thinkingLevel,
+          })
+          if (result.delivery === "failed" || result.job.executionState === "failed") {
+            const failure = result.job.error?.message ?? "the follow-up could not start"
+            const message =
+              typeof coreModule.sanitizePublicText === "function"
+                ? coreModule.sanitizePublicText(failure)
+                : failure
+            ctx?.ui?.notify?.(`Follow-up failed: ${message}`, "warning")
+            return
+          }
+          ctx?.ui?.notify?.(
+            `Accepted ${result.job.childName ?? result.job.alias}: ${result.delivery}.`,
+            "info"
+          )
+        } catch (error) {
+          const message =
+            typeof coreModule.sanitizePublicText === "function"
+              ? coreModule.sanitizePublicText(error.message)
+              : error.message
+          ctx?.ui?.notify?.(message, "warning")
+        }
+      },
+    })
+  }
+
+  if (!isSubagent) {
+    pi.registerCommand("agents", {
+      description: "Inspect background subagents and open a lane's live transcript",
+      handler: async (args, ctx) => {
+        const reference = String(args ?? "").trim()
+        await openAgents(ctx, reference || undefined)
+      },
+    })
   }
 
   pi.on("session_shutdown", async (event) => {
@@ -999,13 +1379,23 @@ export default function omagentsPiExtension(pi, options = {}) {
     const pending = boardPromise
     boardPromise = undefined
     currentBoard = undefined
+    boardSessionId = undefined
+    boardGeneration += 1
+    boardFailure = undefined
+    activeSessionId = undefined
+    await boardDisposePromise.catch(() => {})
     try {
       await (await pending)?.dispose?.()
     } catch (error) {
-      note("ERR_PI_BOARD_DISPOSAL", `Job Board disposal failed: ${error.message}`)
+      if (error?.code !== "ERR_PI_SESSION_SUPERSEDED") {
+        note("ERR_PI_BOARD_DISPOSAL", `Job Board disposal failed: ${error.message}`)
+      }
     }
     observedJobStates.clear()
     retainedTerminalIds = []
+    agentLaneStatusCache = new Map()
+    agentLaneStatusGeneration += 1
+    agentTranscriptCache.clear()
     syncStatus()
   })
 }

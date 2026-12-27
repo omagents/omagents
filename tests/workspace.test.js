@@ -40,10 +40,11 @@ test("OpenCode depends on Core and Core bundles pinned Superpowers assets", () =
   assert.ok(corePackage.bundledDependencies.includes("superpowers"))
 })
 
-test("Core exposes durable Board primitives without new storage internals", () => {
+test("Core exposes Board and event primitives without storage internals", () => {
   const functions = [
     "JobBoard",
-    "JsonJobStore",
+    "createArtifactStore",
+    "artifactIdFor",
     "canonicalJson",
     "normalizeEventError",
     "buildSemanticPayload",
@@ -68,8 +69,11 @@ test("Core exposes durable Board primitives without new storage internals", () =
     "validateJobSnapshot",
     "createJobRecord",
     "createParentProtocolRecord",
+    "JsonJobStore",
+    "createBoardServiceClient",
+    "acquireProfileOwnership",
   ]) {
-    assert.equal(name in core, false, `${name} must remain internal`)
+    assert.equal(name in core, false, `${name} must remain internal or removed`)
   }
 })
 

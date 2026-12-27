@@ -28,7 +28,7 @@ export const DSH_SUPERPOWERS_TOOL_MAPPING = `**Tool Mapping for DeepSeek Harness
 When Superpowers skills request actions, use these native DSH equivalents:
 - Ask a structured question → \`ask_user_question\` when available; otherwise ask one focused question in chat.
 - Create or update todos (including older TodoWrite references) → \`todo_write\`.
-- \`Subagent (general-purpose):\` or any implementer/reviewer/research delegation → native \`subagent\` with \`description\` and a self-contained \`prompt\`. DSH 0.3 has no \`cwd\` argument: a child starts in the caller's workspace directory, so name absolute paths inside the prompt. DSH starts it asynchronously and returns its activation; do not add another host's launch arguments.
+- \`Subagent (general-purpose):\` or any implementer/reviewer/research delegation → native \`subagent\` with \`description\` and a self-contained \`prompt\`. Use \`subagent_fork\` when the parent's completed turns are useful. Continue a lane with \`send_message\`; it wakes an idle child or delivers at the running child's next step. DSH 0.3 has no \`cwd\` argument: a child starts in the caller's workspace directory, so name absolute paths inside the prompt. DSH starts it asynchronously and returns its activation; do not add another host's launch arguments.
 - Invoke a skill, including \`superpowers:<name>\` notation → native \`skill\` with the exact unqualified catalog \`name\`. DSH publishes the session catalog automatically; do not load \`using-superpowers\` again.
 - Read files → \`read\`.
 - Create or overwrite files → \`write\`; targeted literal changes → \`edit\`; multi-file or separated changes → \`apply_patch\`.
@@ -70,12 +70,12 @@ const DSH_LOOP_ENGINE = path.join(getCorePaths().skillsDir, "_shared", "scripts"
 const DSH_BASE_PYTHON = getVenvPython(AGENT_VENV)
 
 export const DSH_STATE_PRESERVATION_NOTE = `## OmAgents State Preservation
-This operational context is regenerated from durable state for model requests, including after compaction; compacted conversation history is not its only copy.
+This operational context is regenerated from current runtime state for model requests, including after compaction; compacted conversation history is not its only copy.
 If you were processing a loop_engine task queue, run:
   ${DSH_BASE_PYTHON} ${DSH_LOOP_ENGINE} status <skill>
   ${DSH_BASE_PYTHON} ${DSH_LOOP_ENGINE} next <skill>
 to resume where you left off.
-If you had delegated jobs running, use parallel_status to inspect their durable state without changing their notification state.`
+If you had delegated jobs running, use parallel_status to inspect their current state without changing their notification state.`
 
 /** Build a fresh required runtime snapshot; no compactable message history is consulted. */
 export function buildDshStatePreservationContext(

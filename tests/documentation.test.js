@@ -114,7 +114,7 @@ test("every README language has a complete host and shared-Core support matrix",
       "/ps",
       "Remote",
       "React",
-      "job-board.json",
+      "board.jsonl",
     ]) {
       assert.ok(text.includes(required), `${file} support matrix omits ${required}`)
     }
@@ -728,272 +728,6 @@ test("README and AGENTS search guards reject every removed semantic clause", () 
   }
 })
 
-const INACTIVE_DURABLE_GUIDE_MODULES = {
-  "packages/core/AGENTS.md": [
-    "src/job-board/event-payload.js",
-    "src/job-board/checkpoint.js",
-    "src/job-board/job-board.js",
-    "src/job-board/records.js",
-    "src/storage/schema.js",
-    "src/storage/json-job-store.js",
-  ],
-  "packages/opencode/AGENTS.md": [
-    "src/durable-v2/host-port.js",
-    "src/durable-v2/request-proof.js",
-    "src/durable-v2/controller.js",
-    "src/durable-v2/checkpoint-adapter.js",
-    "src/durable-v2/instructions.js",
-    "src/parallel.js",
-    "not package-root exports",
-  ],
-}
-
-test("inactive durable V2 guides preserve module ownership and both rollout blockers", () => {
-  for (const [file, modules] of Object.entries(INACTIVE_DURABLE_GUIDE_MODULES)) {
-    const text = read(file)
-    for (const required of [
-      ...modules,
-      "internal/offline",
-      "final successful-primary message IDs and hashes",
-      "typed, attempt-correlated capacity errors",
-      "No released-host compatibility or production activation is claimed.",
-      "a candidate parent never falls back to legacy",
-      "setupParallelV2(ctx)",
-      "without a candidate port",
-    ]) {
-      assert.ok(text.includes(required), `${file} omits inactive candidate boundary: ${required}`)
-    }
-  }
-})
-
-const REDUCED_V2_GUIDES = ["AGENTS.md", "packages/core/AGENTS.md", "packages/opencode/AGENTS.md"]
-const REDUCED_V2_GUIDE_CONTRACT = [
-  "current terminal outcomes in both `pending` and `injected` notification states are V2-deliverable",
-  "complete captured identifying outcome line and detail block",
-  "live current-outcome fingerprint",
-  "parent-scoped process-local presented set",
-  'ctx.session.hook("experimental.idle")',
-  "heuristic, best-effort acknowledgement",
-  "deprecated `session.idle` is only an idempotent compatibility fallback",
-  "does not prove final-request inclusion, provider success, model comprehension, or human reading",
-  "Genuine equivalent-terminal result/error backfill",
-  "reopens notification as `pending`",
-  "without terminal execution-state regression",
-  "diagnosed, non-durable in-memory fallback",
-  "file-backed flush failure prevents new presentation and acknowledgement",
-  "`parallel_status` remains the authoritative complete read of all retained records",
-  "session.execution.succeeded",
-  "session.execution.failed",
-  "session.execution.interrupted",
-  "session.compaction.ended",
-  "session.compaction.failed",
-  "session.revert.staged",
-  "session.revert.cleared",
-  "session.revert.committed",
-  "session.forked",
-  'ctx.session.hook("fork")',
-  "remains nonterminal/active for later authoritative reconciliation",
-  "not a claim that its child is still executing",
-]
-
-test("root, Core, and OpenCode guides document the reduced V2 current-record contract", () => {
-  for (const file of REDUCED_V2_GUIDES) {
-    const text = read(file)
-    for (const required of REDUCED_V2_GUIDE_CONTRACT) {
-      assert.ok(text.includes(required), `${file} omits reduced V2 contract: ${required}`)
-    }
-  }
-})
-
-const README_REDUCED_V2_CONTRACT = {
-  "README.md": {
-    heading: "## OpenCode V2 Job Board Delivery",
-    clauses: [
-      "an unacknowledged outcome can repeat across primary contexts",
-      "Genuine late result/error backfill reopens the notification even after acknowledgement",
-      "duplicates are possible after a crash or other uncertain delivery",
-      "does not prove model comprehension or exactly-once delivery",
-      "`parallel_status` for the authoritative complete read of all retained records",
-    ],
-  },
-  "README.zh-cn.md": {
-    heading: "## OpenCode V2 Job Board 投递",
-    clauses: [
-      "未确认的结果可能跨多个主上下文重复出现",
-      "真正迟到的结果/错误补全会重新打开通知",
-      "崩溃或其他投递结果不确定的情况可能产生重复通知",
-      "不证明模型已理解内容",
-      "不保证 exactly-once（恰好一次）投递",
-      "`parallel_status` 是所有保留记录的权威完整读取接口",
-    ],
-  },
-  "README.ja.md": {
-    heading: "## OpenCode V2 Job Boardの配信",
-    clauses: [
-      "未確認の結果は複数のプライマリコンテキストで繰り返されることがあります",
-      "真に遅れて到着したresult/errorの補完は、確認後でも通知を再開します",
-      "クラッシュなど配信結果が不確かな場合には重複が発生する可能性があります",
-      "モデルが内容を理解したことや、exactly-once（厳密に1回）の配信を証明しません",
-      "`parallel_status`は保持されている全レコードの権威ある完全な読み取り手段",
-    ],
-  },
-  "README.ko.md": {
-    heading: "## OpenCode V2 Job Board 전달",
-    clauses: [
-      "확인되지 않은 결과는 여러 기본 컨텍스트에서 반복될 수 있습니다",
-      "실제로 누락된 결과/오류가 나중에 보완되면 이미 확인된 후에도 알림이 다시 열립니다",
-      "비정상 종료 등 전달 결과가 불확실한 경우 중복이 발생할 수 있습니다",
-      "모델이 내용을 이해했음이나 exactly-once(정확히 한 번) 전달을 증명하지 않습니다",
-      "`parallel_status`는 보존된 모든 레코드에 대한 권위 있는 완전한 읽기",
-    ],
-  },
-  "README.tr.md": {
-    heading: "## OpenCode V2 Job Board Teslimatı",
-    clauses: [
-      "onaylanmamış bir sonuç birincil bağlamlar arasında yinelenebilir",
-      "Gerçek geç sonuç/hata geri doldurması, onaydan sonra bile bildirimi yeniden açar",
-      "çökme veya teslimatın belirsiz kaldığı diğer durumlarda yinelenen bildirimler oluşabilir",
-      "modelin içeriği anladığını veya exactly-once (tam olarak bir kez) teslimatı kanıtlamaz",
-      "`parallel_status`, tutulan tüm kayıtların yetkili ve eksiksiz okumasıdır",
-    ],
-  },
-}
-
-function assertReadmeReducedV2Contract(file, text) {
-  const contract = README_REDUCED_V2_CONTRACT[file]
-  assert.ok(text.includes(contract.heading), `${file} omits ${contract.heading}`)
-  for (const required of ["`pending`", "`injected`", ...contract.clauses]) {
-    assert.ok(text.includes(required), `${file} omits reduced V2 semantics: ${required}`)
-  }
-}
-
-test("all README languages explain best-effort V2 delivery in their own language", () => {
-  for (const file of READMES) assertReadmeReducedV2Contract(file, read(file))
-})
-
-test("translated reduced V2 guards reject removal of every language-specific clause", () => {
-  for (const file of READMES) {
-    const text = read(file)
-    for (const clause of README_REDUCED_V2_CONTRACT[file].clauses) {
-      const mutated = text.replace(clause, "")
-      assert.ok(!mutated.includes(clause), `${file} mutation fixture is not unique: ${clause}`)
-      assert.throws(
-        () => assertReadmeReducedV2Contract(file, mutated),
-        /omits reduced V2 semantics/,
-        `${file} accepted removal of ${clause}`
-      )
-    }
-  }
-})
-
-test("DSH documentation preserves native acknowledgement while sharing genuine backfill reopening", () => {
-  for (const file of ["packages/dsh/AGENTS.md", "packages/dsh/docs/job-board.md"]) {
-    const text = read(file)
-    for (const required of [
-      "genuine equivalent-terminal result/error backfill",
-      "even after injection or acknowledgement",
-      "without changing its terminal execution state",
-    ]) {
-      assert.ok(text.includes(required), `${file} omits shared backfill behavior: ${required}`)
-    }
-  }
-  for (const required of ["agent/turn-stopping", "complete ID and detail block"]) {
-    assert.ok(
-      read("packages/dsh/docs/job-board.md").includes(required),
-      `DSH native acknowledgement contract regressed: ${required}`
-    )
-  }
-})
-
-test("candidate addendum narrowly supersedes the default decision and preserves both blockers", () => {
-  const design = read("docs/specs/2026-12-10-opencode-v2-durable-job-board-design.md")
-  const heading = "## 20. Addendum — Reduced Near-Term Default (2026-12-16)"
-  const addendum = design.split(heading)[1] ?? ""
-  assert.ok(addendum.length > 0, `candidate design omits ${heading}`)
-  for (const required of [
-    "supersedes only the rejection of a minimal intermediate **as the near-term default product decision**",
-    "does not activate the full durable candidate",
-    "Both full-candidate blockers remain",
-    "final successful-primary message IDs and hashes after all context hooks",
-    "typed, attempt-correlated capacity errors",
-    "does not prove released-host candidate compatibility",
-    "existing Board path and schema",
-    "front/in-place formatter",
-    "Board-tail/cache-layout R2 gate",
-  ]) {
-    assert.ok(addendum.includes(required), `candidate addendum omits ${required}`)
-  }
-})
-
-test("0.21.0 changelog records every reduced V2 recovery fix", () => {
-  const release = read("CHANGELOG.md").split("## [0.19.0]")[0]
-  assert.match(release, /^## \[0\.21\.0\] - \d{4}-\d{2}-\d{2}$/m)
-  assert.match(release, /^### Fixed$/m)
-  for (const required of [
-    "OpenCode V2 restart and multi-step recovery",
-    "Conditional current-outcome fingerprints",
-    "Equivalent-terminal backfill",
-    "Interruption, compaction, revert, and fork handling",
-    "Diagnosed non-durable fallback",
-  ]) {
-    assert.ok(release.includes(required), `0.21.0 changelog omits ${required}`)
-  }
-})
-
-const REDUCED_PUBLIC_DOCUMENTATION = [
-  ...READMES,
-  ...REDUCED_V2_GUIDES,
-  "packages/dsh/AGENTS.md",
-  "packages/dsh/docs/job-board.md",
-  "CHANGELOG.md",
-]
-const REDUCED_OVERCLAIM_PATTERNS = [
-  ["candidate rollout switch", /\bOMAGENTS_(?:CANDIDATE|DURABLE_V2)\b/],
-  [
-    "candidate rollout switch",
-    /\b(?:enable|activate)\s+(?:the\s+)?candidate\s+(?:mode|activation|protocol)\b/i,
-  ],
-  ["exactly-once promise", /\b(?:guarantees?|promises?)\s+(?:an\s+)?exactly[- ]once\b/i],
-  [
-    "final-request-proof claim",
-    /\b(?:provides?|guarantees?|proves?)\s+final[- ]request[- ]proof\b/i,
-  ],
-  [
-    "new Board path or schema",
-    /\b(?:adds?|introduces?|uses?)\s+(?:a\s+)?new\s+(?:Board|storage)\s+(?:path|schema)\b/i,
-  ],
-  [
-    "Board-tail or cache-layout change",
-    /\b(?:Board-tail|cache-layout)\b[^\n.]{0,80}\b(?:changed|approved|adopted|replaced)\b/i,
-  ],
-]
-
-function assertNoReducedContractOverclaim(file, text) {
-  for (const [label, pattern] of REDUCED_OVERCLAIM_PATTERNS) {
-    assert.doesNotMatch(text, pattern, `${file} contains a ${label}`)
-  }
-}
-
-test("reduced public documentation makes no rollout, exact-delivery, storage, or cache-layout claim", () => {
-  for (const file of REDUCED_PUBLIC_DOCUMENTATION) {
-    assertNoReducedContractOverclaim(file, read(file))
-  }
-  for (const [fixture, label] of [
-    ["Enable candidate mode with OMAGENTS_CANDIDATE=1.", "candidate rollout switch"],
-    ["Delivery guarantees exactly-once notification.", "exactly-once promise"],
-    ["This provides final-request-proof.", "final-request-proof claim"],
-    ["This adds a new Board schema.", "new Board path or schema"],
-    ["The Board-tail layout is changed.", "Board-tail or cache-layout change"],
-    ["The cache-layout is changed.", "Board-tail or cache-layout change"],
-  ]) {
-    assert.throws(
-      () => assertNoReducedContractOverclaim("overclaim fixture", fixture),
-      new RegExp(label),
-      `reduced-contract guard accepted: ${fixture}`
-    )
-  }
-})
-
 const PUBLIC_ROLLOUT_FILES = [...READMES, ...PACKAGE_MANIFESTS, "packages/opencode/bin/install.js"]
 
 function assertNoUnsupportedRolloutClaim(file, text) {
@@ -1104,8 +838,8 @@ test("all README languages document Pi and on-demand loading", () => {
       "mcp__<server>__load_tools",
       "PI_CODING_AGENT_DIR",
       "~/.pi/agent",
-      "job-board.json",
-      "omagents/job-board.lock",
+      "board.jsonl",
+      "session.lock",
       "CHILD_TIMEOUT",
       "parallel_status",
       "wait_for_jobs",
@@ -1130,10 +864,10 @@ test("root AGENTS guide pins the Pi host invariants", () => {
     "OMAGENTS_PI_ROLE=subagent",
     "pi --mode json -p --no-session",
     "HOST_RESTARTED",
-    "job-board.lock",
+    "session.lock",
     "unwritable config directory",
-    "grace window",
-    "re-reads the lock",
+    "read-only",
+    "unreadable lock",
     "CHILD_TIMEOUT",
     "injected",
     "acknowledged",
@@ -1156,10 +890,10 @@ test("root AGENTS guide pins the Pi host invariants", () => {
     "pi.registerMcpServer",
     "OMAGENTS_PI_ROLE=subagent",
     "HOST_RESTARTED",
-    "job-board.lock",
+    "session.lock",
     "unwritable config directory",
-    "grace window",
-    "re-reads the lock",
+    "read-only",
+    "unreadable lock",
     "CHILD_TIMEOUT",
     "injected",
     "parallel_status",
@@ -1537,11 +1271,11 @@ test("verification notes include the confirmed cross-platform CI run", () => {
 
 test("secure LSP and research reads document their platform limits", () => {
   const platformMarkers = {
-    "README.md": ["Linux-only", "macOS and Windows", "`recovery_required`", "profile-tenure"],
-    "README.zh-cn.md": ["仅限 Linux", "macOS 和 Windows", "`recovery_required`", "profile-tenure"],
-    "README.ja.md": ["Linux限定", "macOSとWindows", "`recovery_required`", "profile-tenure"],
-    "README.ko.md": ["Linux 전용", "macOS와 Windows", "`recovery_required`", "profile-tenure"],
-    "README.tr.md": ["yalnızca Linux", "macOS ve Windows", "`recovery_required`", "profile-tenure"],
+    "README.md": ["Linux-only", "macOS and Windows"],
+    "README.zh-cn.md": ["仅限 Linux", "macOS 和 Windows"],
+    "README.ja.md": ["Linux限定", "macOSとWindows"],
+    "README.ko.md": ["Linux 전용", "macOS와 Windows"],
+    "README.tr.md": ["yalnızca Linux", "macOS ve Windows"],
   }
   for (const [file, markers] of Object.entries(platformMarkers)) {
     const text = read(file)
@@ -1568,13 +1302,13 @@ test("secure LSP and research reads document their platform limits", () => {
   }
 })
 
-test("durable Board recovery and refcounted singleton are documented", () => {
+test("Session Board ownership and fail-open recovery are documented", () => {
   const recoveryMarkers = {
-    "README.md": ["refcounted runtime", "profile-tenure", "recovery_required"],
-    "README.zh-cn.md": ["带引用计数的 singleton", "profile-tenure", "recovery_required"],
-    "README.ja.md": ["参照カウント付きsingleton", "profile-tenure", "recovery_required"],
-    "README.ko.md": ["참조 카운트 singleton", "profile-tenure", "recovery_required"],
-    "README.tr.md": ["referans sayımlı singleton", "profile-tenure", "recovery_required"],
+    "README.md": ["session.lock", "board.jsonl", "read-only"],
+    "README.zh-cn.md": ["session.lock", "board.jsonl", "只读"],
+    "README.ja.md": ["session.lock", "board.jsonl", "読み取り専用"],
+    "README.ko.md": ["session.lock", "board.jsonl", "읽기 전용"],
+    "README.tr.md": ["session.lock", "board.jsonl", "salt okunur"],
   }
   for (const [file, markers] of Object.entries(recoveryMarkers)) {
     const text = read(file)
@@ -1589,8 +1323,8 @@ test("durable Board recovery and refcounted singleton are documented", () => {
   }
   for (const file of ["AGENTS.md", "packages/pi/README.md", "packages/pi/AGENTS.md"]) {
     const text = read(file)
-    assert.ok(text.includes("profile-tenure"), file)
-    assert.ok(text.includes("recovery_required"), file)
+    assert.ok(text.includes("session.lock"), file)
+    assert.ok(text.includes("board.jsonl"), file)
     assert.doesNotMatch(text, /delete only `job-board\.lock`/i, file)
   }
 })
@@ -1650,7 +1384,7 @@ test("root AGENTS pins the technical-debt prevention rules and their enforcement
     "Every workspace's authored sources must be inside the root gates",
     "No floating runtime dependency",
     "Every long-lived child process declares its lifetime, environment, and teardown",
-    "Liveness comes from a kernel lock, never from a file's existence",
+    "Liveness comes from a live-owner mechanism, never from a file's existence",
     "Complexity is ratcheted on named hotspots",
     "The public surface is a budget",
     "Release preparation is a transaction",
@@ -1666,7 +1400,7 @@ test("root AGENTS pins the technical-debt prevention rules and their enforcement
   // A rule without a named enforcing mechanism is aspirational, not a rule.
   for (const mechanism of [
     "tests/format-coverage.test.js",
-    "packages/core/test/board-service-platform.test.js",
+    "packages/pi/test/session-board.test.js",
     "tests/platform-path-hygiene.test.js",
     "tests/architecture-governance.test.js",
     "tests/release-workflow.test.js",

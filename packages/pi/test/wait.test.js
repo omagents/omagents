@@ -207,6 +207,58 @@ test("invalid IDs reject and terminal explicit IDs settle immediately", async ()
   assert.equal(scheduler.pendingCount(), 0)
 })
 
+test("attempt-only waits honor terminal state instead of treating the lane as active", async () => {
+  const adapter = makeAdapter()
+  const scheduler = createScheduler()
+  const root = launch(adapter, "p1", "root")
+  adapter.board.markTerminal(root.id, { state: "completed" })
+  const failed = launch(adapter, "p1", "failed attempt")
+  failed.launch = { schemaVersion: 1, hostAttemptId: "failed-attempt", previousJobId: root.id }
+  adapter.board.markTerminal(failed.id, {
+    state: "failed",
+    error: { code: "BOOM", message: "boom" },
+  })
+  const running = launch(adapter, "p1", "running attempt")
+  running.launch = { schemaVersion: 1, hostAttemptId: "running-attempt", previousJobId: failed.id }
+
+  const terminal = await wait(adapter, { timers: scheduler, jobIds: [failed.id] })
+  assert.equal(terminal.details.reason, "settled")
+  assert.equal(terminal.details.jobs[0].executionState, "failed")
+
+  const pending = wait(adapter, { timers: scheduler, jobIds: [running.id] })
+  await Promise.resolve()
+  adapter.board.markTerminal(running.id, { state: "completed" })
+  const settled = await pending
+  assert.equal(settled.details.reason, "settled")
+  assert.equal(settled.details.jobs[0].executionState, "completed")
+})
+
+test("observed attempts stay bounded without recounting or losing old failures", async () => {
+  const adapter = makeAdapter()
+  const scheduler = createScheduler()
+  const root = launch(adapter, "p1", "failed root")
+  adapter.board.markTerminal(root.id, {
+    state: "failed",
+    error: { code: "ROOT", message: "root failed" },
+  })
+  let previous = root
+  for (let index = 0; index < 135; index += 1) {
+    const attempt = launch(adapter, "p1", `attempt ${index}`)
+    attempt.launch = {
+      schemaVersion: 1,
+      hostAttemptId: `attempt-${index}`,
+      previousJobId: previous.id,
+    }
+    adapter.board.markTerminal(attempt.id, { state: "completed" })
+    previous = attempt
+  }
+  const result = await wait(adapter, { timers: scheduler, jobIds: [root.id] })
+  assert.equal(result.details.observedAttemptCount, 136)
+  assert.equal(result.details.omittedAttemptCount, 104)
+  assert.equal(result.details.jobs.length, 32)
+  assert.ok(result.details.jobs.some((job) => job.alias === root.alias))
+})
+
 test("isolated Boards disclose process-local visibility", async () => {
   const result = await wait(makeAdapter("isolated"), { timers: createScheduler() })
   assert.equal(result.details.persistence, "isolated")

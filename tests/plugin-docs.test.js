@@ -24,10 +24,6 @@ test("V1 system prompt replaces every Superpowers docs root with docs", () => {
       console.log(JSON.stringify(output.system));
     } finally {
       try {
-        const { stopBoardService } = await import("@omagents/core");
-        await stopBoardService({ profileRoot: storage });
-      } catch {}
-      try {
         fs.rmSync(storage, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
       } catch {}
     }

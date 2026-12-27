@@ -1,4 +1,5 @@
 import { truncateUtf8Bytes } from "./transcript.js"
+import { laneRootId, resolveLaneReference } from "./lanes.js"
 
 const ACTIVE = new Set(["running", "cancelling"])
 const FAILED = new Set(["failed", "cancelled", "interrupted"])
@@ -11,6 +12,7 @@ const HEARTBEAT_MS = 15000
 const COALESCE_MS = 500
 const MAX_STATUS_LINES = 10
 const MAX_JOB_ROWS = 8
+const MAX_OBSERVED_ATTEMPTS = 32
 
 function clampTimeout(value) {
   const candidate = Number.isFinite(value) ? value : DEFAULT_TIMEOUT_MS
@@ -28,8 +30,9 @@ function timerApi(timers) {
 }
 
 function formatResult(details, { waiting, elapsedSeconds, timeoutSeconds }) {
-  const active = details.stillRunning.length
-  const terminal = details.jobs.length - active
+  const active = details.activeAttemptCount ?? details.stillRunning.length
+  const observed = details.observedAttemptCount ?? details.jobs.length
+  const terminal = Math.max(0, observed - active)
   const lines = []
 
   if (waiting) {
@@ -37,7 +40,7 @@ function formatResult(details, { waiting, elapsedSeconds, timeoutSeconds }) {
       `${active} active / ${terminal} terminal — ${elapsedSeconds}s of ${timeoutSeconds}s — esc stops waiting, jobs continue`
     )
   } else if (details.reason === "settled") {
-    lines.push(`settled — ${details.jobs.length} selected job(s) are terminal.`)
+    lines.push(`settled — ${observed} selected job(s) are terminal.`)
     lines.push("Result bodies are delivered by the Board note.")
   } else if (details.reason === "timeout") {
     lines.push(`timeout — ${active} job(s) are still running.`)
@@ -96,6 +99,104 @@ function formatResult(details, { waiting, elapsedSeconds, timeoutSeconds }) {
  * Partial results are exclusively for Pi's tool-row renderer; only the final
  * return value becomes a tool result in the model's context.
  */
+
+function compareJobs(left, right) {
+  return Number(left.launchedAt) - Number(right.launchedAt) || left.id.localeCompare(right.id)
+}
+
+function nonTerminal(job) {
+  return (
+    job?.executionState === "running" ||
+    job?.executionState === "cancelling" ||
+    job?.launch?.admission === "prepared"
+  )
+}
+
+function selectWaitJobs({ core, board, parentSessionId, invocation, jobIds }) {
+  const rawJobs = board.board.list({ parentSessionId })
+  const jobsById = new Map(rawJobs.map((job) => [job.id, job]))
+  const laneAttempts = new Map()
+  for (const job of rawJobs) {
+    let rootId
+    try {
+      rootId = laneRootId(job, jobsById)
+    } catch {
+      rootId = job.launch?.previousJobId ?? job.id
+    }
+    const attempts = laneAttempts.get(rootId) ?? []
+    attempts.push(job)
+    laneAttempts.set(rootId, attempts)
+  }
+  for (const attempts of laneAttempts.values()) attempts.sort(compareJobs)
+
+  const laneRoots = new Set()
+  const fixedIds = new Set()
+  const latestByLane = new Map()
+  if (Array.isArray(jobIds)) {
+    for (const reference of jobIds) {
+      let resolved
+      try {
+        resolved = resolveLaneReference(rawJobs, reference)
+      } catch {
+        throw new Error(`Cannot wait for unknown job IDs: ${reference}`)
+      }
+      if (!core.isJobAuthorized(resolved.job, invocation)) {
+        throw new Error(`Cannot wait for unknown job IDs: ${reference}`)
+      }
+      if (resolved.kind === "lane") {
+        laneRoots.add(resolved.root.id)
+        latestByLane.set(resolved.root.id, resolved.latest.id)
+      } else {
+        fixedIds.add(resolved.job.id)
+      }
+    }
+  } else {
+    for (const [rootId, attempts] of laneAttempts) {
+      if (attempts.some(nonTerminal)) {
+        laneRoots.add(rootId)
+        latestByLane.set(rootId, attempts.at(-1).id)
+      }
+    }
+  }
+
+  const activeIds = new Set([...fixedIds].filter((id) => nonTerminal(jobsById.get(id))))
+  const observedIds = new Set(fixedIds)
+  for (const rootId of laneRoots) {
+    const attempts = laneAttempts.get(rootId) ?? []
+    for (const job of attempts) {
+      observedIds.add(job.id)
+      if (nonTerminal(job)) activeIds.add(job.id)
+    }
+  }
+  if (activeIds.size === 0) {
+    for (const id of latestByLane.values()) observedIds.add(id)
+  }
+  const status = core.buildScopedJobStatus(board.board, invocation, { now: board.board.now() })
+  const dtoById = new Map(status.tasks.map((job) => [job.id, job]))
+  const liveOwned = new Set(board.board.snapshot?.().liveOwnedJobIds ?? [])
+  const queuedIds = new Set(
+    rawJobs
+      .filter(
+        (job) =>
+          job.launch?.admission === "prepared" &&
+          board.board.getLaunchGate?.(job.id)?.state === "prepared" &&
+          liveOwned.has(job.id)
+      )
+      .map((job) => job.id)
+  )
+  const stillRunning = [...activeIds].map((id) => dtoById.get(id)?.alias).filter(Boolean)
+  return {
+    status,
+    activeIds: [...activeIds],
+    observedIds: [...observedIds],
+    activeAttemptCount: activeIds.size,
+    observedAttemptCount: observedIds.size,
+    stillRunning,
+    dtoById,
+    queuedIds,
+  }
+}
+
 export async function waitForJobs({
   core,
   board,
@@ -115,27 +216,61 @@ export async function waitForJobs({
 
   const clock = timerApi(timers)
   const timeout = clampTimeout(timeoutMs)
-  const selectedIds = []
   let done = false
-  let finish = () => {}
+  let pendingFinishReason
+  let pendingError
+  let finish = (reason) => {
+    pendingFinishReason = reason
+  }
+  let emit = () => {}
+  let finishWithError = (error) => {
+    pendingError = error
+  }
   let deadline
   let heartbeat
   let coalesce
   let abortHandler
-
-  const readStatus = () =>
-    core.buildScopedJobStatus(board.board, invocation, { now: board.board.now() })
+  let initialized = false
+  let pendingRevision = false
+  let observedIds = new Set()
+  let observedOrder = []
+  let observedTotal = 0
+  const rememberObserved = (ids, byId) => {
+    for (const id of ids) {
+      if (observedIds.has(id)) continue
+      observedIds.add(id)
+      observedOrder.push(id)
+    }
+    while (observedOrder.length > MAX_OBSERVED_ATTEMPTS * 4) {
+      const removable = observedOrder.findIndex((id) => !FAILED.has(byId.get(id)?.executionState))
+      const index = removable < 0 ? 0 : removable
+      const [removed] = observedOrder.splice(index, 1)
+      observedIds.delete(removed)
+    }
+  }
 
   const readDetails = (reason) => {
-    const status = readStatus()
-    const byId = new Map(status.tasks.map((job) => [job.id, job]))
+    const selection = selectWaitJobs({ core, board, parentSessionId, invocation, jobIds })
+    rememberObserved(selection.observedIds, selection.dtoById)
+    observedTotal = Math.max(observedTotal, selection.observedAttemptCount)
+    const ordered = observedOrder.filter((id) => observedIds.has(id))
+    const byId = selection.dtoById
+    const failures = ordered.filter((id) => FAILED.has(byId.get(id)?.executionState))
+    const recentCount = Math.max(
+      0,
+      MAX_OBSERVED_ATTEMPTS - Math.min(MAX_OBSERVED_ATTEMPTS, failures.length)
+    )
+    const recent = recentCount === 0 ? [] : ordered.slice(-recentCount)
+    const ids = [...new Set([...failures.slice(-MAX_OBSERVED_ATTEMPTS), ...recent])].sort(
+      (left, right) => ordered.indexOf(left) - ordered.indexOf(right)
+    )
     let digestBudget = WAIT_DIGEST_DETAILS_MAX_BYTES
-    const jobs = selectedIds.map((id) => {
+    const jobs = ids.slice(-MAX_OBSERVED_ATTEMPTS).map((id) => {
       const job = byId.get(id)
       if (!job) throw new Error(`Selected job is no longer retained: ${id}`)
       const entry = {
         alias: job.alias,
-        executionState: job.executionState,
+        executionState: selection.queuedIds.has(id) ? "queued" : job.executionState,
         elapsedSeconds: job.elapsedSeconds,
       }
       const activity = transcript?.activityFor?.(id)
@@ -150,69 +285,66 @@ export async function waitForJobs({
       }
       return entry
     })
+    const observedAttemptCount = observedTotal
     return {
       reason,
       persistence: board.persistence,
       jobs,
-      stillRunning: jobs.filter((job) => ACTIVE.has(job.executionState)).map((job) => job.alias),
-      pendingOutcomes: status.tasks
+      stillRunning: selection.stillRunning.slice(0, MAX_OBSERVED_ATTEMPTS),
+      activeAttemptCount: selection.activeAttemptCount,
+      observedAttemptCount,
+      omittedAttemptCount: Math.max(0, observedAttemptCount - jobs.length),
+      pendingOutcomes: selection.status.tasks
         .filter((job) => job.notificationState === "pending")
         .map((job) => job.alias),
     }
   }
 
+  const confirmIdle = (reason = "settled") => {
+    const details = readDetails(reason)
+    return details.activeAttemptCount === 0 ? details : undefined
+  }
+
   const onRevision = () => {
     if (done) return
-    const details = readDetails("waiting")
-    if (selectedIds.length > 0 && details.stillRunning.length === 0) {
-      finish("settled")
+    if (!initialized) {
+      pendingRevision = true
       return
     }
-    if (coalesce !== undefined || done) return
-    coalesce = clock.setTimeout(() => {
-      coalesce = undefined
-      if (!done) emit("waiting", true)
-    }, COALESCE_MS)
+    try {
+      const details = readDetails("waiting")
+      if (details.activeAttemptCount === 0) {
+        finish("settled")
+        return
+      }
+      if (coalesce !== undefined || done) return
+      coalesce = clock.setTimeout(() => {
+        coalesce = undefined
+        if (!done) emit("waiting", true)
+      }, COALESCE_MS)
+    } catch (error) {
+      finishWithError(error)
+    }
   }
   const unsubscribe = board.board.subscribe(onRevision)
   const unsubscribeActivity = transcript?.subscribe?.(onRevision) ?? (() => {})
 
-  let emit = () => {}
   try {
-    const initial = readStatus()
-    if (Array.isArray(jobIds)) {
-      const missing = []
-      const seen = new Set()
-      for (const idOrAlias of jobIds) {
-        const job = board.board.get(idOrAlias)
-        // Unknown and invisible identities share exactly one not-found outcome.
-        if (!job || !core.isJobAuthorized(job, invocation)) {
-          missing.push(idOrAlias)
-        } else if (!seen.has(job.id)) {
-          seen.add(job.id)
-          selectedIds.push(job.id)
-        }
-      }
-      if (missing.length > 0) {
-        throw new Error(`Cannot wait for unknown job IDs: ${missing.join(", ")}`)
-      }
-    } else {
-      for (const job of initial.tasks) {
-        if (ACTIVE.has(job.executionState)) selectedIds.push(job.id)
+    const initial = readDetails("waiting")
+    if (initial.activeAttemptCount === 0) {
+      const details = confirmIdle(jobIds === undefined ? "no-active" : "settled")
+      if (details) {
+        const text = formatResult(details, {
+          waiting: false,
+          elapsedSeconds: 0,
+          timeoutSeconds: timeout / 1000,
+        })
+        onUpdate?.({ content: [{ type: "text", text }], details })
+        return { text, details }
       }
     }
 
-    if (selectedIds.length === 0 || readDetails("waiting").stillRunning.length === 0) {
-      const details = readDetails(selectedIds.length === 0 ? "no-active" : "settled")
-      const text = formatResult(details, {
-        waiting: false,
-        elapsedSeconds: 0,
-        timeoutSeconds: timeout / 1000,
-      })
-      onUpdate?.({ content: [{ type: "text", text }], details })
-      return { text, details }
-    }
-
+    initialized = true
     if (signal?.aborted) {
       const details = readDetails("aborted")
       const text = formatResult(details, {
@@ -224,7 +356,7 @@ export async function waitForJobs({
       return { text, details }
     }
 
-    return await new Promise((resolve) => {
+    return await new Promise((resolve, reject) => {
       const startedAt = clock.now()
       let lastText
 
@@ -248,16 +380,32 @@ export async function waitForJobs({
         done = true
         resolve(emit(reason, false))
       }
+      finishWithError = (error) => {
+        if (done) return
+        done = true
+        reject(error)
+      }
 
       deadline = clock.setTimeout(() => finish("timeout"), timeout)
       heartbeat = clock.setInterval(() => {
-        if (!done) emit("waiting", true)
+        if (done) return
+        try {
+          emit("waiting", true)
+        } catch (error) {
+          finishWithError(error)
+        }
       }, HEARTBEAT_MS)
       heartbeat?.unref?.()
 
       abortHandler = () => finish("aborted")
       signal?.addEventListener("abort", abortHandler, { once: true })
       emit("waiting", true)
+      if (pendingError) finishWithError(pendingError)
+      else if (pendingFinishReason) finish(pendingFinishReason)
+      if (pendingRevision && !done) {
+        pendingRevision = false
+        onRevision()
+      }
     })
   } finally {
     done = true
