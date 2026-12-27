@@ -7,6 +7,12 @@
 
 OmAgents is a multi-host agent toolkit with explicit OpenCode (`@omagents/omagents`), Codex (`@omagents/omagents-codex`), DeepSeek Harness (`@omagents/omagents-dsh`), and Pi (`@omagents/omagents-pi`) packages plus shared `@omagents/core` capabilities. Core is an automatic dependency, not a separate user install. The approved host installs are `npx @omagents/omagents`, `npx @omagents/omagents-codex`, `dsh plugin --profile web add @omagents/omagents-dsh`, and `npx @omagents/omagents-pi`; no installer takes a host positional argument.
 
+## Documentation ownership
+
+User-facing documentation for the OmAgents project family — installation, host guides, skills and MCP, Job Board behavior, Deep Research, LSP, Python environments, security, and development guidance — lives in the sibling `omagents/omagents.github.io` repository (`content/topics/`), built into [omagents.github.io](https://omagents.github.io), with complete English, Simplified Chinese, Japanese, Korean, and Turkish sets. This repository keeps root policy files (`README.md` in all five languages, `AGENTS.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `ROADMAP.md`), licenses, provenance, and code-coupled specifications and implementation plans under `docs/specs/` and `docs/plans/`.
+
+When a change alters user-visible behavior, configuration, compatibility, limits, release procedure, or design, update the matching page in the website repository together with the code. During development the OmAgents repositories are checked out side by side, so the website checkout is available at `../website` next to this repository. The website's own `AGENTS.md` governs its language, authoring, and build-verification rules (`zola build`, `python3 build/check_links.py`, `python3 build/test_docs_examples.py`). Organization profile and brand assets live in the sibling `../.github` repository.
+
 ## Architecture (Layered)
 
 ```
