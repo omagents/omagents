@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.0] - 2026-12-28
+
+### Added
+
+- **Deep Research plan briefs and an evidence helper.** `plan --brief` and `run-all --brief` accept one small JSON object (`query`, `template`, `mode`, `items`, `fields`, optional settings) that fixes plan parameters once instead of rebuilding plan JSON; IDs are assigned when omitted, unknown keys and over-budget items fail closed, and the brief carries through the checkpoint. `deep_research.py evidence <task-id> --input <payload> --complete` composes canonical evidence from a compact payload (`findings`, `gaps`, optional `outcome`), derives task identity from the plan, merges the actual `--search-calls/--fetch-calls/--elapsed-seconds` usage, validates before writing, and completes the lease in one step. Child prompts lead with this path; the canonical object remains the fallback.
+
+### Changed
+
+- **The Pi above-editor widget is now a live tool strip.** Parent tool calls that run longer than 300 ms (nested calls stay hidden) and background lanes share at most four rows with running rows first; a running `wait_for_jobs` collapses into one `N lanes · N running · N done` row and hides the lane rows it covers, and tool rows leave the moment the call ends. Settled lane rows keep a spare slot until Board-note delivery or the next main turn. The `wait_for_jobs` tool row lists only the lanes whose state changed during that wait, with the full table on `ctrl+o`, so the strip and the transcript no longer repeat each other.
+- **Dev dependencies:** js-yaml 5.6.1 and tsdown ^0.23.12 (resolving 0.23.13 on rolldown 1.6.0) with a rebuilt DSH client source map.
+
 ## [0.30.0] - 2026-12-28
 
 ### Changed
