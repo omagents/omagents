@@ -21,7 +21,7 @@ function isNativeMcpManager(value) {
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
-/** Translate Core's host-neutral catalog entry into the DSH 0.3 real client config. */
+/** Translate Core's host-neutral catalog entry into the DSH 0.4 real client config. */
 export function toDshMcpConfig(serverName, definition, toolLoading = "eager") {
     if (definition.type === "local") {
         const [command, ...args] = definition.command ?? [];
@@ -196,7 +196,7 @@ function isLegacyMcpManager(value) {
     return typeof candidate.has === "function" && typeof candidate.register === "function";
 }
 /**
- * Prefer the runtime's built-in `ctx.mcpManager` (the DSH 0.3 native MCP manager), adapting
+ * Prefer the runtime's built-in `ctx.mcpManager` (the DSH 0.4 native MCP manager), adapting
  * its fleet API to this module's registration seam. An already-provided
  * registration-shaped manager is used as-is, and a composition without either
  * falls back to the OmAgents-owned adapter. The adapter never provides the

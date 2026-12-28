@@ -46,7 +46,7 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
   const unmount = await ctx.remote.$mount(TYPERT_REMOTE)
   let store: ReturnType<typeof createJobBoardStore> | undefined
   const disposers: Array<() => void> = []
-  const ui = ctx.inject(["remote.omagents"], (inner) => {
+  const ui = ctx.inject(["remote:omagents"], (inner) => {
     store = createJobBoardStore(inner.remote.omagents)
     disposers.push(
       inner.slots.inject("main", () =>

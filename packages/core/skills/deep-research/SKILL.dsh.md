@@ -36,7 +36,7 @@ In auto, only the Proxy performs fallback. Eligible fallback may disclose a quer
 
 ## Translate actions
 
-- For each `dispatch_subagent`, call native `subagent(description, prompt)` with `dispatch.prompts.dsh`. DSH 0.3 has no `cwd` argument and `name` is correlation metadata, not a tool argument. Start independent children concurrently.
+- For each `dispatch_subagent`, call native `subagent(description, prompt)` with `dispatch.prompts.dsh`. DSH 0.4 has no `cwd` argument and `name` is correlation metadata, not a tool argument. Start independent children concurrently.
 - For `pre_research_search`, use `instructions.dsh`. The compatibility `prompt`/`instruction` fields are OpenCode V1 only.
 - Bind a returned native ID with `<python> <skill-dir>/scripts/deep_research.py bind <task-id> --workspace <dir> --dispatch-id <id> --job-id <job>`.
 - `awaiting_dispatches` means wait for actual outcomes, never duplicate a lease or infer success from inactivity.

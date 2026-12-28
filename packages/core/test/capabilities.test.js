@@ -291,8 +291,12 @@ test("unknown or unproven host versions keep every operation unknown", () => {
     "supported"
   )
   assert.equal(
-    resolveHostCapabilities({ host: "dsh", hostVersion: "0.3.0-rc.4" }).hostVersionStatus,
+    resolveHostCapabilities({ host: "dsh", hostVersion: "0.4.0-rc.1" }).hostVersionStatus,
     "supported"
+  )
+  assert.equal(
+    resolveHostCapabilities({ host: "dsh", hostVersion: "0.3.0-rc.4" }).hostVersionStatus,
+    "unknown"
   )
   assert.equal(
     resolveHostCapabilities({ host: "opencode-v2", hostVersion: "2.5.1" }).hostVersionStatus,

@@ -1,10 +1,8 @@
 import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
-import { createRequire } from "node:module"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 import { Context } from "@deepseek-ai/cordis"
@@ -87,85 +85,6 @@ async function createIsolatedProfile(t: TestContext) {
     home,
     profileDir,
     baseUrl: pathToFileURL(`${profileDir}${sep}`).href,
-  }
-}
-
-/**
- * Load the pinned Ralph plugin from the installed DSH line and return the actual
- * definition it registers, plus the context it closed over. Using the real
- * definition keeps this regression tied to the host's own identity metadata
- * instead of a hand-written mock.
- */
-async function loadPinnedRalphTool() {
-  const require = createRequire(import.meta.url)
-  // `@deepseek-ai/dsh` exports no bare main; its manifest is exported and names
-  // the package root the pinned tool packages are installed under.
-  // The tool resolves through the normal Node lookup (hoisted or nested);
-  // the nested path is only the legacy layout fallback.
-  const candidates: string[] = []
-  try {
-    const toolDirectory = dirname(require.resolve("@deepseek-ai/dsh-tool-ralph/package.json"))
-    candidates.push(join(toolDirectory, "lib", "index.js"))
-  } catch {
-    // Fall back to the layout used before the tool was hoisted.
-  }
-  const dshDirectory = dirname(require.resolve("@deepseek-ai/dsh/package.json"))
-  candidates.push(
-    join(dshDirectory, "node_modules", "@deepseek-ai", "dsh-tool-ralph", "lib", "index.js")
-  )
-  const entry = candidates.find((candidate) => existsSync(candidate))
-  assert.ok(entry, "the pinned Ralph tool must resolve from the installed DSH line")
-  const ralph = await import(pathToFileURL(entry).href)
-  const registered: any[] = []
-  const workflowStarts: any[] = []
-  const activations: any[] = []
-  const ralphContext = {
-    systemPrompt: {
-      section() {},
-      getSectionOrder(name: string) {
-        return name
-      },
-    },
-    tools: {
-      register(definition: any) {
-        registered.push(definition)
-      },
-    },
-    subagents: {
-      getProvider(name: string) {
-        return {
-          name,
-          capabilities: { outputSchema: true },
-          inheritsParentContext: false,
-        }
-      },
-      async startActivation(spec: any) {
-        activations.push(spec)
-        throw new Error("Ralph activated a child")
-      },
-    },
-    workflowEngine: {
-      start(input: any) {
-        workflowStarts.push(input)
-        throw new Error("Ralph started a workflow")
-      },
-    },
-    get() {
-      return undefined
-    },
-  }
-  ralph.apply(ralphContext, {
-    subagentProvider: "spawn",
-    maxRounds: 4,
-    maxHandoffChars: 4096,
-    maxResultChars: 4096,
-  })
-  return {
-    definition: registered[0],
-    context: ralphContext,
-    registered,
-    workflowStarts,
-    activations,
   }
 }
 
@@ -611,28 +530,16 @@ test("the composed Host never registers Board admission guards for native launch
   root.provide("tools", tools)
   await new Promise((resolveTurn) => setImmediate(resolveTurn))
   assert.equal(tools.guards.length, 0)
-  for (const name of ["subagent", "subagent_fork", "task", "workflow", "ralph"]) {
+  for (const name of [
+    "subagent",
+    "subagent_fork",
+    "send_message",
+    "interrupt_agent",
+    "wait_agent",
+    "task",
+  ]) {
     assert.equal(tools.checkGuards({ name, arguments: {} }), undefined, name)
   }
-
-  const ralph = await loadPinnedRalphTool()
-  const definition = ralph.definition
-  const exec = {
-    name: definition.name,
-    definition,
-    arguments: { objective: "improve the module", maxRounds: 1 },
-    signal: new AbortController().signal,
-  }
-  assert.equal(tools.checkGuards(exec), undefined)
-  await assert.rejects(
-    definition.execute(exec.arguments, {
-      agent: { id: "agent-1" },
-      signal: exec.signal,
-    }),
-    /Ralph started a workflow/
-  )
-  assert.equal(ralph.workflowStarts.length, 1)
-  assert.equal(ralph.activations.length, 0)
   assert.equal(await fs.readFile(join(dataDirectory, "job-board.json"), "utf8"), futureBytes)
 
   root.loader.remove(id)

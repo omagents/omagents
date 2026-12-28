@@ -105,7 +105,7 @@ function emitResult(root, owner, id, description = `Work on ${id}`, toolName = "
     signal: new AbortController().signal,
     token: Symbol(id),
   }
-  // DSH 0.3 activation results carry the model-facing name only.
+  // DSH 0.4 activation results carry the model-facing name only.
   const name = `worker-${id}`
   root.get("subagents").names.set(name, id)
   const result = {

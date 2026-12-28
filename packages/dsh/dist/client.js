@@ -1293,7 +1293,7 @@ async function apply(ctx) {
 	const unmount = await ctx.remote.$mount(TYPERT_REMOTE);
 	let store;
 	const disposers = [];
-	const ui = ctx.inject(["remote.omagents"], (inner) => {
+	const ui = ctx.inject(["remote:omagents"], (inner) => {
 		store = createJobBoardStore(inner.remote.omagents);
 		disposers.push(inner.slots.inject("main", () => inner.slots.register({
 			name: "main",

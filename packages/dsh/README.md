@@ -3,7 +3,7 @@
 **A process-local Job Board for real DeepSeek Harness subagents — in the Web UI and the terminal.**
 
 [![npm version](https://img.shields.io/npm/v/@omagents/omagents-dsh.svg)](https://www.npmjs.com/package/@omagents/omagents-dsh)
-[![DSH profile](https://img.shields.io/badge/dsh-0.3%20profile-8B5CF6)](https://github.com/omagents/omagents/tree/main/packages/dsh#readme)
+[![DSH profile](https://img.shields.io/badge/dsh-0.4%20profile-8B5CF6)](https://github.com/omagents/omagents/tree/main/packages/dsh#readme)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 OmAgents for [DeepSeek Harness](https://github.com/deepseek-ai/dsh) tracks native asynchronous
@@ -23,7 +23,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 Requirements:
 
 - Node.js `^24.22.3 || >=26.13.1`.
-- DSH `>=0.3.0-rc.4 <0.3.1-0`.
+- DSH `>=0.4.0-rc.1 <0.4.1-0`.
 - Python 3.11+ on PATH for Python-backed skills.
 
 Restart DSH after installation. The bare package-root Loader row enables the Host and its attached Web Client together. `@omagents/core` is installed automatically as a dependency; do not install it separately. Users receive built Host and browser artifacts and never need to compile TypeScript or React source.

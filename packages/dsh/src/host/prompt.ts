@@ -24,11 +24,11 @@ export const DSH_PARALLEL_INSTRUCTIONS = renderHostToolPolicy(
   resolveHostToolPolicy({ host: "dsh" })
 )
 
-export const DSH_SUPERPOWERS_TOOL_MAPPING = `**Tool Mapping for DeepSeek Harness (DSH 0.3):**
+export const DSH_SUPERPOWERS_TOOL_MAPPING = `**Tool Mapping for DeepSeek Harness (DSH 0.4):**
 When Superpowers skills request actions, use these native DSH equivalents:
 - Ask a structured question → \`ask_user_question\` when available; otherwise ask one focused question in chat.
 - Create or update todos (including older TodoWrite references) → \`todo_write\`.
-- \`Subagent (general-purpose):\` or any implementer/reviewer/research delegation → native \`subagent\` with \`description\` and a self-contained \`prompt\`. Use \`subagent_fork\` when the parent's completed turns are useful. Continue a lane with \`send_message\`; it wakes an idle child or delivers at the running child's next step. DSH 0.3 has no \`cwd\` argument: a child starts in the caller's workspace directory, so name absolute paths inside the prompt. DSH starts it asynchronously and returns its activation; do not add another host's launch arguments.
+- \`Subagent (general-purpose):\` or any implementer/reviewer/research delegation → native \`subagent\` with \`description\` and a self-contained \`prompt\`. Use \`subagent_fork\` when the parent's history through the last completed step is useful. Continue a lane with \`send_message\`; it wakes an idle child or delivers at the running child's next step. DSH 0.4 has no \`cwd\` argument: a child starts in the caller's workspace directory, so name absolute paths inside the prompt. DSH starts it asynchronously and returns its activation; do not add another host's launch arguments.
 - Invoke a skill, including \`superpowers:<name>\` notation → native \`skill\` with the exact unqualified catalog \`name\`. DSH publishes the session catalog automatically; do not load \`using-superpowers\` again.
 - Read files → \`read\`.
 - Create or overwrite files → \`write\`; targeted literal changes → \`edit\`; multi-file or separated changes → \`apply_patch\`.

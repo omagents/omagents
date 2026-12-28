@@ -12,7 +12,7 @@ import SessionProjectionRegistry from "@deepseek-ai/dsh-session-projection"
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt"
 
 /**
- * Mount the DSH 0.3 prompt stack in dependency order.
+ * Mount the DSH 0.4 prompt stack in dependency order.
  *
  * `SystemPrompt` injects `sessionProjections`, and `SessionProjectionRegistry`
  * injects `sessionData`; a test that mounts only `SystemPrompt` never activates.
@@ -26,7 +26,7 @@ export async function mountPromptStack(root: Context): Promise<void> {
 /**
  * Build a detached, writable Session over array-backed session data.
  *
- * DSH 0.3 moved the Session class out of `@deepseek-ai/dsh-session`, so tests
+ * DSH 0.4 moved the Session class out of `@deepseek-ai/dsh-session`, so tests
  * construct data explicitly and adopt it with `Session.fromData`.
  */
 export function detachedSession(

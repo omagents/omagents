@@ -1602,7 +1602,7 @@ function staleDshEvidenceVersion(document, pinnedVersion) {
   const rest = document.slice(start + heading[0].length)
   const end = rest.search(/^###? /m)
   const section = end === -1 ? rest : rest.slice(0, end)
-  const stale = [...section.matchAll(/0\.3\.0-rc\.\d+/g)]
+  const stale = [...section.matchAll(/\b\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+\b/g)]
     .map((match) => match[0])
     .filter((version) => version !== pinnedVersion)
   return stale.length === 0
@@ -1623,16 +1623,19 @@ test("the host evidence record names the pinned DSH line", () => {
 test("a stale host evidence record is rejected", () => {
   const lines = (...parts) => parts.join(String.fromCharCode(10))
   const staleHeading = lines(
-    "### DSH `0.3.0-rc.3`",
+    "### DSH `0.4.0-alpha.3`",
     "",
-    "- reports `0.3.0-rc.3` and `0.3.0-rc.4`",
+    "- reports `0.4.0-alpha.3` and `0.4.0-rc.1`",
     "",
     "### Next"
   )
-  assert.match(staleDshEvidenceVersion(staleHeading, "0.3.0-rc.4"), /records 0\.3\.0-rc\.3/)
-  const staleBody = lines("### DSH `0.3.0-rc.4`", "", "- reports `0.3.0-rc.3`", "")
-  assert.match(staleDshEvidenceVersion(staleBody, "0.3.0-rc.4"), /body still names 0\.3\.0-rc\.3/)
-  const current = lines("### DSH `0.3.0-rc.4`", "", "- ok", "")
-  assert.equal(staleDshEvidenceVersion(current, "0.3.0-rc.4"), null)
-  assert.match(staleDshEvidenceVersion("## nothing here", "0.3.0-rc.4"), /section is missing/)
+  assert.match(staleDshEvidenceVersion(staleHeading, "0.4.0-rc.1"), /records 0\.4\.0-alpha\.3/)
+  const staleBody = lines("### DSH `0.4.0-rc.1`", "", "- reports `0.4.0-alpha.3`", "")
+  assert.match(
+    staleDshEvidenceVersion(staleBody, "0.4.0-rc.1"),
+    /body still names 0\.4\.0-alpha\.3/
+  )
+  const current = lines("### DSH `0.4.0-rc.1`", "", "- ok", "")
+  assert.equal(staleDshEvidenceVersion(current, "0.4.0-rc.1"), null)
+  assert.match(staleDshEvidenceVersion("## nothing here", "0.4.0-rc.1"), /section is missing/)
 })

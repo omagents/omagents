@@ -27,7 +27,7 @@ export interface DshMcpManager {
   register(name: string, config: McpClient.Config): DshMcpRegistration
 }
 
-/** Structural subset of the DSH 0.3 native MCP manager. */
+/** Structural subset of the DSH 0.4 native MCP manager. */
 interface NativeMcpManagerView {
   readonly name: string
 }
@@ -72,7 +72,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** Translate Core's host-neutral catalog entry into the DSH 0.3 real client config. */
+/** Translate Core's host-neutral catalog entry into the DSH 0.4 real client config. */
 export function toDshMcpConfig(
   serverName: string,
   definition: CoreMcpDefinition,
@@ -268,7 +268,7 @@ function isLegacyMcpManager(value: unknown): value is DshMcpManager {
 }
 
 /**
- * Prefer the runtime's built-in `ctx.mcpManager` (the DSH 0.3 native MCP manager), adapting
+ * Prefer the runtime's built-in `ctx.mcpManager` (the DSH 0.4 native MCP manager), adapting
  * its fleet API to this module's registration seam. An already-provided
  * registration-shaped manager is used as-is, and a composition without either
  * falls back to the OmAgents-owned adapter. The adapter never provides the

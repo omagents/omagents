@@ -17,7 +17,7 @@ export interface DshMcpManager {
     has(name: string): boolean;
     register(name: string, config: McpClient.Config): DshMcpRegistration;
 }
-/** Structural subset of the DSH 0.3 native MCP manager. */
+/** Structural subset of the DSH 0.4 native MCP manager. */
 interface NativeMcpManagerView {
     readonly name: string;
 }
@@ -36,7 +36,7 @@ export interface NativeMcpRegistration {
     headers?: Record<string, string>;
     toolLoading?: "eager" | "on-demand";
 }
-/** Translate Core's host-neutral catalog entry into the DSH 0.3 real client config. */
+/** Translate Core's host-neutral catalog entry into the DSH 0.4 real client config. */
 export declare function toDshMcpConfig(serverName: string, definition: CoreMcpDefinition, toolLoading?: "eager" | "on-demand"): McpClient.Config;
 /** Translate a validated `McpClient.Config` into the built-in manager's server entry. */
 export declare function toDshMcpEntry(config: McpClient.Config): NativeMcpRegistration;

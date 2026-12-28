@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **The DSH host line moves to `0.4.0-rc.1` and drops 0.3.x support.** All 35 `@deepseek-ai/*` dependencies, `engines.dsh` (`>=0.4.0-rc.1 <0.4.1-0`), Cordis `4.3.0`, and the Cordis Plugin Loader `1.3.0` move together so profile copies cannot shadow the host's core plugins. The Client now injects the colon-associated `remote:omagents` service, Core's DSH host manifest supports the `0.4.x` line and its fork semantics, and DSH 0.4 removed the workflow/Ralph tools that the loader fixture used. The governance baseline, host evidence probe record, packed clean-room pins, and all five READMEs are aligned; the DSH 0.3.x line and earlier are no longer supported.
+
 ## [0.29.0] - 2026-12-28
 
 ### Changed

@@ -60,7 +60,7 @@ function healthyRecords() {
 function dshCapabilities() {
   return resolveHostCapabilities({
     host: "dsh",
-    hostVersion: "0.3.0",
+    hostVersion: "0.4.0",
     evidence: {
       ownership: "owned",
       board: { status: "inline", writable: false, artifacts: false },
@@ -714,7 +714,7 @@ test("DSH versions the system-context request manifest and preserves the snapsho
   assert.equal(firstManifest.schemaVersion, 1)
   assert.match(firstManifest.hash, /^[0-9a-f]{64}$/)
   assert.equal(firstManifest.parts.host, "dsh")
-  assert.equal(firstManifest.parts.hostVersion, "0.3.0")
+  assert.equal(firstManifest.parts.hostVersion, "0.4.0")
   assert.equal(firstManifest.parts.lifecycle.cancel, "supported")
   assert.equal(firstManifest.parts.lifecycle.continuation, "supported")
   assert.equal(firstManifest.parts.lifecycle.input, "supported")

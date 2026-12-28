@@ -277,7 +277,7 @@ test("degraded runtimes fail closed with explicit capability evidence", () => {
 
   const dsh = resolveHostCapabilities({
     host: "dsh",
-    hostVersion: "0.3.0",
+    hostVersion: "0.4.0",
     evidence: {
       ownership: "owned",
       board: { status: "durable", writable: true, artifacts: true },
@@ -292,7 +292,7 @@ test("degraded runtimes fail closed with explicit capability evidence", () => {
 
   const noHook = resolveHostCapabilities({
     host: "dsh",
-    hostVersion: "0.3.0",
+    hostVersion: "0.4.0",
     evidence: {
       ownership: "owned",
       board: { status: "durable", writable: true, artifacts: true },

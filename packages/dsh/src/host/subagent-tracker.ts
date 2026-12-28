@@ -69,7 +69,7 @@ function activationReference(
     const id = (value as Record<string, unknown>)[field]
     if (typeof id === "string" && id) return { childId: id }
   }
-  // The DSH 0.3 native subagent lifecycle reports only the model-facing child
+  // The DSH 0.4 native subagent lifecycle reports only the model-facing child
   // name; resolve it back to the durable child Session id that lifecycle
   // events carry.
   const name = (value as Record<string, unknown>).name
@@ -522,7 +522,7 @@ export function createSubagentTracker(
         if (typeof subagents?.interrupt !== "function") {
           throw new Error("DSH subagent interruption is unavailable")
         }
-        // The DSH 0.3 user-authority interrupt returns after admission, not settlement.
+        // The DSH 0.4 user-authority interrupt returns after admission, not settlement.
         subagents.interrupt(SessionId(current.hostTaskId), { kind: "user" })
         if (!disposed) board.requestCancellation(job.id)
       })()

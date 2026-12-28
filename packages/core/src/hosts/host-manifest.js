@@ -54,7 +54,7 @@ export const CAPABILITY_OPERATIONS = Object.freeze([
 const VERSION_SUPPORT = Object.freeze({
   "opencode-v2": Object.freeze({ major: 2, minMinor: 0 }),
   codex: Object.freeze({ major: 0, minMinor: 172 }),
-  dsh: Object.freeze({ major: 0, minMinor: 3, maxMinor: 3 }),
+  dsh: Object.freeze({ major: 0, minMinor: 4, maxMinor: 4 }),
   pi: Object.freeze({ major: 1, minMinor: 10 }),
 })
 
@@ -115,7 +115,7 @@ const CAPABILITY_METADATA = {
     schemaVersion: HOST_CAPABILITY_SCHEMA_VERSION,
     host: "dsh",
     hostFamily: "dsh",
-    displayName: "DeepSeek Harness 0.3.x",
+    displayName: "DeepSeek Harness 0.4.x",
     versionSupport: VERSION_SUPPORT.dsh,
     board: { mode: "profile", ownership: "tenure", lock: "tenure" },
     hooks: [
@@ -365,7 +365,7 @@ const POLICY_DEFINITIONS = {
   },
   dsh: {
     host: "dsh",
-    displayName: "DeepSeek Harness 0.3.x",
+    displayName: "DeepSeek Harness 0.4.x",
     placement: "system",
     delegation: {
       tool: "subagent",
@@ -383,11 +383,11 @@ const POLICY_DEFINITIONS = {
     followUp:
       "Use native `send_message` to continue a child with new instructions; it wakes an idle child or delivers at the running child's next step.",
     forkGuidance:
-      "Use native `subagent_fork` when the parent's completed turns are useful; use `subagent` for a fresh self-contained brief.",
+      "Use native `subagent_fork` when the parent's history through the last completed step is useful; use `subagent` for a fresh self-contained brief.",
     childFacts: [
       "DSH keeps continuable local subagent sessions: `send_message` wakes an idle child or delivers input at the running child's next step.",
-      "`subagent_fork` inherits completed parent turns; `subagent` starts a fresh, self-contained brief.",
-      "DSH 0.3 has no `cwd` argument: a child starts in the caller's workspace directory, so name absolute paths inside the prompt.",
+      "`subagent_fork` inherits the parent's conversation through the last completed step; `subagent` starts a fresh, self-contained brief.",
+      "DSH 0.4 has no `cwd` argument: a child starts in the caller's workspace directory, so name absolute paths inside the prompt.",
     ],
     scale:
       "Start only useful, ready independent delegations together; roughly eight is a batching threshold, not a target.",

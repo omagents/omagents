@@ -31,7 +31,7 @@ For each selected lens, record the concrete risk, affected plan/source paths, wh
 
 ## 2. Start Only Selected Native Reviewers
 
-Start independent selected `subagent` calls together. DSH 0.3 has no `cwd` argument and no launch-mode argument; children start in the caller's workspace, so all paths in the packet must be absolute.
+Start independent selected `subagent` calls together. DSH 0.4 has no `cwd` argument and no launch-mode argument; children start in the caller's workspace, so all paths in the packet must be absolute.
 
 Each prompt is a small reviewer packet containing lens and rationale, frozen plan record, relevant frozen **source records** (`path` + `sha256`, absolute paths), review ID, and output path. The reviewer reads the plan and sources itself. Never paste the plan into multiple prompts or reduce sources to path-only lists. Require each reviewer to verify the plan SHA-256 and each assigned source SHA-256 before reviewing. Any mismatch or unreadable input stops review with `stale-input`; never review changed bytes or emit findings against them.
 

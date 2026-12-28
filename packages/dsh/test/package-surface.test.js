@@ -86,9 +86,9 @@ test("bundle patch inserts a bare package-root row and DSH engine range is relea
 
   const dshManifestPath = fileURLToPath(import.meta.resolve("@deepseek-ai/dsh/package.json"))
   const dshManifest = JSON.parse(await readFile(dshManifestPath, "utf8"))
-  assert.equal(dshManifest.version, "0.3.0-rc.4")
+  assert.equal(dshManifest.version, "0.4.0-rc.1")
   assert.equal(evaluatePluginCompatibility(manifest, {}, dshManifest.version), undefined)
-  for (const untested of ["0.2.2-rc.5", "0.3.0-alpha.1", "0.3.0-rc.2", "0.3.1-0"]) {
+  for (const untested of ["0.3.0-rc.4", "0.3.0-rc.5", "0.4.0-alpha.3", "0.4.1-0"]) {
     const issue = evaluatePluginCompatibility(manifest, {}, untested)
     assert.ok(issue, `${untested} must not be claimed by engines.dsh`)
     assert.equal(issue.requirements["engines.dsh"], manifest.engines.dsh)

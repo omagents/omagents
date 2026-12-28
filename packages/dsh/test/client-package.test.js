@@ -145,7 +145,7 @@ test("built Client is DSH lazy CJS with external React and no source build requi
 
 test("Client accesses its mounted namespace through derived Cordis injection", async () => {
   const source = await readFile(resolve(packageDir, "src/client/index.ts"), "utf8")
-  assert.match(source, /ctx\.inject\(\["remote\.omagents"\]/)
+  assert.match(source, /ctx\.inject\(\["remote:omagents"\]/)
   assert.doesNotMatch(source, /createJobBoardStore\(ctx\.remote\.omagents\)/)
 })
 
@@ -230,13 +230,13 @@ test("root-row disposal unregisters both slots, closes the store, and unmounts R
         unmounted += 1
       }
     },
-    // The derived remote.omagents injection authorizes this namespace read.
+    // The derived remote:omagents injection authorizes this namespace read.
     omagents: remoteJobs,
   }
 
   new TestSlots(root)
   root.provide("remote", remote)
-  root.provide("remote.omagents", remoteJobs)
+  root.provide("remote:omagents", remoteJobs)
   await root.plugin(client)
   assert.equal(registrations.length, 2)
   const sidebar = registrations.find((entry) => entry.options.name === "sidebar.panellist")

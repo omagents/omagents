@@ -157,14 +157,14 @@ async function nativeSubagentComposition(t) {
   })
   await root.plugin(ToolSubagent, { provider: "spawn" })
   const subagent = definitions.get("subagent")
-  assert.ok(subagent, "DSH 0.3 must expose its native subagent tool")
+  assert.ok(subagent, "DSH 0.4 must expose its native subagent tool")
   assert.equal(subagent.parameters.properties.background, undefined)
   assert.ok(subagent.parameters.properties.description)
   assert.ok(subagent.parameters.properties.prompt)
   assert.equal(
     subagent.parameters.properties.cwd,
     undefined,
-    "DSH 0.3 removed the subagent cwd parameter; children start in the caller's workspace directory"
+    "DSH 0.4 removed the subagent cwd parameter; children start in the caller's workspace directory"
   )
   return {
     root,
@@ -206,7 +206,7 @@ async function startNativeLane(composition, owner, dispatch) {
   assert.equal(
     Object.hasOwn(args, "cwd"),
     false,
-    "DSH 0.3 subagent has no cwd parameter; absolute paths live in the prompt"
+    "DSH 0.4 subagent has no cwd parameter; absolute paths live in the prompt"
   )
   assert.equal(
     Object.hasOwn(args, "name"),
