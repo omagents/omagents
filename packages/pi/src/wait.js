@@ -241,6 +241,8 @@ export async function waitForJobs({
   let abortHandler
   let initialized = false
   let pendingRevision = false
+  let baselineCaptured = false
+  const initialStateById = new Map()
   let observedIds = new Set()
   let observedOrder = []
   let observedTotal = 0
@@ -277,10 +279,13 @@ export async function waitForJobs({
     const jobs = ids.slice(-MAX_OBSERVED_ATTEMPTS).map((id) => {
       const job = byId.get(id)
       if (!job) throw new Error(`Selected job is no longer retained: ${id}`)
+      const executionState = selection.queuedIds.has(id) ? "queued" : job.executionState
+      if (!baselineCaptured) initialStateById.set(id, executionState)
       const entry = {
         alias: job.alias,
-        executionState: selection.queuedIds.has(id) ? "queued" : job.executionState,
+        executionState,
         elapsedSeconds: job.elapsedSeconds,
+        changed: baselineCaptured ? initialStateById.get(id) !== executionState : false,
       }
       const activity = transcript?.activityFor?.(id)
       if (activity) entry.activity = activity
@@ -294,6 +299,7 @@ export async function waitForJobs({
       }
       return entry
     })
+    baselineCaptured = true
     const observedAttemptCount = observedTotal
     return {
       reason,

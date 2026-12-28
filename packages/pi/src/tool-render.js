@@ -458,15 +458,37 @@ function renderWaitLines(result, options, context, width, theme) {
   const summary = waitSummary(details, theme)
   const lines = [summary.header]
   const jobs = Array.isArray(details.jobs) ? details.jobs : []
-  if (jobs.length > 0) {
-    const table = jobTableLines(jobs, width, theme, {
+  const changedAware = jobs.some(
+    (job) => job && Object.prototype.hasOwnProperty.call(job, "changed")
+  )
+  let visibleJobs = jobs
+  if (changedAware && !expanded) {
+    const changed = jobs.filter((job) => job.changed === true)
+    const waiting = details.waiting === true || details.reason === "waiting"
+    visibleJobs = changed.length > 0 || waiting ? changed : jobs
+  }
+  let tableTruncated = false
+  if (visibleJobs.length > 0) {
+    const table = jobTableLines(visibleJobs, width, theme, {
       frame: details.elapsedSeconds ?? 0,
       expanded,
       context,
     })
+    tableTruncated = table.truncated
     lines.push(...table.lines)
   }
   for (const hint of summary.hints) lines.push(hintLine(hint, width, theme))
+  const hiddenUnchanged = jobs.length - visibleJobs.length
+  if (!expanded && hiddenUnchanged > 0) {
+    const label = `${hiddenUnchanged} unchanged lane${hiddenUnchanged === 1 ? "" : "s"}`
+    lines.push(
+      hintLine(
+        tableTruncated ? label : `${label} · ${expandHint(context, "for all lanes")}`,
+        width,
+        theme
+      )
+    )
+  }
   if (details.persistence === "isolated") {
     lines.push(hintLine("isolated board · results are previews only", width, theme))
   }

@@ -139,6 +139,8 @@ test("settlement wakes the wait and streams partials without result bodies", asy
 
   assert.equal(result.details.reason, "settled")
   assert.equal(result.details.jobs[0].executionState, "completed")
+  assert.equal(result.details.jobs[0].changed, true)
+  assert.equal(partials[0].details.jobs[0].changed, false)
   assert.ok(partials.length >= 2)
   assert.equal(scheduler.pendingCount(), 0)
   for (const text of [result.text, ...partials.map((update) => update.content[0].text)]) {

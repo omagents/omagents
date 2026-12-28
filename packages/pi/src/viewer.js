@@ -62,20 +62,21 @@ export function stateGlyph(state, frame = 0) {
   return { glyph: "●", token: "dim" }
 }
 
-function padPlainEnd(text, width) {
+/** One moving activity window per shared 250 ms frame; short text stays still. */
+export function marqueeActivity(text, frame = 0, width = 80) {
   const value = String(text ?? "")
-  return `${value}${" ".repeat(Math.max(0, width - displayWidth(value)))}`
+  if (width <= 0) return ""
+  if (displayWidth(value) <= width) return value
+  if (width < 4) return truncateToWidth(value, width)
+  const cells = displayWidth(value)
+  const gap = Math.min(4, width)
+  const cycle = cells + gap
+  const offset = frame <= 0 ? 0 : (Math.floor(Math.abs(frame) / 2) * 2) % cycle
+  if (offset >= cells) return sliceByDisplayWidth(value, 0, width)
+  return sliceByDisplayWidth(value, offset, width)
 }
 
-function padPlainStart(text, width) {
-  const value = String(text ?? "")
-  return `${" ".repeat(Math.max(0, width - displayWidth(value)))}${value}`
-}
-
-function paint(theme, token, text, selected = false) {
-  const value = selected ? background(theme, "selectedBg", String(text ?? "")) : String(text ?? "")
-  return color(theme, token, value)
-}
+const LIVE_ROWS = 4
 
 function laneLabel(job) {
   return job.alias ?? job.childName ?? job.name ?? "lane"
@@ -91,97 +92,99 @@ function laneActivity(job) {
     .trim()
 }
 
-function laneColumns(jobs, width) {
-  const showState = width >= 56
-  const maxName = width >= 72 ? 16 : 12
+function padPlainEnd(text, width) {
+  const value = String(text ?? "")
+  return `${value}${" ".repeat(Math.max(0, width - displayWidth(value)))}`
+}
+
+function padPlainStart(text, width) {
+  const value = String(text ?? "")
+  return `${" ".repeat(Math.max(0, width - displayWidth(value)))}${value}`
+}
+
+function paint(theme, token, text, selected = false) {
+  const value = selected ? background(theme, "selectedBg", String(text ?? "")) : String(text ?? "")
+  return color(theme, token, value)
+}
+
+function liveColumns(jobs, width) {
+  const maxName = width >= 72 ? 20 : 14
   const longestName = Math.max(
     1,
     ...jobs.map((job) => displayWidth(truncateToWidth(laneLabel(job), maxName)))
   )
-  const nameWidth = Math.max(Math.min(6, maxName), Math.min(maxName, longestName))
-  const stateWidth = showState
-    ? Math.max(...jobs.map((job) => displayWidth(stateLabel(job.executionState))))
-    : 0
+  const nameWidth = Math.max(4, Math.min(maxName, longestName))
   const elapsedWidth = Math.max(
     3,
     ...jobs.map((job) => displayWidth(`${job.elapsedSeconds ?? 0}s`))
   )
-  return { showState, nameWidth, stateWidth, elapsedWidth }
-}
-
-function jobLine(job, width, theme, frame, columns) {
-  const { glyph, token } = stateGlyph(job.executionState, frame)
-  const terminal = !["running", "cancelling", "queued"].includes(job.executionState)
-  const name = padPlainEnd(truncateToWidth(laneLabel(job), columns.nameWidth), columns.nameWidth)
-  const stateText = columns.showState
-    ? padPlainEnd(stateLabel(job.executionState), columns.stateWidth)
-    : ""
-  const elapsed = padPlainStart(`${job.elapsedSeconds ?? 0}s`, columns.elapsedWidth)
-  const prefixWidth =
-    2 +
-    columns.nameWidth +
-    2 +
-    (columns.showState ? columns.stateWidth + 2 : 0) +
-    columns.elapsedWidth +
-    2
-  const activityWidth = Math.max(0, width - prefixWidth)
-  const activityText = laneActivity(job)
-  const activity = activityWidth >= 4 ? truncateToWidth(activityText, activityWidth) : ""
-  const statePart = columns.showState ? `${paint(theme, token, stateText)}  ` : ""
-  const terminalToken = terminal ? token : undefined
-  return `${paint(theme, token, glyph)} ${name}  ${statePart}${paint(theme, "dim", elapsed)}${
-    activity ? `  ${terminalToken ? paint(theme, terminalToken, activity) : activity}` : ""
-  }`
-}
-
-/** One moving activity window per shared 250 ms frame; short text stays still. */
-export function marqueeActivity(text, frame = 0, width = 80) {
-  const value = String(text ?? "")
-  if (width <= 0) return ""
-  if (displayWidth(value) <= width) return value
-  if (width < 4) return truncateToWidth(value, width)
-  const cells = displayWidth(value)
-  const gap = Math.min(4, width)
-  const cycle = cells + gap
-  const offset = frame <= 0 ? 0 : (Math.floor(Math.abs(frame) / 2) * 2) % cycle
-  if (offset >= cells) return sliceByDisplayWidth(value, 0, width)
-  return sliceByDisplayWidth(value, offset, width)
+  return { nameWidth, elapsedWidth }
 }
 
 /**
- * Antigravity-CLI-style live lanes: every active lane gets one row. Recent
- * terminal rows stay bounded, and no model context is produced.
+ * One row of the live strip: glyph, padded label, right-aligned elapsed, then
+ * the current activity in the remaining cells. Running rows keep the label and
+ * activity in the normal output color so only the spinner carries the accent;
+ * settled rows tint label and glyph together so the eye reads state first.
+ */
+function liveRow(job, width, theme, frame, columns) {
+  const state = job.executionState
+  const { glyph, token } = stateGlyph(state, frame)
+  const running = state === "running" || state === "cancelling" || state === "queued"
+  const label = truncateToWidth(laneLabel(job), columns.nameWidth)
+  const name = running
+    ? padPlainEnd(label, columns.nameWidth)
+    : paint(theme, token, padPlainEnd(label, columns.nameWidth))
+  const elapsed = paint(
+    theme,
+    "dim",
+    padPlainStart(`${job.elapsedSeconds ?? 0}s`, columns.elapsedWidth)
+  )
+  const prefixWidth = 2 + columns.nameWidth + 2 + columns.elapsedWidth + 2
+  const activityWidth = Math.max(0, width - prefixWidth)
+  const activityText = laneActivity(job)
+  const activity = activityWidth >= 4 ? truncateToWidth(activityText, activityWidth) : ""
+  const activityToken = running ? "toolOutput" : "dim"
+  return `${paint(theme, token, glyph)} ${name}  ${elapsed}${
+    activity ? `  ${paint(theme, activityToken, activity)}` : ""
+  }`
+}
+
+/**
+ * Live activity strip above the editor. It lists what is running right now:
+ * in-flight parent tools and background lanes share one bounded list. Running
+ * rows come first; recently settled rows keep a slot only while there is spare
+ * room, so finished work never crowds out live work. No model context is
+ * produced.
  */
 function buildWidgetLines(model = {}, width = 80, theme, { maxLines } = {}) {
   const frame = Number.isFinite(model.frame) ? model.frame : 0
   const active = Array.isArray(model.active) ? model.active : []
-  const retained = Array.isArray(model.retained) ? model.retained.slice(0, 3) : []
+  const retained = Array.isArray(model.retained) ? model.retained : []
   const jobs = [...active, ...retained]
   if (jobs.length === 0) return { lines: [], targets: [] }
-  const columns = laneColumns(jobs, width)
-  const body = jobs.map((job) => jobLine(job, width, theme, frame, columns))
+  const columns = liveColumns(jobs, width)
+  const body = jobs.map((job) => liveRow(job, width, theme, frame, columns))
   const targets = jobs.map((job) => job.id)
-  const footer = truncateToWidth(
-    jobs.length > 3 ? "└ ↑/↓ or click to inspect · /agents" : "└ /agents · Enter details",
-    width
-  )
   const limit = Math.max(1, maxLines ?? WIDGET_LINE_BUDGET)
-  if (body.length + 1 <= limit)
-    return { lines: [...body, footer], targets: [...targets, undefined] }
-  const bodySlots = Math.max(0, limit - 2)
+  const liveLimit = Math.min(limit, LIVE_ROWS + 1)
+  if (body.length + 1 <= liveLimit) {
+    return {
+      lines: [...body, truncateToWidth(footerText(Boolean(model.showAgents)), width)],
+      targets: [...targets, undefined],
+    }
+  }
+  const bodySlots = Math.max(1, liveLimit - 1)
   const hidden = Math.max(0, body.length - bodySlots)
   const lines = body.slice(0, bodySlots)
   const lineTargets = targets.slice(0, bodySlots)
-  if (limit >= 2) {
-    lines.push(truncateToWidth(`└ +${hidden} more`, width))
-    lineTargets.push(undefined)
-    lines.push(footer)
-    lineTargets.push(undefined)
-  } else {
-    lines.push(truncateToWidth(`└ +${hidden} more`, width))
-    lineTargets.push(undefined)
-  }
+  lines.push(truncateToWidth(`└ +${hidden} more`, width))
+  lineTargets.push(undefined)
   return { lines, targets: lineTargets }
+}
+
+function footerText(showAgents) {
+  return showAgents ? "└ /agents · Enter details" : "└ /agents"
 }
 
 export function formatWidgetLines(model = {}, width = 80, theme, options = {}) {

@@ -1605,6 +1605,132 @@ test("the live widget, subagent_log, and parallel_status expose live and termina
   )
 })
 
+test("the live strip lists in-flight parent tools and summarizes a running wait", async (t) => {
+  const timers = createFakeWidgetTimers()
+  const { pi } = setupExtension(t, { waitTimers: timers, toolRowMountMs: 0 })
+  const ctx = createTuiCtx("p1")
+  await start(pi, ctx)
+  await pi.handlers.get("session_start")({ reason: "startup" }, ctx)
+
+  const render = () => {
+    const factory = ctx.widgetWrites
+      .filter(([name, content]) => name === "omagents" && typeof content === "function")
+      .at(-1)?.[1]
+    if (!factory) return []
+    return factory({ requestRender() {} }, { fg: (token, text) => `[${token}]${text}[/]` }).render(
+      96
+    )
+  }
+
+  pi.handlers.get("tool_execution_start")({
+    toolCallId: "c1",
+    toolName: "bash",
+    args: { command: "npm test --workspace core\nother line" },
+  })
+  pi.handlers.get("tool_execution_start")({
+    toolCallId: "c2",
+    toolName: "edit",
+    args: { path: "/repo/src/viewer.js" },
+  })
+  pi.handlers.get("tool_execution_start")({
+    toolCallId: "nested",
+    toolName: "read",
+    parentToolCallId: "c1",
+    args: { path: "/repo/hidden" },
+  })
+  pi.handlers.get("tool_execution_start")({
+    toolCallId: "c3",
+    toolName: "wait_for_jobs",
+    args: {},
+  })
+  let lines = render()
+  assert.ok(
+    lines.some((line) => line.includes("bash") && line.includes("npm test --workspace core"))
+  )
+  assert.ok(lines.some((line) => line.includes("edit") && line.includes("/repo/src/viewer.js")))
+  assert.ok(lines.some((line) => line.includes("wait_for_jobs") && line.includes("all active")))
+  assert.equal(
+    lines.some((line) => line.includes("hidden")),
+    false,
+    "nested calls stay hidden"
+  )
+  assert.equal(timers.intervals.size, 1, "the 250ms tick runs while a tool is in flight")
+  assert.ok(
+    lines.every((line) => !line.includes("Running")),
+    "no per-row Running label"
+  )
+
+  // A wait update collapses into one summary row; it never repeats the lane rows.
+  const waitTool = pi.tools.wait_for_jobs
+  assert.ok(waitTool)
+  pi.handlers.get("tool_execution_end")({ toolCallId: "c2", toolName: "edit" })
+  pi.handlers.get("tool_execution_end")({ toolCallId: "nested", toolName: "read" })
+  lines = render()
+  assert.equal(
+    lines.some((line) => line.includes("/repo/src/viewer.js")),
+    false
+  )
+
+  pi.handlers.get("tool_execution_end")({ toolCallId: "c1", toolName: "bash" })
+  pi.handlers.get("tool_execution_end")({ toolCallId: "c3", toolName: "wait_for_jobs" })
+  lines = render()
+  assert.equal(timers.intervals.size, 0, "the tick stops when nothing is in flight")
+  assert.deepEqual(lines, [])
+  assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
+})
+
+test("tools shorter than the mount threshold never flash a row and leave no timer behind", async (t) => {
+  const timers = createFakeWidgetTimers()
+  const timeouts = new Set()
+  const { pi } = setupExtension(t, {
+    waitTimers: {
+      ...timers,
+      setTimeout(callback, ms) {
+        const timer = setTimeout(() => {
+          timeouts.delete(timer)
+          callback()
+        }, ms)
+        timeouts.add(timer)
+        return timer
+      },
+      clearTimeout(timer) {
+        timeouts.delete(timer)
+        clearTimeout(timer)
+      },
+    },
+    toolRowMountMs: 60_000,
+  })
+  const ctx = createTuiCtx("p1")
+  await start(pi, ctx)
+  await pi.handlers.get("session_start")({ reason: "startup" }, ctx)
+
+  pi.handlers.get("tool_execution_start")({
+    toolCallId: "fast",
+    toolName: "read",
+    args: { path: "/repo/src/viewer.js" },
+  })
+  assert.equal(timers.intervals.size, 0, "a sub-threshold call does not start the render tick")
+  assert.equal(timeouts.size, 1, "the mount is deferred until the threshold elapses")
+  pi.handlers.get("tool_execution_end")({ toolCallId: "fast", toolName: "read" })
+  assert.equal(timeouts.size, 0, "ending the call cancels its pending mount")
+  assert.equal(
+    ctx.widgetWrites.some(
+      ([name, content]) => name === "omagents" && typeof content === "function"
+    ),
+    false,
+    "a fast tool never mounts the strip"
+  )
+
+  pi.handlers.get("tool_execution_start")({
+    toolCallId: "slow",
+    toolName: "bash",
+    args: { command: "npm test" },
+  })
+  pi.handlers.get("turn_end")()
+  assert.equal(timeouts.size, 0, "turn end clears pending mounts")
+  assert.equal(timers.intervals.size, 0)
+})
+
 test("/agents opens a live panel with overlay sizing and no JSON or full UUIDs", async (t) => {
   const { pi, options } = setupExtension(t, { waitTimers: createFakeWidgetTimers() })
   const tuiCtx = createTuiCtx("p1", { custom: true })

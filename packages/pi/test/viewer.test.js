@@ -182,9 +182,9 @@ test("widget overflow, mouse targets, marquee origin, and short history height s
     onOpenLane: (id) => opened.push(id),
   })
   const lines = component.render(80)
-  assert.equal(lines.length, 6)
+  assert.equal(lines.length, 5)
   assert.ok(lines.some((line) => line.includes("+6 more")))
-  assert.equal(component.handleMouse({ type: "press", button: "left", y: 5 }), undefined)
+  assert.equal(component.handleMouse({ type: "press", button: "left", y: 4 }), undefined)
   assert.equal(component.handleMouse({ type: "press", button: "right", y: 0 }), undefined)
   assert.equal(marqueeActivity("abcdef", 0, 4), "abcd")
 

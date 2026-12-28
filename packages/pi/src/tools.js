@@ -171,7 +171,10 @@ function cancellationText(job) {
  * own child process and returns the Job Board ID immediately, so independent
  * lanes can run concurrently from one assistant message.
  */
-export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimers, diagnostics }) {
+export function registerPiTools(
+  pi,
+  { core, ensureBoard, getSessionId, waitTimers, diagnostics, onWaitUpdate }
+) {
   if (typeof pi?.registerTool !== "function") return []
 
   const registerTool = (definition) =>
@@ -649,12 +652,16 @@ export function registerPiTools(pi, { core, ensureBoard, getSessionId, waitTimer
           jobIds: params.jobIds,
           timeoutMs: params.timeoutMs,
           signal,
-          onUpdate,
+          onUpdate: (update) => {
+            onWaitUpdate?.(toolCallId, update?.details)
+            onUpdate?.(update)
+          },
           timers: waitTimers,
           transcript,
         })
         return textResult(result.text, result.details)
       } catch (error) {
+        onWaitUpdate?.(toolCallId, { reason: "invalid-jobs", jobs: [] })
         return textResult(
           sanitizeHostError(core, error),
           {

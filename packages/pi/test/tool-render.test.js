@@ -146,6 +146,96 @@ test("wait_for_jobs renderer aligns jobs, wraps activity with hanging indent, an
   assert.ok(expanded.some((line) => line.includes("bash npm test")))
 })
 
+test("wait_for_jobs collapsed render shows only changed lanes while waiting", () => {
+  const details = {
+    reason: "waiting",
+    waiting: true,
+    elapsedSeconds: 40,
+    timeoutSeconds: 900,
+    activeAttemptCount: 1,
+    observedAttemptCount: 3,
+    persistence: "durable",
+    jobs: [
+      {
+        alias: "pi-1",
+        executionState: "completed",
+        elapsedSeconds: 81,
+        changed: true,
+        activity: "validated",
+      },
+      {
+        alias: "pi-2",
+        executionState: "completed",
+        elapsedSeconds: 60,
+        changed: true,
+        activity: "validated",
+      },
+      {
+        alias: "pi-3",
+        executionState: "running",
+        elapsedSeconds: 40,
+        changed: false,
+        activity: "reading",
+      },
+    ],
+  }
+  const collapsed = renderResult(
+    "wait_for_jobs",
+    { content: [{ type: "text", text: "raw" }], details },
+    {},
+    88
+  )
+  assert.match(collapsed[0], /Waiting · 1 active · 2 finished · 40s of 900s/)
+  assert.ok(collapsed.some((line) => line.includes("pi-1")))
+  assert.ok(collapsed.some((line) => line.includes("pi-2")))
+  assert.equal(
+    collapsed.some((line) => line.includes("pi-3")),
+    false
+  )
+  assert.ok(collapsed.some((line) => line.includes("1 unchanged lane · ctrl+o for all lanes")))
+
+  const expanded = renderResult(
+    "wait_for_jobs",
+    { content: [{ type: "text", text: "raw" }], details },
+    { expanded: true },
+    88
+  )
+  assert.ok(expanded.some((line) => line.includes("pi-3")))
+  assert.equal(
+    expanded.some((line) => line.includes("unchanged lane")),
+    false
+  )
+})
+
+test("wait_for_jobs waiting with no changed lanes stays summary-only", () => {
+  const details = {
+    reason: "waiting",
+    waiting: true,
+    elapsedSeconds: 15,
+    timeoutSeconds: 900,
+    activeAttemptCount: 3,
+    observedAttemptCount: 3,
+    persistence: "durable",
+    jobs: [
+      { alias: "pi-1", executionState: "running", elapsedSeconds: 15, changed: false },
+      { alias: "pi-2", executionState: "running", elapsedSeconds: 15, changed: false },
+      { alias: "pi-3", executionState: "running", elapsedSeconds: 15, changed: false },
+    ],
+  }
+  const lines = renderResult(
+    "wait_for_jobs",
+    { content: [{ type: "text", text: "raw" }], details },
+    {},
+    88
+  )
+  assert.match(lines[0], /Waiting · 3 active · 0 finished · 15s of 900s/)
+  assert.equal(
+    lines.some((line) => line.includes("pi-1") || line.includes("pi-2") || line.includes("pi-3")),
+    false
+  )
+  assert.ok(lines.some((line) => line.includes("3 unchanged lanes · ctrl+o for all lanes")))
+})
+
 test("wait_for_jobs renderer bounds collapsed rows and never shows raw JSON", () => {
   const jobs = Array.from({ length: 12 }, (_, index) => ({
     alias: `pi-${index + 1}`,

@@ -90,6 +90,16 @@ export default function omagentsPiExtension(pi, options = {}) {
   let boardSubscriptions = []
   let observedJobStates = new Map()
   let retainedTerminalIds = []
+  // Parent tool calls that are executing right now. They share the live strip
+  // with background lanes so the widget answers one question: what is running?
+  const inflightTools = new Map()
+  const pendingToolRowTimers = new Map()
+  const MAX_INFLIGHT_TOOLS = 32
+  // Tools that finish faster than this never enter the strip: their result is
+  // already in the transcript, and flashing a row for one frame is noise.
+  const toolRowMountMs = Number.isFinite(options.toolRowMountMs)
+    ? Math.max(0, options.toolRowMountMs)
+    : 300
   let openHistory
   // Degradations are recorded, never printed: Pi draws stderr above the TUI
   // before the first frame, so a supported-but-degraded state would only flash
@@ -552,12 +562,30 @@ export default function omagentsPiExtension(pi, options = {}) {
     }
   }
 
+  function buildInflightToolRows(now) {
+    const rows = []
+    for (const call of inflightTools.values()) {
+      if (call.parentToolCallId) continue
+      if (now - call.startedAt < toolRowMountMs) continue
+      const elapsedSeconds = Math.max(0, Math.round((now - call.startedAt) / 1000))
+      rows.push({
+        id: `tool:${call.toolCallId}`,
+        alias: call.label ?? call.toolName,
+        executionState: "running",
+        elapsedSeconds,
+        activity: call.activity,
+      })
+    }
+    return rows
+  }
+
   function buildWidgetModel() {
     const board = currentBoard
     const model = { frame: widgetFrame, active: [], retained: [], pinned: undefined }
+    const now = typeof board?.board?.now === "function" ? board.board.now() : Date.now()
+    model.active.push(...buildInflightToolRows(now))
     if (!board || !activeSessionId) return model
     const jobs = board.board.list({ parentSessionId: activeSessionId })
-    const now = typeof board.board.now === "function" ? board.board.now() : Date.now()
     const liveOwned = new Set(board.board.snapshot?.().liveOwnedJobIds ?? [])
     const queuedAttemptIds = new Set(
       jobs
@@ -580,7 +608,11 @@ export default function omagentsPiExtension(pi, options = {}) {
         .map((job) => job.id)
     )
     const lanes = projectPiLanes(jobs, { queuedAttemptIds, orphanAttemptIds })
+    const waitingOnLanes = [...inflightTools.values()].some(
+      (call) => call.toolName === "wait_for_jobs" && call.waitCoversLanes === true
+    )
     for (const lane of lanes) {
+      if (waitingOnLanes && lane.state !== "idle") continue
       if (lane.state === "idle" && !retainedTerminalIds.includes(lane.latestJobId)) continue
       const attemptId = lane.activeAttemptId ?? lane.latestJobId
       const attempt = jobs.find((job) => job.id === attemptId) ?? jobs.at(-1)
@@ -632,6 +664,96 @@ export default function omagentsPiExtension(pi, options = {}) {
           lines: [],
           reason: result?.reason ?? "no transcript is available",
         }
+  }
+
+  function describeToolCall(toolName, input) {
+    const args = input && typeof input === "object" ? input : {}
+    const path = args.path ?? args.filePath
+    const label = toolName.startsWith("mcp__") ? toolName : toolName
+    if (toolName === "bash" && typeof args.command === "string") {
+      const first = args.command.split("\n")[0]
+      return first.length > 0 ? first : "bash"
+    }
+    if (typeof path === "string" && path.length > 0) return path
+    if (toolName === "wait_for_jobs") {
+      if (Array.isArray(args.jobIds) && args.jobIds.length > 0) {
+        return `${args.jobIds.length} lane${args.jobIds.length > 1 ? "s" : ""}`
+      }
+      return "all active"
+    }
+    if (toolName === "subagent" || toolName === "subagent_fork") {
+      return typeof args.description === "string" && args.description.trim()
+        ? args.description
+        : undefined
+    }
+    if (typeof args.pattern === "string") return args.pattern
+    if (typeof args.query === "string") return args.query
+    return undefined
+  }
+
+  function beginInflightTool(event) {
+    if (isSubagent || !event?.toolCallId) return
+    if (inflightTools.size >= MAX_INFLIGHT_TOOLS) return
+    const startedAt = Date.now()
+    const summary = describeToolCall(event.toolName, event.args ?? event.input)
+    inflightTools.set(event.toolCallId, {
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      parentToolCallId: event.parentToolCallId,
+      startedAt,
+      label: event.toolName,
+      activity: summary,
+    })
+    if (toolRowMountMs > 0 && !pendingToolRowTimers.has(event.toolCallId)) {
+      const timer = widgetTimers.setTimeout(() => {
+        pendingToolRowTimers.delete(event.toolCallId)
+        syncWidget(sessionCtx ?? statusCtx)
+      }, toolRowMountMs)
+      timer?.unref?.()
+      pendingToolRowTimers.set(event.toolCallId, timer)
+    }
+    syncWidget(sessionCtx ?? statusCtx)
+  }
+
+  function clearPendingToolRowTimer(toolCallId) {
+    const timer = pendingToolRowTimers.get(toolCallId)
+    if (timer === undefined) return
+    pendingToolRowTimers.delete(toolCallId)
+    try {
+      widgetTimers.clearTimeout(timer)
+    } catch {
+      // A cleared mount timer never affects the call it was waiting for.
+    }
+  }
+
+  // A running wait summarizes its lanes in one row instead of repeating the
+  // lane rows that the Board already shows in the same strip.
+  function updateInflightWait(toolCallId, details) {
+    const call = inflightTools.get(toolCallId)
+    if (!call || call.toolName !== "wait_for_jobs") return
+    const jobs = Array.isArray(details?.jobs) ? details.jobs : []
+    const active = Number.isFinite(details?.activeAttemptCount)
+      ? details.activeAttemptCount
+      : jobs.filter((job) => ["running", "cancelling", "queued"].includes(job.executionState))
+          .length
+    const observed = Number.isFinite(details?.observedAttemptCount)
+      ? details.observedAttemptCount
+      : jobs.length
+    const finished = Math.max(0, observed - active)
+    const lanes = Math.max(observed, active)
+    call.waitCoversLanes = lanes > 0 || details?.reason === "waiting"
+    call.activity = `${lanes} lane${lanes === 1 ? "" : "s"} · ${active} running · ${finished} done`
+    if (details && details.reason && details.reason !== "waiting") {
+      call.activity = `${call.activity} · ${details.reason}`
+    }
+    syncWidget(sessionCtx ?? statusCtx)
+  }
+
+  function endInflightTool(event) {
+    if (isSubagent || !event?.toolCallId) return
+    clearPendingToolRowTimer(event.toolCallId)
+    inflightTools.delete(event.toolCallId)
+    syncWidget(sessionCtx ?? statusCtx)
   }
 
   function syncWidget(ctx) {
@@ -1005,6 +1127,23 @@ export default function omagentsPiExtension(pi, options = {}) {
     return systemPrompt === event.systemPrompt ? undefined : { systemPrompt }
   })
 
+  // The live strip lists parent tool calls while they execute; nested calls
+  // (parentToolCallId) stay invisible because the outer call already owns the row.
+  pi.on("tool_execution_start", (event) => {
+    beginInflightTool(event)
+    return undefined
+  })
+  pi.on("tool_execution_end", (event) => {
+    endInflightTool(event)
+    return undefined
+  })
+  pi.on("turn_end", () => {
+    for (const toolCallId of pendingToolRowTimers.keys()) clearPendingToolRowTimer(toolCallId)
+    inflightTools.clear()
+    syncWidget(sessionCtx ?? statusCtx)
+    return undefined
+  })
+
   // Enforce the wait rule at the tool boundary. A prompt-only prohibition was
   // already shown to fail: the model knows what not to do and falls back to a
   // fixed sleep when the thing it waits on is not a Board lane.
@@ -1113,6 +1252,7 @@ export default function omagentsPiExtension(pi, options = {}) {
       getSessionId: () => activeSessionId,
       waitTimers: options.waitTimers,
       diagnostics,
+      onWaitUpdate: updateInflightWait,
     })
     research?.registerTools(pi)
 
@@ -1370,6 +1510,8 @@ export default function omagentsPiExtension(pi, options = {}) {
     }
     openHistory = undefined
     detachBoardWatchers()
+    for (const toolCallId of pendingToolRowTimers.keys()) clearPendingToolRowTimer(toolCallId)
+    inflightTools.clear()
     teardownWidget()
     try {
       await disposeLsp()
