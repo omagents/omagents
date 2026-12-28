@@ -28,7 +28,7 @@ function renderResult(name, result, options = {}, width = 100, theme = ansiTheme
   return lines.map(stripAnsi)
 }
 
-test("live widget rows share aligned columns and a tree-connected hint", () => {
+test("live widget rows share aligned columns without a dedicated footer", () => {
   const model = {
     frame: 2,
     active: [
@@ -73,7 +73,10 @@ test("live widget rows share aligned columns and a tree-connected hint", () => {
     plain[3].indexOf("bash"),
   ]
   assert.equal(new Set(activityColumns).size, 1, plain.join("\n"))
-  assert.ok(plain.at(-1).startsWith("└ "))
+  assert.equal(
+    plain.some((line) => line.includes("/agents")),
+    false
+  )
   assert.ok(plain.some((line) => line.includes("…")))
   assert.ok(plain.every((line) => !line.includes("  ame ")))
   assert.ok(lines.every((line) => displayWidth(line) <= 100))

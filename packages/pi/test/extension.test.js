@@ -1679,6 +1679,36 @@ test("the live strip lists in-flight parent tools and summarizes a running wait"
   assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
 })
 
+test("the live strip grows with terminal height without a fixed row cap", async (t) => {
+  const timers = createFakeWidgetTimers()
+  const { pi } = setupExtension(t, { waitTimers: timers, toolRowMountMs: 0 })
+  const ctx = createTuiCtx("p1")
+  await start(pi, ctx)
+  await pi.handlers.get("session_start")({ reason: "startup" }, ctx)
+
+  for (let index = 0; index < 8; index += 1) {
+    pi.handlers.get("tool_execution_start")({
+      toolCallId: `c${index}`,
+      toolName: "bash",
+      args: { command: `run-${index}` },
+    })
+  }
+  const factory = ctx.widgetWrites
+    .filter(([name, content]) => name === "omagents" && typeof content === "function")
+    .at(-1)?.[1]
+  assert.equal(typeof factory, "function")
+  const theme = { fg: (token, text) => `[${token}]${text}[/]` }
+  const tall = factory({ terminal: { rows: 30 }, requestRender() {} }, theme).render(90)
+  assert.equal(tall.length, 8)
+  assert.equal(
+    tall.some((line) => line.includes("more")),
+    false
+  )
+  const short = factory({ terminal: { rows: 10 }, requestRender() {} }, theme).render(90)
+  assert.equal(short.length, 4)
+  assert.ok(short.some((line) => line.includes("+5 more")))
+})
+
 test("tools shorter than the mount threshold never flash a row and leave no timer behind", async (t) => {
   const timers = createFakeWidgetTimers()
   const timeouts = new Set()

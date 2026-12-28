@@ -129,8 +129,8 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
   scrollable overlay; there is no pin mode. The parent model can call `subagent_log` for bounded,
   authorized slices; failed jobs include a short failure trace in the Board note
   and `wait_for_jobs`. The live strip lists what is running right now: parent tool calls that take
-  longer than 300 ms (nested calls stay hidden) and background lanes share at most four
-  rows with running rows first, in aligned glyph/name/elapsed columns with a spinner and
+  longer than 300 ms (nested calls stay hidden) and background lanes share a strip sized
+  from the terminal height (about 40%, at least four rows) with running rows first, in aligned glyph/name/elapsed columns with a spinner and
   stable ellipsis truncation. A running `wait_for_jobs` collapses into one
   `N lanes · N running · N done` row and hides the lane rows it covers; tool rows leave
   the moment the call ends. Completed lanes show a static last tool and final assistant

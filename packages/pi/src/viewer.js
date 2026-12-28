@@ -76,8 +76,6 @@ export function marqueeActivity(text, frame = 0, width = 80) {
   return sliceByDisplayWidth(value, offset, width)
 }
 
-const LIVE_ROWS = 4
-
 function laneLabel(job) {
   return job.alias ?? job.childName ?? job.name ?? "lane"
 }
@@ -166,25 +164,18 @@ function buildWidgetLines(model = {}, width = 80, theme, { maxLines } = {}) {
   const columns = liveColumns(jobs, width)
   const body = jobs.map((job) => liveRow(job, width, theme, frame, columns))
   const targets = jobs.map((job) => job.id)
-  const limit = Math.max(1, maxLines ?? WIDGET_LINE_BUDGET)
-  const liveLimit = Math.min(limit, LIVE_ROWS + 1)
-  if (body.length + 1 <= liveLimit) {
-    return {
-      lines: [...body, truncateToWidth(footerText(Boolean(model.showAgents)), width)],
-      targets: [...targets, undefined],
-    }
-  }
-  const bodySlots = Math.max(1, liveLimit - 1)
-  const hidden = Math.max(0, body.length - bodySlots)
+  const limit =
+    Number.isFinite(maxLines) && maxLines > 0
+      ? Math.max(1, Math.floor(maxLines))
+      : WIDGET_LINE_BUDGET
+  if (body.length <= limit) return { lines: body, targets }
+  const bodySlots = Math.max(0, limit - 1)
+  const hidden = body.length - bodySlots
   const lines = body.slice(0, bodySlots)
   const lineTargets = targets.slice(0, bodySlots)
   lines.push(truncateToWidth(`└ +${hidden} more`, width))
   lineTargets.push(undefined)
   return { lines, targets: lineTargets }
-}
-
-function footerText(showAgents) {
-  return showAgents ? "└ /agents · Enter details" : "└ /agents"
 }
 
 export function formatWidgetLines(model = {}, width = 80, theme, options = {}) {

@@ -801,7 +801,11 @@ export default function omagentsPiExtension(pi, options = {}) {
           tui,
           theme,
           getModel: buildWidgetModel,
-          getMaxLines: () => Math.max(4, Math.min(12, tui?.terminal?.rows ?? 12)),
+          getMaxLines: () => {
+            const rows = Number(tui?.terminal?.rows)
+            if (!Number.isFinite(rows) || rows <= 0) return 12
+            return Math.max(4, Math.floor(rows * 0.4))
+          },
           onOpenLane: (laneId) => openAgents(sessionCtx ?? statusCtx, laneId),
         })
         return widgetComponent
