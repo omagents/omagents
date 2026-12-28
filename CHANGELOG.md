@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.1] - 2026-12-28
+
+### Changed
+
+- **The Pi above-editor live strip sizes itself from terminal height.** The fixed four-row and twelve-row caps are removed; the strip uses about 40% of terminal height (minimum four rows), keeps the overflow `└ +N more` row, and no longer spends a separate line on a `/agents` footer hint.
+
+### Fixed
+
+- **Windows deep-research prompt command test.** The brief/evidence test now parses the generated PowerShell command instead of treating the leading `&` call operator as an executable, restoring the Windows CI lane.
+
 ## [0.31.0] - 2026-12-28
 
 ### Added
