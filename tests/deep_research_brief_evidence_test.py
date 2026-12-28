@@ -25,6 +25,41 @@ def dispatch_from(output: str) -> dict:
     return json.loads(normalized[start:])
 
 
+def command_argv(command: str) -> list[str]:
+    """Parse a generated command for the platform shell printed in the prompt."""
+    if os.name != "nt":
+        return shlex.split(command)
+    text = command.strip()
+    if text.startswith("& "):
+        text = text[2:].lstrip()
+    args: list[str] = []
+    index = 0
+    while index < len(text):
+        if text[index].isspace():
+            index += 1
+            continue
+        if text[index] == "'":
+            index += 1
+            value: list[str] = []
+            while index < len(text):
+                if text[index] == "'":
+                    if index + 1 < len(text) and text[index + 1] == "'":
+                        value.append("'")
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                value.append(text[index])
+                index += 1
+            args.append("".join(value))
+            continue
+        start = index
+        while index < len(text) and not text[index].isspace():
+            index += 1
+        args.append(text[start:index])
+    return args
+
+
 def payload_finding(task: dict) -> dict:
     return {
         "findings": [
@@ -196,7 +231,7 @@ class BriefAndEvidenceTest(unittest.TestCase):
             / f"{task['task_id']}.json"
         )
         # Missing usage fails validation before any canonical evidence is written.
-        evidence_argv = shlex.split(evidence_command, posix=os.name != "nt")
+        evidence_argv = command_argv(evidence_command)
         missing = subprocess.run(
             evidence_argv,
             cwd=self.project,
