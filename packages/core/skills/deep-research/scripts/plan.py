@@ -281,12 +281,146 @@ def build_tasks(
     return tasks
 
 
+def _normalize_brief_rows(rows: Any, name: str, prefix: str) -> list[dict[str, Any]]:
+    """Normalize author-supplied items or fields, assigning stable missing IDs."""
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"'{name}' must be a non-empty list of objects")
+    normalized: list[dict[str, Any]] = []
+    seen: list[str] = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"{name}[{index}] must be an object")
+        value = copy.deepcopy(row)
+        identity = value.get("id")
+        if identity is None or (isinstance(identity, str) and not identity.strip()):
+            identity = next_id(prefix, seen)
+            value["id"] = identity
+        if not isinstance(identity, str) or not identity.strip():
+            raise ValueError(f"{name}[{index}].id must be a nonblank string")
+        if identity in seen:
+            raise ValueError(f"Duplicate {name} id '{identity}'")
+        if name == "items" and not isinstance(value.get("name"), str):
+            description = value.get("description")
+            if not isinstance(description, str) or not description.strip():
+                raise ValueError(f"items[{index}] needs a name or description")
+            value["name"] = description
+        if name == "items" and not isinstance(value.get("description"), str):
+            value["description"] = value.get("name", "")
+        if name == "fields" and not isinstance(value.get("name"), str):
+            if isinstance(value.get("description"), str) and value["description"].strip():
+                value["name"] = value["description"]
+            else:
+                raise ValueError(f"fields[{index}] needs a name or description")
+        seen.append(identity)
+        normalized.append(value)
+    return normalized
+
+
+BRIEF_KEYS = frozenset({
+    "query",
+    "context",
+    "template",
+    "mode",
+    "max_research_loops",
+    "batch_size",
+    "items_per_agent",
+    "search_tools",
+    "language",
+    "budgets",
+    "items",
+    "fields",
+    "objectives",
+})
+
+
+def plan_from_brief(
+    brief: Any,
+    *,
+    pre_research_path: str | None = None,
+) -> dict[str, Any]:
+    """Build one complete plan from a small user-authored brief."""
+    if not isinstance(brief, dict):
+        raise ValueError("Plan brief must be a JSON object")
+    unexpected = sorted(set(brief) - BRIEF_KEYS)
+    if unexpected:
+        raise ValueError(
+            "Plan brief contains unsupported keys: " + ", ".join(unexpected)
+        )
+    query = brief.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Plan brief requires a non-empty 'query' string")
+    context = brief.get("context", "")
+    if not isinstance(context, str):
+        raise ValueError("Plan brief 'context' must be a string")
+    template = brief.get("template", DEFAULT_TEMPLATE)
+    if template not in REPORT_TEMPLATES:
+        raise ValueError(f"Unknown template '{template}'. Choose from {REPORT_TEMPLATES}")
+
+    overrides: dict[str, Any] = {}
+    for key in (
+        "mode",
+        "max_research_loops",
+        "batch_size",
+        "items_per_agent",
+        "search_tools",
+        "language",
+        "budgets",
+    ):
+        if key in brief:
+            overrides[key] = brief[key]
+    if "search_tools" in overrides:
+        tools = overrides["search_tools"]
+        if isinstance(tools, str):
+            overrides["search_tools"] = [part.strip() for part in tools.split(",") if part.strip()]
+        elif not isinstance(tools, list) or any(
+            not isinstance(part, str) or not part.strip() for part in tools
+        ):
+            raise ValueError("Plan brief 'search_tools' must be a list of strings or a comma-separated string")
+    if overrides.get("mode") is None:
+        overrides.pop("mode", None)
+    elif overrides["mode"] == "auto":
+        import triggers
+
+        overrides["mode"] = triggers.resolve_research_mode(query)
+
+    items = None
+    if "items" in brief:
+        items = _normalize_brief_rows(brief["items"], "items", "item")
+    fields = None
+    if "fields" in brief:
+        fields = _normalize_brief_rows(brief["fields"], "fields", "field")
+    objectives = None
+    if "objectives" in brief:
+        raw_objectives = brief["objectives"]
+        if not isinstance(raw_objectives, list) or any(
+            not isinstance(item, str) or not item.strip() for item in raw_objectives
+        ):
+            raise ValueError("Plan brief 'objectives' must be a list of non-empty strings")
+        objectives = list(raw_objectives)
+
+    plan = default_plan(
+        query,
+        context,
+        template,
+        config_overrides=overrides,
+        pre_research_path=pre_research_path,
+        items=items,
+        fields=fields,
+        objectives=objectives,
+    )
+    validate_plan(plan)
+    return plan
+
+
 def default_plan(
     query: str,
     context: str = "",
     template: str = DEFAULT_TEMPLATE,
     config_overrides: dict[str, Any] | None = None,
     pre_research_path: str | None = None,
+    items: list[dict[str, Any]] | None = None,
+    fields: list[dict[str, Any]] | None = None,
+    objectives: list[str] | None = None,
 ) -> dict[str, Any]:
     """Return a v2 plan template for the given query.
 
@@ -316,16 +450,28 @@ def default_plan(
         config["batch_size"], config["budgets"]["max_children"]
     )
 
-    fields = default_fields(query, template)
+    if fields is not None:
+        fields = _normalize_brief_rows(fields, "fields", "field")
+    else:
+        fields = default_fields(query, template)
 
-    items: list[dict[str, Any]] = []
-    if pre_research_path:
-        items = items_from_pre_research(pre_research_path)
-    if not items:
-        items = default_items(query)
-    items = items[: min(
-        config["budgets"]["max_items"], config["budgets"]["max_tasks"]
-    )]
+    if items is not None:
+        items = _normalize_brief_rows(items, "items", "item")
+        max_items = min(config["budgets"]["max_items"], config["budgets"]["max_tasks"])
+        if len(items) > max_items:
+            raise ValueError(
+                f"Plan brief items ({len(items)}) exceed config.budgets limits ({max_items}); "
+                "reduce items or use a larger mode"
+            )
+    else:
+        items = []
+        if pre_research_path:
+            items = items_from_pre_research(pre_research_path)
+        if not items:
+            items = default_items(query)
+        items = items[: min(
+            config["budgets"]["max_items"], config["budgets"]["max_tasks"]
+        )]
 
     tasks = build_tasks(items, fields, config)
 
@@ -334,7 +480,7 @@ def default_plan(
         "query": query,
         "context": context or "",
         "template": template,
-        "objectives": DEFAULT_OBJECTIVES.copy(),
+        "objectives": list(objectives) if objectives is not None else DEFAULT_OBJECTIVES.copy(),
         "items": items,
         "fields": fields,
         "tasks": tasks,
@@ -593,6 +739,7 @@ def add_fields(plan: dict[str, Any], fields_json: str) -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate or validate a deep-research plan.")
     parser.add_argument("--query", "-q", help="User's research query")
+    parser.add_argument("--brief", help="Path to one JSON plan brief (query, template, mode, items, fields, ...)")
     parser.add_argument("--context", "-c", default="", help="Additional context for the research")
     parser.add_argument("--template", "-t", default=DEFAULT_TEMPLATE, choices=REPORT_TEMPLATES,
                         help=f"Report template (default: {DEFAULT_TEMPLATE})")
@@ -609,7 +756,16 @@ def main() -> None:
     parser.add_argument("--language", help="Report language (auto, en, zh, ja, ko)")
     args = parser.parse_args()
 
-    if args.input:
+    if args.brief:
+        if args.query or args.input or args.add_items or args.add_fields:
+            parser.error("--brief cannot be combined with --query, --input, --add-items, or --add-fields")
+        try:
+            brief = json.loads(Path(args.brief).read_text(encoding="utf-8"))
+            plan = plan_from_brief(brief, pre_research_path=args.pre_research)
+        except (OSError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1)
+    elif args.input:
         plan = json.loads(Path(args.input).read_text(encoding="utf-8"))
         validate_plan(plan)
         if args.add_items:
@@ -642,7 +798,7 @@ def main() -> None:
         )
         validate_plan(plan)
     else:
-        parser.error("Provide either --query or --input")
+        parser.error("Provide --query, --brief, or --input")
 
     plan_json = json.dumps(plan, indent=2, ensure_ascii=False)
 

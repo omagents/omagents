@@ -2,7 +2,9 @@
 
 ## Evidence
 
-Each assignment writes exactly one JSON object to its dispatch `output_path`. `task_id`, `item_id`, `type`, and ordered `field_ids` must match the selected plan task. Every usable finding needs an original `source`, `url`, `file`, or `repo` and at least one non-uncertain requested `field_data` value.
+Each assignment's canonical evidence is exactly one JSON object written to its dispatch `output_path`. `task_id`, `item_id`, `type`, and ordered `field_ids` must match the selected plan task. Every usable finding needs an original `source`, `url`, `file`, or `repo` and at least one non-uncertain requested `field_data` value.
+
+Children normally author only a compact payload (`findings`, `gaps`, optional `outcome`; no task identity) and run `deep_research.py evidence <task-id> --input <payload> --complete --search-calls <n> --fetch-calls <n> --elapsed-seconds <n>`. The helper derives `type`, `task_id`, `item_id`, `field_ids`, `focus`, and `iteration` from the plan, merges usage flags, validates against the selected task, and writes the canonical object during completion. Payloads carrying derived metadata keys fail closed. The canonical object below remains the complete storage/ingestion contract.
 
 ```json
 {
@@ -56,7 +58,7 @@ Do not combine `no_evidence` with finding entries. Do not use missing sources, e
 
 ## Ingestion
 
-`deep_research.py complete <task-id> --workspace <dir>` reads canonical evidence. Add `--dispatch-id <id>` for lease correlation and either `--input <file>` or `--stdin` for deterministic external ingestion. All lease/queue checks precede canonical promotion; exact input bytes are persisted in a content-addressed last-good snapshot, and the queue records their SHA-256 digest before the lease finalizes. A later write failure restores the previous evidence, queue, and lease bytes. After process death, queue-completed/lease-pending state reconciles only from the committed digest/snapshot; a canonical file is never compared to itself to authorize an A→B retry or completed↔no_evidence flip. Genuine pre-digest queue commits receive a one-time snapshot binding.
+`deep_research.py complete <task-id> --workspace <dir>` reads canonical evidence. Add `--dispatch-id <id>` for lease correlation and either `--input <file>` or `--stdin` for deterministic external ingestion. `deep_research.py evidence <task-id> --input <payload> [--complete]` composes and validates canonical evidence from a compact payload; `--complete` additionally promotes it and finalizes the lease atomically. All lease/queue checks precede canonical promotion; exact input bytes are persisted in a content-addressed last-good snapshot, and the queue records their SHA-256 digest before the lease finalizes. A later write failure restores the previous evidence, queue, and lease bytes. After process death, queue-completed/lease-pending state reconciles only from the committed digest/snapshot; a canonical file is never compared to itself to authorize an A→B retry or completed↔no_evidence flip. Genuine pre-digest queue commits receive a one-time snapshot binding.
 
 ## Dispatch leases
 

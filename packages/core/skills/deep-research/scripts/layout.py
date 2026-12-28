@@ -387,7 +387,9 @@ def _raise_workspace_overlap(workspace: Path) -> None:
     raise LayoutError(
         f"Public workspace {workspace} would overlap internal "
         "run or loop storage; select a separate child workspace "
-        "(for example, --workspace research/topic)."
+        "(for example, --workspace research/topic). Use the public --workspace "
+        "path printed in the dispatch command, never the internal "
+        ".omagents/deep-research directory."
     )
 
 

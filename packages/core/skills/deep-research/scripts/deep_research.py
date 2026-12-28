@@ -89,29 +89,57 @@ def run_plan(args: argparse.Namespace) -> int:
     layout.storage_dir.mkdir(parents=True, exist_ok=True)
     plan_path = layout.plan_path
 
-    cmd_args: list[str] = [
-        "--query", args.query,
-        "--template", args.template,
-        "--mode", getattr(args, "mode", "standard"),
-        "--output", str(plan_path),
-    ]
-    if args.context:
-        cmd_args.extend(["--context", args.context])
+    brief = getattr(args, "brief", None)
+    if brief:
+        overrides = [
+            name for name, value in (
+                ("--query", args.query),
+                ("--template", args.template),
+                ("--mode", getattr(args, "mode", None)),
+                ("--context", args.context or None),
+                ("--max-loops", args.max_loops),
+                ("--batch-size", args.batch_size),
+                ("--items-per-agent", getattr(args, "items_per_agent", None)),
+                ("--search-tools", args.search_tools),
+                ("--language", args.language),
+            ) if value is not None
+        ]
+        if overrides:
+            print(
+                "Error: --brief carries the plan parameters; omit "
+                + ", ".join(overrides),
+                file=sys.stderr,
+            )
+            return 1
+        cmd_args: list[str] = ["--brief", brief, "--output", str(plan_path)]
+    else:
+        if not args.query:
+            print("Error: --query or --brief is required", file=sys.stderr)
+            return 1
+        cmd_args = [
+            "--query", args.query,
+            "--template", args.template or "survey",
+            "--mode", getattr(args, "mode", None) or "standard",
+            "--output", str(plan_path),
+        ]
+        if args.context:
+            cmd_args.extend(["--context", args.context])
     pre_research = args.pre_research
     if not pre_research and layout.pre_research_path.exists():
         pre_research = str(layout.pre_research_path)
     if pre_research:
         cmd_args.extend(["--pre-research", pre_research])
-    if args.max_loops is not None:
-        cmd_args.extend(["--max-loops", str(args.max_loops)])
-    if args.batch_size is not None:
-        cmd_args.extend(["--batch-size", str(args.batch_size)])
-    if getattr(args, "items_per_agent", None) is not None:
-        cmd_args.extend(["--items-per-agent", str(args.items_per_agent)])
-    if args.search_tools:
-        cmd_args.extend(["--search-tools", args.search_tools])
-    if args.language:
-        cmd_args.extend(["--language", args.language])
+    if not brief:
+        if args.max_loops is not None:
+            cmd_args.extend(["--max-loops", str(args.max_loops)])
+        if args.batch_size is not None:
+            cmd_args.extend(["--batch-size", str(args.batch_size)])
+        if getattr(args, "items_per_agent", None) is not None:
+            cmd_args.extend(["--items-per-agent", str(args.items_per_agent)])
+        if args.search_tools:
+            cmd_args.extend(["--search-tools", args.search_tools])
+        if args.language:
+            cmd_args.extend(["--language", args.language])
     return run_script("plan.py", cmd_args)
 
 
@@ -299,6 +327,138 @@ def run_complete(args: argparse.Namespace) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     print(f"Task {args.task_id} completed with outcome {outcome}.")
+    return 0
+
+
+def _selected_plan_task(plan: dict[str, Any], task_id: str) -> dict[str, Any]:
+    tasks = plan.get("tasks")
+    if not isinstance(tasks, list):
+        raise ValueError("plan.json tasks must be a list")
+    matches = [
+        task for task in tasks
+        if isinstance(task, dict) and task.get("id") == task_id
+    ]
+    if not matches:
+        raise ValueError(f"Unknown selected task_id {task_id!r}")
+    if len(matches) > 1:
+        raise ValueError(f"Selected task_id {task_id!r} is ambiguous in the plan")
+    return matches[0]
+
+
+def _compose_evidence(
+    plan: dict[str, Any],
+    task_id: str,
+    payload: Any,
+    args: argparse.Namespace,
+) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("Evidence payload must be one JSON object")
+    allowed = {"findings", "usage", "gaps", "outcome"}
+    unexpected = sorted(set(payload) - allowed)
+    if unexpected:
+        raise ValueError(
+            "Evidence payload must contain only findings, usage, gaps, and outcome; "
+            "task identity is derived from the plan. Remove: " + ", ".join(unexpected)
+        )
+    task = _selected_plan_task(plan, task_id)
+    usage = payload.get("usage")
+    if usage is None:
+        usage = {}
+    if not isinstance(usage, dict):
+        raise ValueError("Evidence payload usage must be an object")
+    usage = dict(usage)
+    for key in ("search_calls", "fetch_calls", "elapsed_seconds"):
+        flag = key if key == "elapsed_seconds" else key.replace("_seconds", "")
+        value = getattr(args, flag, None)
+        if value is not None:
+            usage[key] = value
+    composed: dict[str, Any] = {
+        "type": task.get("type", "web"),
+        "task_id": task_id,
+        "item_id": task.get("item_id", ""),
+        "field_ids": list(task.get("field_ids", [])),
+        "focus": task.get("focus", ""),
+        "iteration": task.get("iteration", 0),
+        "findings": payload.get("findings"),
+    }
+    if usage:
+        composed["usage"] = usage
+    if "gaps" in payload:
+        composed["gaps"] = payload["gaps"]
+    else:
+        composed["gaps"] = []
+    if "outcome" in payload:
+        composed["outcome"] = payload["outcome"]
+    return composed
+
+
+def run_evidence(args: argparse.Namespace) -> int:
+    """Compose, validate, and optionally complete one task from a compact payload."""
+    layout = resolve_layout(args)
+    plan_path = layout.plan_path
+    if not plan_path.exists():
+        print(f"Error: no plan.json found in {layout.workspace}", file=sys.stderr)
+        return 1
+    try:
+        if args.input == "-":
+            raw = sys.stdin.buffer.read()
+        else:
+            raw = Path(args.input).read_bytes()
+        payload = json.loads(raw.decode("utf-8"))
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        if not isinstance(plan, dict) or plan.get("version") != 2:
+            raise ValueError("plan.json must be a v2 object")
+        evidence = _compose_evidence(plan, args.task_id, payload, args)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    result = validate_findings(evidence, plan, task_id=args.task_id)
+    _print_validation(result)
+    if not result["valid"]:
+        return 1
+    if "budgets" in plan.get("config", {}) and "usage" not in evidence:
+        print(
+            "Error: this plan requires usage; pass --search-calls, --fetch-calls, "
+            "and --elapsed-seconds (or include usage in the payload)",
+            file=sys.stderr,
+        )
+        return 1
+
+    findings_path = _findings_path(layout, args.task_id)
+    canonical_bytes = (
+        json.dumps(evidence, ensure_ascii=False, indent=2) + "\n"
+    ).encode("utf-8")
+    if getattr(args, "complete", False):
+        try:
+            outcome = complete_task(
+                layout,
+                args.task_id,
+                outcome=result["outcome"],
+                result=f"Validated {result['outcome']} findings",
+                evidence_path=findings_path,
+                dispatch_id=getattr(args, "dispatch_id", None),
+                require_lease="budgets" in plan.get("config", {}),
+                max_seconds=plan.get("config", {}).get("budgets", {}).get("max_seconds"),
+                evidence=evidence,
+                evidence_bytes=canonical_bytes,
+            )
+        except (LayoutError, OSError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        print(f"Task {args.task_id} completed with outcome {outcome}.")
+        return 0
+    if getattr(args, "dispatch_id", None):
+        print("Error: --dispatch-id requires --complete", file=sys.stderr)
+        return 1
+    try:
+        from leases import _atomic_write_bytes
+
+        _atomic_write_bytes(findings_path, canonical_bytes)
+    except OSError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    print(f"Evidence written to {findings_path}.")
     return 0
 
 
@@ -611,12 +771,14 @@ def run_status(args: argparse.Namespace) -> int:
 
 
 def run_pipeline(args: argparse.Namespace) -> int:
+    brief = getattr(args, "brief", None)
     new_run_values = {
         "--query": args.query,
         "--template": args.template,
         "--mode": args.mode,
         "--search-tools": getattr(args, "search_tools", None),
         "--items-per-agent": getattr(args, "items_per_agent", None),
+        "--brief": brief,
     }
     if args.resume:
         conflicts = [name for name, value in new_run_values.items() if value is not None]
@@ -637,6 +799,17 @@ def run_pipeline(args: argparse.Namespace) -> int:
     elif args.discover and args.skip_pre_research:
         print("Error: --discover and --skip-pre-research are mutually exclusive", file=sys.stderr)
         return 1
+    if brief and not args.resume:
+        conflicts = [
+            name for name, value in new_run_values.items()
+            if name != "--brief" and value is not None
+        ]
+        if conflicts:
+            print(
+                "Error: --brief carries the plan parameters; omit " + ", ".join(conflicts),
+                file=sys.stderr,
+            )
+            return 1
 
     layout = resolve_layout(args)
     extra_args = ["run-all", "--workspace", str(layout.workspace)]
@@ -644,11 +817,13 @@ def run_pipeline(args: argparse.Namespace) -> int:
         extra_args.extend(["--registration", str(layout.registration_path)])
     if args.resume:
         extra_args.append("--resume")
+    elif brief:
+        extra_args.extend(["--brief", brief])
     elif args.query:
         extra_args.extend(["--query", args.query])
         extra_args.extend(["--template", args.template or "survey"])
     else:
-        print("Error: --query or --resume required", file=sys.stderr)
+        print("Error: --query, --brief, or --resume required", file=sys.stderr)
         return 1
     if getattr(args, "skip_pre_research", False):
         extra_args.append("--skip-pre-research")
@@ -656,7 +831,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         extra_args.append("--discover")
     if getattr(args, "polish", False):
         extra_args.append("--polish")
-    if not args.resume:
+    if not args.resume and not brief:
         extra_args.extend(["--mode", args.mode or "auto"])
         if getattr(args, "search_tools", None):
             extra_args.extend(["--search-tools", args.search_tools])
@@ -750,13 +925,16 @@ def main() -> int:
 
     # plan
     plan_parser = subparsers.add_parser("plan", help="Generate a research plan")
-    plan_parser.add_argument("--query", "-q", required=True, help="Research query")
+    plan_parser.add_argument("--query", "-q", help="Research query")
+    plan_parser.add_argument(
+        "--brief", help="One JSON plan brief carrying query, template, mode, items, and fields"
+    )
     plan_parser.add_argument("--context", "-c", default="", help="Additional research context")
-    plan_parser.add_argument("--template", "-t", default="survey", choices=["comparison", "survey", "technical", "custom"],
+    plan_parser.add_argument("--template", "-t", default=None, choices=["comparison", "survey", "technical", "custom"],
                             help="Report template (default: survey)")
     plan_parser.add_argument("--workspace", "-w", help="Public deliverable directory (new runs must not contain .omagents)")
     plan_parser.add_argument("--pre-research", help="Path to pre_research.json for generating items from landscape scan")
-    plan_parser.add_argument("--mode", choices=["quick", "standard", "deep"], default="standard", help="Bounded operation mode")
+    plan_parser.add_argument("--mode", choices=["quick", "standard", "deep"], default=None, help="Bounded operation mode")
     plan_parser.add_argument("--max-loops", type=int, help="Override max_research_loops")
     plan_parser.add_argument("--batch-size", type=int, help="Override batch_size")
     plan_parser.add_argument("--items-per-agent", type=int, help="Maximum independent item assignments per child")
@@ -797,6 +975,20 @@ def main() -> int:
     ingestion.add_argument("--input", help="Read findings JSON from this file")
     ingestion.add_argument("--stdin", action="store_true", help="Read exactly one findings JSON object from stdin")
     complete_parser.set_defaults(func=run_complete)
+
+    evidence_parser = subparsers.add_parser(
+        "evidence",
+        help="Compose canonical evidence from a compact payload and optionally complete the lease",
+    )
+    evidence_parser.add_argument("task_id", help="Research task ID")
+    evidence_parser.add_argument("--workspace", "-w", help="Working directory")
+    evidence_parser.add_argument("--input", required=True, help="Payload JSON file path, or - for stdin")
+    evidence_parser.add_argument("--dispatch-id", help="Expected active dispatch lease identity")
+    evidence_parser.add_argument("--complete", action="store_true", help="Complete the dispatched lease after validation")
+    evidence_parser.add_argument("--search-calls", type=int, help="Actual web search call count")
+    evidence_parser.add_argument("--fetch-calls", type=int, help="Actual fetch call count")
+    evidence_parser.add_argument("--elapsed-seconds", type=float, help="Actual elapsed seconds for this task")
+    evidence_parser.set_defaults(func=run_evidence)
 
     bind_parser = subparsers.add_parser("bind", help="Bind a native Job Board ID to a pending dispatch lease")
     bind_parser.add_argument("task_id", help="Research task ID")
@@ -927,6 +1119,9 @@ def main() -> int:
     # run-all
     runall_parser = subparsers.add_parser("run-all", help="Run full research pipeline (with pause/resume)")
     runall_parser.add_argument("--query", "-q", help="Research query (required for first run)")
+    runall_parser.add_argument(
+        "--brief", help="One JSON plan brief carrying query, template, mode, items, and fields"
+    )
     runall_parser.add_argument("--template", "-t", default=None,
                               choices=["comparison", "survey", "technical", "custom"],
                               help="Report template (new run only)")

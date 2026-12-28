@@ -26,7 +26,16 @@ deep_research.py run-all --query "Research topic" --mode standard --workspace re
 deep_research.py run-all --resume --workspace research/topic
 ```
 
-Use `deep_research.py --help`, `deep_research.py run-all --help`, and `deep_research.py complete --help` for the full CLI. Python 3.11+ and Jinja2 are required; see `agents-python-tools` for the interpreter.
+When the query needs explicit items or fields, author one small plan brief JSON
+(`query`, `template`, `mode`, `items`, `fields`, optional config overrides) and
+pass it once instead of repeatedly editing plans:
+
+```bash
+deep_research.py plan --brief brief.json --workspace research/topic
+deep_research.py run-all --brief brief.json --workspace research/topic --skip-pre-research
+```
+
+Use `deep_research.py --help`, `deep_research.py plan --help`, `deep_research.py run-all --help`, `deep_research.py evidence --help`, and `deep_research.py complete --help` for the full CLI. Python 3.11+ and Jinja2 are required; see `agents-python-tools` for the interpreter.
 
 ## Provider routes
 
@@ -51,7 +60,7 @@ See `references/routes.md` for host mappings, fallback eligibility, evidence met
 - `awaiting_dispatches`: do not redispatch. Inspect actual native outcomes; inactivity is not completion.
 - `polish_report`: optional. Preserve citations, required sections, and every chart block, then resume.
 
-Every child writes and completes its own evidence with the embedded absolute command. The parent may also ingest with `complete --input <file>` or `complete --stdin`. A task completes only with a source-backed usable finding or an explicit `no_evidence` record containing attempted queries and a reason.
+Every child writes and completes its own evidence with the embedded absolute command. Preferred authoring is a compact payload (`findings`, `gaps`, optional `outcome`) plus `deep_research.py evidence <task-id> --workspace <dir> --input <payload> --dispatch-id <id> --complete --search-calls <n> --fetch-calls <n> --elapsed-seconds <n>`; the helper derives task identity from the plan, validates before touching canonical files, and completes the lease. Canonical full-object authoring still works through the embedded `complete` command. The parent may also ingest with `complete --input <file>` or `complete --stdin`. A task completes only with a source-backed usable finding or an explicit `no_evidence` record containing attempted queries and a reason.
 
 After an observed `failed`, `interrupted`, or `cancelled` native outcome, explicitly authorize another attempt:
 

@@ -39,7 +39,7 @@ from leases import (
     reconcile_completion_state,
     require_no_active_leases,
 )
-from plan import MODE_BUDGETS, RESEARCH_MODES
+from plan import MODE_BUDGETS, RESEARCH_MODES, plan_from_brief
 import triggers
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
@@ -1238,6 +1238,25 @@ def _subagent_dispatch(
                 layout, "complete", task_id, "--workspace", str(layout.workspace),
                 "--dispatch-id", dispatch_id,
             )
+            payload_path = layout.storage_dir / "state" / f"{task_id}.payload.json"
+            evidence_command = _deep_research_invocation(
+                layout, "evidence", task_id, "--workspace", str(layout.workspace),
+                "--input", str(payload_path), "--dispatch-id", dispatch_id, "--complete",
+            )
+            finding_schema = {
+                "source": "URL, repository, or file",
+                "title": "...",
+                "published_date": "YYYY-MM-DD or null",
+                "field_data": {field_id: "evidence" for field_id in field_ids},
+                "summary": "...",
+                "key_quotes": ["..."],
+                "relevance": "high|medium|low",
+                "uncertain": False,
+            }
+            payload_schema = {
+                "findings": [finding_schema],
+                "gaps": [],
+            }
             schema = {
                 "type": task.get("type", "web"),
                 "task_id": task_id,
@@ -1245,16 +1264,7 @@ def _subagent_dispatch(
                 "field_ids": field_ids,
                 "focus": task.get("focus", ""),
                 "iteration": task.get("iteration", 0),
-                "findings": [{
-                    "source": "URL, repository, or file",
-                    "title": "...",
-                    "published_date": "YYYY-MM-DD or null",
-                    "field_data": {field_id: "evidence" for field_id in field_ids},
-                    "summary": "...",
-                    "key_quotes": ["..."],
-                    "relevance": "high|medium|low",
-                    "uncertain": False,
-                }],
+                "findings": [finding_schema],
                 "outcome": {"status": "completed"},
                 "gaps": [],
             }
@@ -1264,6 +1274,11 @@ def _subagent_dispatch(
                     "fetch_calls": 0,
                     "elapsed_seconds": 0,
                 }
+            usage_note = (
+                "Append --search-calls <n> --fetch-calls <n> --elapsed-seconds <n> "
+                "with the actual usage; this plan rejects missing or over-budget usage. "
+                if budgets else ""
+            )
             lines.extend([
                 "",
                 f"## Assignment {task_id}",
@@ -1271,9 +1286,18 @@ def _subagent_dispatch(
                 f"Focus: {task.get('focus') or task.get('description') or task_id}",
                 f"Item details (complete JSON): {json.dumps(item, ensure_ascii=False)}",
                 f"Field definitions (complete JSON): {json.dumps(fields, ensure_ascii=False)}",
+                f"Payload path: {payload_path}",
+                "Preferred path: write only a compact payload object to the payload path "
+                "(task identity is derived from plan.json; for no_evidence use empty findings "
+                "plus outcome {status: no_evidence, attempted_queries: [...], reason: ...}):",
+                json.dumps(payload_schema, indent=2, ensure_ascii=False),
+                f"Write and complete with: {evidence_command}",
+                f"{usage_note}The helper derives task_id, item_id, type, field_ids, focus, and "
+                "iteration from the plan, validates, writes the canonical findings file, and "
+                "completes the dispatched lease in one step.",
                 f"Output path: {task['output_path']}",
                 f"Shell-quoted output path: {task['output_path_quoted']}",
-                "Write one JSON object to that exact path with this shape:",
+                "Fallback only: write one full canonical JSON object to that exact path with this shape:",
                 json.dumps(schema, indent=2, ensure_ascii=False),
                 f"Complete the validated task with: {completion}",
             ])
@@ -1515,6 +1539,7 @@ def run_all(
     search_tools: str | None = None,
     items_per_agent: int | None = None,
     layout: ResearchLayout | None = None,
+    brief: dict[str, Any] | None = None,
 ) -> int:
     """Return a nonzero status for checked helper and layout failures."""
     try:
@@ -1522,7 +1547,7 @@ def run_all(
             query, workspace, template, resume, skip_pre_research,
             mode=mode, polish=polish, discover=discover,
             search_tools=search_tools, items_per_agent=items_per_agent,
-            layout=layout,
+            layout=layout, brief=brief,
         )
     except LayoutError as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -1541,9 +1566,23 @@ def _run_all(
     search_tools: str | None = None,
     items_per_agent: int | None = None,
     layout: ResearchLayout | None = None,
+    brief: dict[str, Any] | None = None,
 ) -> int:
     """Run the full research pipeline with pause/resume support."""
     layout = layout if layout is not None else ResearchLayout.resolve(workspace)
+    if brief is not None and resume:
+        print("Error: --brief is a new-run-only flag", file=sys.stderr)
+        return 1
+    if brief is not None:
+        try:
+            plan_from_brief(brief)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        query = str(brief.get("query", query))
+        template = str(brief.get("template", template))
+        if brief.get("mode"):
+            mode = str(brief["mode"])
     if resume and not layout.orchestration_state_path.exists():
         print(
             f"Error: no orchestration checkpoint found for --resume in {layout.workspace}",
@@ -1607,6 +1646,8 @@ def _run_all(
             },
             "started_at": now(),
         }
+        if brief is not None:
+            state["plan_brief"] = brief
         save_state(layout, state)
 
     # Validate and retain the exact dispatch snapshot before touching the
@@ -1663,21 +1704,33 @@ def _run_all(
         print("Phase 1: Creating research plan...")
         pre_research_path = layout.pre_research_path
         plan_template = state.get("template", template)
-        plan_cmd = [
-            "--query", state.get("query", query) or query,
-            "--template", plan_template,
-            "--mode", selected_mode,
-            "--output", str(layout.plan_path),
-        ]
-        if pre_research_path.exists():
-            plan_cmd.extend(["--pre-research", str(pre_research_path)])
-        plan_handoff = state.get("plan_config", {})
-        if not isinstance(plan_handoff, dict):
-            raise LayoutError("Checkpoint plan_config must be an object")
-        if plan_handoff.get("search_tools") is not None:
-            plan_cmd.extend(["--search-tools", str(plan_handoff["search_tools"])])
-        if plan_handoff.get("items_per_agent") is not None:
-            plan_cmd.extend(["--items-per-agent", str(plan_handoff["items_per_agent"])])
+        plan_brief = state.get("plan_brief")
+        if plan_brief is not None:
+            if not isinstance(plan_brief, dict):
+                raise LayoutError("Checkpoint plan_brief must be an object")
+            brief_path = layout.storage_dir / "state" / "plan_brief.json"
+            from leases import _atomic_write as atomic_write_json
+
+            atomic_write_json(brief_path, plan_brief)
+            plan_cmd = ["--brief", str(brief_path), "--output", str(layout.plan_path)]
+            if pre_research_path.exists():
+                plan_cmd.extend(["--pre-research", str(pre_research_path)])
+        else:
+            plan_cmd = [
+                "--query", state.get("query", query) or query,
+                "--template", plan_template,
+                "--mode", selected_mode,
+                "--output", str(layout.plan_path),
+            ]
+            if pre_research_path.exists():
+                plan_cmd.extend(["--pre-research", str(pre_research_path)])
+            plan_handoff = state.get("plan_config", {})
+            if not isinstance(plan_handoff, dict):
+                raise LayoutError("Checkpoint plan_config must be an object")
+            if plan_handoff.get("search_tools") is not None:
+                plan_cmd.extend(["--search-tools", str(plan_handoff["search_tools"])])
+            if plan_handoff.get("items_per_agent") is not None:
+                plan_cmd.extend(["--items-per-agent", str(plan_handoff["items_per_agent"])])
         rc = run_script("plan.py", plan_cmd)
         if rc != 0:
             return rc
@@ -2140,6 +2193,9 @@ def main() -> int:
     # run-all
     run_parser = subparsers.add_parser("run-all", help="Run the full research pipeline")
     run_parser.add_argument("--query", "-q", help="Research query (required for first run)")
+    run_parser.add_argument(
+        "--brief", help="One JSON plan brief carrying query, template, mode, items, and fields"
+    )
     run_parser.add_argument("--template", "-t", default=None,
                           choices=["comparison", "survey", "technical", "custom"],
                           help="Report template (new run only)")
@@ -2179,7 +2235,9 @@ def main() -> int:
             "--mode": args.mode,
             "--search-tools": args.search_tools,
             "--items-per-agent": args.items_per_agent,
+            "--brief": args.brief,
         }
+        brief = None
         if args.resume:
             conflicts = [name for name, value in new_run_values.items() if value is not None]
             conflicts.extend(
@@ -2196,8 +2254,31 @@ def main() -> int:
                 )
                 return 1
         else:
-            if not args.query:
-                print("Error: --query is required for first run (or use --resume)", file=sys.stderr)
+            if args.brief:
+                conflicts = [
+                    name for name, value in new_run_values.items()
+                    if name != "--brief" and value is not None
+                ]
+                if conflicts:
+                    print(
+                        "Error: --brief carries the plan parameters; omit "
+                        + ", ".join(conflicts),
+                        file=sys.stderr,
+                    )
+                    return 1
+                try:
+                    brief = json.loads(Path(args.brief).read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    print(f"Error: {exc}", file=sys.stderr)
+                    return 1
+                if not isinstance(brief, dict):
+                    print("Error: plan brief must be a JSON object", file=sys.stderr)
+                    return 1
+            elif not args.query:
+                print(
+                    "Error: --query, --brief, or --resume is required for first run",
+                    file=sys.stderr,
+                )
                 return 1
             if args.discover and args.skip_pre_research:
                 print("Error: --discover and --skip-pre-research are mutually exclusive", file=sys.stderr)
@@ -2207,7 +2288,7 @@ def main() -> int:
             resume=args.resume, skip_pre_research=args.skip_pre_research,
             mode=args.mode or "auto", polish=args.polish, discover=args.discover,
             search_tools=args.search_tools, items_per_agent=args.items_per_agent,
-            layout=registered_layout,
+            layout=registered_layout, brief=brief,
         )
 
     if args.command == "status":

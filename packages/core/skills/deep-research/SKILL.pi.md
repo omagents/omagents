@@ -16,7 +16,10 @@ Resolve resources against this skill's absolute `<skill-dir>`. Use `<python>` fr
   --resume --workspace research/topic
 ```
 
-See `run-all --help` and `complete --help` for all controls. Modes are `quick` (one lead/no automatic discovery fanout), `standard` (bounded independent work), and `deep` (durable bounded rounds). `--mode auto` is adaptive. Discovery/current-year filtering occurs only for discovery/currency queries unless `--discover` or `--skip-pre-research` overrides it.
+For explicit items or fields, write one plan brief JSON and pass it once with
+`plan --brief brief.json` or `run-all --brief brief.json`.
+
+See `run-all --help`, `evidence --help`, and `complete --help` for all controls. Modes are `quick` (one lead/no automatic discovery fanout), `standard` (bounded independent work), and `deep` (durable bounded rounds). `--mode auto` is adaptive. Discovery/current-year filtering occurs only for discovery/currency queries unless `--discover` or `--skip-pre-research` overrides it.
 
 ## Native tools
 
@@ -40,7 +43,7 @@ In auto, only the Proxy performs fallback. Eligible fallback may disclose a quer
 - For `pre_research_search`, use `instructions.pi`. The compatibility `prompt`/`instruction` fields are OpenCode V1 only.
 - Bind the returned ID with `<python> <skill-dir>/scripts/deep_research.py bind <task-id> --workspace <dir> --dispatch-id <id> --job-id <job>`.
 - `awaiting_dispatches` means wait for actual outcomes, never duplicate a lease or infer success from inactivity. After binding job IDs, call `wait_for_jobs` when the next research stage needs all results; in TUI you may instead end the turn and let wake-on-idle resume the workflow. Never use `sleep` to poll. `no-active` means continue the research workflow immediately, not another wait.
-- Children write and complete their own assignments using embedded absolute commands. Use `complete --input` or `complete --stdin` for parent-side ingestion.
+- Children write and complete their own assignments using embedded absolute commands. Preferred authoring is the embedded compact-payload `evidence ... --complete --search-calls <n> --fetch-calls <n> --elapsed-seconds <n>` command; it derives task identity, validates, writes canonical evidence, and completes the lease in one step. Use `complete --input` or `complete --stdin` for parent-side canonical ingestion.
 - After a proven failed/interrupted/cancelled outcome, call `requeue` with that outcome and reason to authorize a new attempt. A cancelled child is never completed evidence.
 
 Run deterministic evidence audit before synthesis. Optionally record parent judgments in `artifacts/semantic_review.json`, optionally polish with `--polish`, and pass the final citation/section/chart/checkpoint audit before packaging.

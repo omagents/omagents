@@ -19,6 +19,10 @@ All caps are positive integers in `plan.config.budgets`; `max_seconds` is per ev
 
 `--mode auto` uses quick for explicit quick/brief/simple/fact-check requests, deep for explicit deep-dive/deep dive/exhaustive/comprehensive/multi-round/full research requests, and standard otherwise. Direct `--mode quick|standard|deep` always wins.
 
+## Plan briefs
+
+A plan brief is one small JSON object for a new run: `query` (required), optional `context`, `template`, `mode`, `max_research_loops`, `batch_size`, `items_per_agent`, `search_tools`, `language`, `budgets`, `items`, `fields`, and `objectives`. Items and fields may omit `id` (stable `item-N`/`field-N` IDs are assigned); `items` may not exceed the selected mode's `max_items`/`max_tasks`. Unknown keys fail closed. `plan --brief brief.json` writes one validated plan, and `run-all --brief brief.json` carries the same brief through discovery/planning without repeated plan JSON edits. Brief-only flags conflict with `--query`/`--template`/`--mode`/`--search-tools`/`--items-per-agent` and with `--resume`.
+
 ## Discovery and currency
 
 Landscape discovery is not a mandatory fanout phase. It runs only for landscape/ecosystem/market/compare/alternative/top/best/state-of queries or currency queries (current/latest/recent/newest/today/this-year/this year/release/version/explicit year). Quick skips only automatic discovery: explicit quick `--discover` is allowed, while `--skip-pre-research` suppresses automatic discovery and conflicts with `--discover`.
@@ -31,7 +35,7 @@ Current-year search guidance follows the same currency predicate. Stable histori
 2. **Dispatch** emits bounded children with `dispatch_id`, per-task `attempt`, `dispatched_at`, and `job_id: null`. Select only the current host's entry in `prompts` (or `instructions` for discovery).
 3. **Bind** attaches a host Job Board ID to the lease when supplied. The host remains authoritative for execution.
 4. **Early resume** emits `awaiting_dispatches` with the existing lease and task metadata, never a duplicate prompt. No timeout or inactivity heuristic changes that state.
-5. **Completion** validates canonical evidence or `complete --input/--stdin`, preserves its exact bytes in a content-addressed last-good snapshot, and commits the queue outcome and SHA-256 digest before finalizing the lease. Queue-completed/lease-pending interruptions reconcile from that committed record; unresolved active leases block dispatch drain, reporting, and packaging. `completed` requires a source-backed usable finding; `no_evidence` requires attempted queries and a reason.
+5. **Completion** validates canonical evidence or `complete --input/--stdin`, preserves its exact bytes in a content-addressed last-good snapshot, and commits the queue outcome and SHA-256 digest before finalizing the lease. Children normally write the compact payload and call `evidence <task-id> --input <payload> --complete --search-calls <n> --fetch-calls <n> --elapsed-seconds <n>`, which derives task identity from the plan, rejects missing/over-budget usage, writes canonical evidence, and completes the lease in one step. Queue-completed/lease-pending interruptions reconcile from that committed record; unresolved active leases block dispatch drain, reporting, and packaging. `completed` requires a source-backed usable finding; `no_evidence` requires attempted queries and a reason.
 6. **Terminal reconciliation** uses `requeue --outcome failed|interrupted|cancelled --reason ...` only after observing that native outcome; add `--pre` for a discovery child. The next dispatch gets a new dispatch ID and incremented attempt; the old job ID remains only in history.
 7. **Gap/merge** validates evidence again, counts distinct source-backed coverage, and schedules only deterministic missing required-field tasks within round/task budgets. Low-confidence cells are marked for parent review, not automatically called semantic gaps.
 8. **Evidence audit** checks schema, sources, coverage, and duplicate references before any report synthesis and binds the result to the run ID, exact plan bytes, and complete ordinary-evidence hashes. Invalid or stale audit input blocks synthesis; only the exact `merged.json` / `findings_merged.json` artifacts are excluded, never arbitrary `*_merged.json` names.
@@ -47,6 +51,8 @@ The parent, not string comparison code, judges semantic conflicts, source indepe
 ```bash
 deep_research.py --help
 deep_research.py run-all --help
+deep_research.py plan --help
+deep_research.py evidence --help
 deep_research.py complete --help
 deep_research.py bind --help
 deep_research.py requeue --help
