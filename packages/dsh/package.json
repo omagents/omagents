@@ -121,7 +121,7 @@
     "node-addon-require-builtin": "0.1.10",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "tsdown": "^0.23.10",
+    "tsdown": "^0.23.12",
     "tsx": "^4.23.16",
     "typescript": "7.0.2"
   }
