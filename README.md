@@ -36,7 +36,7 @@ dsh plugin --profile web add @omagents/omagents-dsh
 npx @omagents/omagents-pi
 ```
 
-Restart the host after installation. `@omagents/core` is installed automatically as a dependency; **do not install it separately as a plugin**. The current release candidate aligns all five packages at **0.31.2**.
+Restart the host after installation. `@omagents/core` is installed automatically as a dependency; **do not install it separately as a plugin**. The current release candidate aligns all five packages at **0.32.0**.
 
 Python 3.11+ must be available on PATH for Python-backed skills. DSH requires Node.js `^24.22.3 || >=26.13.1` and DSH `>=0.4.0-rc.1 <0.4.1-0`. Pi requires Pi `>=1.10.0 <2`. There is no per-profile Board Service or separate Board runtime: OpenCode and DSH use process-local Boards, while Pi stores each parent Session's events in its own host process.
 
