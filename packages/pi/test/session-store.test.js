@@ -181,6 +181,52 @@ test("prepareFork keeps only the completed turn and materializes a loadable v3 c
   )
 })
 
+test("fork drops unattended-goal control messages but preserves other custom entries", async (t) => {
+  const { root, store } = await fixture(t)
+  const parent = path.join(root, "parent.jsonl")
+  await fs.writeFile(parent, `${JSON.stringify({ type: "session", version: 3, id: "parent" })}\n`)
+  const branch = [
+    system("s0", null),
+    user("u1", "s0", "first"),
+    assistant("a1", "u1"),
+    {
+      type: "compaction",
+      id: "compact-1",
+      parentId: "a1",
+      firstKeptEntryId: "goal-1",
+      summary: "earlier work",
+    },
+    { type: "custom_message", id: "goal-1", parentId: "compact-1", customType: "omagents-goal" },
+    {
+      type: "custom_message",
+      id: "goal-2",
+      parentId: "goal-1",
+      customType: "omagents-goal-continuation",
+    },
+    { type: "custom_message", id: "custom-1", parentId: "goal-2", customType: "other" },
+    {
+      type: "context_edit",
+      id: "edit-goal",
+      parentId: "custom-1",
+      targetId: "goal-1",
+      replacement: null,
+    },
+    user("u2", "edit-goal", "second"),
+    assistant("a2", "u2"),
+  ]
+  const prepared = await store.prepareFork({
+    isPersisted: true,
+    parentSessionFile: parent,
+    branchEntries: branch,
+    cwd: root,
+  })
+  assert.deepEqual(
+    prepared.entries.map((entry) => entry.id),
+    ["s0", "u1", "a1", "compact-1", "custom-1", "u2", "a2"]
+  )
+  assert.equal(prepared.entries[3].firstKeptEntryId, "compact-1")
+})
+
 test("first-turn fork keeps metadata only and invalid or incomplete sources fail before allocation", async (t) => {
   const { root, store } = await fixture(t)
   const parent = path.join(root, "parent.jsonl")

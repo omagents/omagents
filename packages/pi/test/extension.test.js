@@ -154,6 +154,14 @@ async function start(api, ctx) {
   await api.handlers.get("session_start")({ reason: "startup" }, ctx)
 }
 
+async function startGoal(pi, ctx, task) {
+  await pi.commands.goal.handler(task, ctx)
+  await pi.handlers.get("before_agent_start")(
+    { messageType: "custom", message: pi.sentMessages.at(-1).message, systemPrompt: "" },
+    ctx
+  )
+}
+
 function statusOf(toolResult) {
   return JSON.parse(toolResult.content[0].text)
 }
@@ -505,6 +513,106 @@ test("wait_for_jobs returns validation errors for unknown and cross-parent IDs",
   assert.equal(crossed.isError, true)
   // A foreign job is indistinguishable from an unknown one.
   assert.match(crossed.content[0].text, /unknown job IDs/)
+})
+
+test("goal mode continues unfinished work and stops at the completion marker", async (t) => {
+  const { pi } = setupExtension(t, { goalMaxContinuations: 3 })
+  const ctx = createTuiCtx("p1")
+  await start(pi, ctx)
+  await startGoal(pi, ctx, "finish both phases")
+  assert.equal(pi.sentMessages.length, 1)
+  assert.equal(pi.sentMessages[0].message.customType, "omagents-goal")
+
+  const beforeSettle = pi.handlers.get("agent_before_settle")
+  const boundary = (text) => ({
+    entries: [],
+    outcome: "completed",
+    context: {
+      canContinue: true,
+      llmMessages: [{ role: "assistant", content: [{ type: "text", text }] }],
+    },
+  })
+  const continued = await beforeSettle(boundary("Phase 1 is done; Phase 2 remains."), ctx)
+  assert.equal(continued.continue, true)
+  assert.equal(continued.entries[0].customType, "omagents-goal-continuation")
+  assert.equal(pi.sentMessages.length, 1, "continuation is returned, not sent as a second wake")
+
+  assert.equal(
+    await beforeSettle(boundary("Both phases are verified.\n<!-- OMAGENTS_GOAL_COMPLETE -->"), ctx),
+    undefined
+  )
+  assert.equal(
+    await beforeSettle(boundary("Unexpected extra summary"), ctx),
+    undefined,
+    "a completed goal never restarts itself"
+  )
+})
+
+test("a busy goal activates from its steered context and continues", async (t) => {
+  const { pi } = setupExtension(t)
+  const ctx = createTuiCtx("p1")
+  await start(pi, ctx)
+  await pi.commands.goal.handler("finish a busy goal", ctx)
+  await pi.handlers.get("context")({ messages: [pi.sentMessages[0].message] }, ctx)
+  const continued = await pi.handlers.get("agent_before_settle")(
+    {
+      entries: [],
+      outcome: "completed",
+      context: {
+        canContinue: true,
+        llmMessages: [{ role: "assistant", content: [{ type: "text", text: "work remains" }] }],
+      },
+    },
+    ctx
+  )
+  assert.equal(continued.continue, true)
+})
+
+test("a goal yields to live lanes and resumes after their outcomes", async (t) => {
+  const { pi, options } = setupExtension(t)
+  const ctx = createTuiCtx("p1")
+  await start(pi, ctx)
+  await pi.tools.subagent.execute(
+    "lane",
+    { description: "scan", prompt: "work" },
+    undefined,
+    undefined,
+    ctx
+  )
+  await startGoal(pi, ctx, "integrate the result")
+  const beforeSettle = pi.handlers.get("agent_before_settle")
+  const boundary = (text) => ({
+    entries: [],
+    outcome: "completed",
+    context: {
+      canContinue: true,
+      llmMessages: [{ role: "assistant", content: [{ type: "text", text }] }],
+    },
+  })
+  assert.equal(await beforeSettle(boundary("The lane is running"), ctx), undefined)
+  await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
+  const continued = await beforeSettle(boundary("Integrate the completed lane"), ctx)
+  assert.equal(continued.continue, true)
+})
+
+test("an aborted goal is cancelled at agent_settled and cannot resume", async (t) => {
+  const { pi } = setupExtension(t)
+  const ctx = createTuiCtx("p1")
+  await start(pi, ctx)
+  await startGoal(pi, ctx, "finish the task")
+  await pi.handlers.get("agent_settled")({ aborted: true }, ctx)
+  const continued = await pi.handlers.get("agent_before_settle")(
+    {
+      entries: [],
+      outcome: "completed",
+      context: {
+        canContinue: true,
+        llmMessages: [{ role: "assistant", content: [{ type: "text", text: "resume" }] }],
+      },
+    },
+    ctx
+  )
+  assert.equal(continued, undefined)
 })
 
 test("a busy parent uses the Board note without a custom wake", async (t) => {
@@ -859,6 +967,13 @@ test("a child role keeps skills and MCP but registers no board tools or command"
   assert.deepEqual(Object.keys(pi.commands), [])
   assert.ok(pi.registered.websearch)
 
+  const started = await pi.handlers.get("before_agent_start")(
+    { systemPrompt: "base", messageType: "user" },
+    ctx
+  )
+  assert.match(started.systemPrompt, /Do all work inline/)
+  assert.doesNotMatch(started.systemPrompt, /Default to delegation/)
+
   const injected = await pi.handlers.get("context")({ messages: [] }, ctx)
   assert.match(injected.messages[0].content[0].text, /omagents:pi-routing-contract/)
 })
@@ -1059,7 +1174,7 @@ test("context emits versioned request-manifest evidence at the request tail", as
   assert.ok(firstManifest.parts.mcp.servers.includes("websearch"))
   assert.match(firstManifest.parts.workspace.identity, /^[0-9a-f]{64}$/)
   assert.equal(firstManifest.parts.contract.marker, CONTRACT_MARKER)
-  assert.equal(firstManifest.parts.contract.version, 6)
+  assert.equal(firstManifest.parts.contract.version, 7)
   assert.equal(
     firstManifest.parts.contract.hash,
     createHash("sha256").update(buildPiContract()).digest("hex"),
@@ -1349,7 +1464,9 @@ test("a Pi child-session request hashes the same resident contract and no Board 
   assert.ok(!JSON.stringify(injected.messages).includes("Background Job Board"))
   assert.equal(
     manifest.parts.contract.hash,
-    createHash("sha256").update(buildPiContract()).digest("hex")
+    createHash("sha256")
+      .update(buildPiContract({ child: true }))
+      .digest("hex")
   )
   assert.equal(manifest.parts.contract.marker, CONTRACT_MARKER)
   assert.equal(manifest.parts.board.injected, false)

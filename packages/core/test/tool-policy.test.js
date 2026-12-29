@@ -393,12 +393,14 @@ test("manifest routing preserves every existing policy and tool mapping", () => 
   }
 })
 
-test("parallel guidance sizes useful work on every host", () => {
+test("delegation is the default for coherent work, including sequential plans", () => {
   for (const host of HOST_TOOL_HOSTS) {
     const text = renderedFor(host)
-    assert.match(text, /genuinely independent problem domains/i, host)
-    assert.match(text, /zero, one, or two lanes/i, host)
-    assert.match(text, /scouting|scout/i, host)
+    assert.match(text, /Default to delegation/i, host)
+    assert.match(text, /multi-step or long-running/i, host)
+    assert.match(text, /sequential dependencies/i, host)
+    assert.match(text, /Do not default to zero lanes/i, host)
+    assert.match(text, /broad exploration and research/i, host)
     assert.match(text, /same-shape/i, host)
     assert.match(text, /owned scope and exclusions/i, host)
     assert.match(text, /cross-lane verifier/i, host)

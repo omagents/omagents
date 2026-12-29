@@ -70,16 +70,17 @@ const SHARED_TRIGGERS = Object.freeze([
   "Multiple independent research questions, or separate areas of one codebase.",
   "Independent changes whose write scopes do not conflict.",
   "Several independent candidates you will compare: options, reviews, or a test matrix.",
+  "A coherent multi-step or long-running plan whose tasks benefit from fresh context, even when its phases are sequential.",
 ])
 
 const SIZING_GUIDANCE =
-  "Size before splitting: create lanes only for useful, ready, genuinely independent problem domains, not mechanically per file. Keep tightly coupled or unresolved shared-interface work together or inline."
+  "Default to delegation whenever a subagent can own a coherent task end to end, including multi-step or long-running work that needs fresh context. Keep only trivial bounded actions and unresolved shared interfaces inline; sequential dependencies are handed to later lanes with predecessor evidence, not used as a reason to avoid delegation."
 const SCOUTING_GUIDANCE =
-  "Give each author its whole piece, including investigation. Use a separate scouting lane only when its findings are needed to choose the split; research that is itself the deliverable is not redundant scouting."
+  "Delegate broad exploration and research instead of reading large outputs into the parent. Give each author its whole piece, including investigation; keep scouting inline only when its result is immediately needed to choose a trivial split."
 const LANE_VOLUME_GUIDANCE =
-  "Zero, one, or two lanes can be correct; batch tiny same-shape edits instead of sharding them."
+  "Do not default to zero lanes when a useful owner can be briefed; batch only tiny same-shape edits whose delegation would cost more than doing them inline."
 const INLINE_GUIDANCE =
-  "Work inline when warm context makes that faster than briefing, without bypassing a selected workflow's review gates."
+  "Work inline only when no useful owner can be briefed or warm context is decisively cheaper than delegation; never choose inline merely to avoid writing a prompt."
 const BRIEF_GUIDANCE =
   "Each lane prompt states its goal, owned scope and exclusions, absolute paths, non-obvious context, acceptance and dependent checks, and expected output or report path; use handoff files rather than accumulated history."
 const VERIFICATION_GUIDANCE =
@@ -344,10 +345,10 @@ function renderSection(policy) {
     "<Parallel_Execution>",
     `You have parallel execution capabilities on ${policy.displayName} via background work.`,
     "",
-    "## When to parallelize",
+    "## When to delegate",
     ...policy.triggers.map((trigger) => `- ${trigger}`),
     "",
-    "## How to parallelize",
+    "## How to delegate",
     `1. ${SIZING_GUIDANCE}`,
     `2. Call ${policy.delegation.call} for each subtask — ${policy.delegation.concurrency}.`,
     `3. ${SCOUTING_GUIDANCE}`,

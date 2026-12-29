@@ -13,7 +13,7 @@ This roadmap describes the current architecture and evidence-driven candidates, 
 ## Design Principles
 
 1. **Match the loop to the risk.** Small bounded tasks stay direct. Durable queues are reserved for Deep Research and explicitly validated large campaigns, not imposed on every skill.
-2. **Infrastructure, not mandatory methodology.** Guided routing may help selection, but direct native tool use remains the default and users choose their own workflow.
+2. **Infrastructure, not mandatory methodology.** Guided routing may help selection: coherent delegable work defaults to subagents, trivial bounded actions stay on native tools, and users choose their own workflow.
 3. **Do not duplicate the host.** Use native lifecycle, cancellation, MCP, UI, and LSP facilities where provided; use codegraph through MCP and AST-aware tooling with a grep fallback.
 4. **Require evidence for claims.** Actual child or host outcomes determine execution state. Source-backed findings, explicit `no_evidence`, deterministic audits, and preserved verification logs matter more than plausible prose.
 5. **Pin and verify integrations.** Dependency and compatibility changes require tests against the real supported surface and the applicable unit, packed-install, cross-platform, and browser gates.

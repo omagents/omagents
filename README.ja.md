@@ -96,7 +96,7 @@ OpenCode、DSH、Piは、コンパクトなガイド付きルーティングと�
 - **Skills：**すべてのホストが同じ31個のskillsを受け取ります。DSHはネイティブskill providerを、Piは`resources_discover`を通じてネイティブの遅延カタログを登録します。どちらもまず各skillの名前、説明、絶対パスを提示し、モデルが選択したときだけレンダリング済みの`SKILL.md`本文を読み込みます。`using-superpowers`のワークフロー全体は常駐しません。優先度の高いユーザーレベルのskillディレクトリ、または信頼済みプロジェクトのプロジェクトレベルディレクトリが同名のskillを既に提供している場合、PiはOmAgentsのコピーをmaterializeせず、そのskillを衝突警告なしで保持します。
 - **MCPツール：**組み込みserverは各ホストのネイティブMCPサポートを通じて登録されます。DSHは大規模なカタログ（`agentmemory`、`github`）を`on-demand`として扱うため、`mcp__<server>__load_tools`が呼ばれるまでそのschemaはどのagentのツールリストにも含まれません。小規模でresearchに重要なserverはeagerのままです。Piは同じカタログを`mcp__<server>__<tool>`として公開し、server単位の`exposure`（大規模な2つのカタログは`deferred`、それ以外は`direct`）を宣言します。
 - **Python：**自動で入るのは`jinja2`だけですが、provisionのタイミングはホストごとに異なります。OpenCode V2ではplugin setup時に永続baseのprovisionをノンブロッキングで開始し、V1では`session.created`でprovisionを実行し、DSHは選択されたskill本文がbase interpreterを参照するまで待ち、Piは`session_start`で最初のsessionをブロックせずに開始します。Codexは生成されたSessionStart provisioning hookを使用します。project overlayはprojectが必要としたときだけ作成されます。
-- **ルーティング契約：**OpenCode、DSH、PiはproviderリクエストごとにコンパクトなSuperpowersとOmAgentsの契約を注入します。完全なskill本文を埋め込まず、必須のワークフローも課さずに、適切なツールとskillへのガイド付きルーティングを提供します。ネイティブツールの直接使用がデフォルトです。Piで上流のSuperpowersと共存する場合、OmAgentsは安定した上流マーカーを保持して上流を譲らせ、上流が先に実行された場合はレガシーな完全bootstrapを削除してからコンパクトな契約を挿入します。マーカーだけでOmAgentsをスキップするのではなく、重複するガイダンスを置き換えて統一します。
+- **ルーティング契約：**OpenCode、DSH、PiはproviderリクエストごとにコンパクトなSuperpowersとOmAgentsの契約を注入します。完全なskill本文を埋め込まず、必須のワークフローも課さずに、適切なツールとskillへのガイド付きルーティングを提供します。委任可能な一貫した作業はデフォルトでsubagentを使い、些細で有界な操作はネイティブツールを直接使用します。Piで上流のSuperpowersと共存する場合、OmAgentsは安定した上流マーカーを保持して上流を譲らせ、上流が先に実行された場合はレガシーな完全bootstrapを削除してからコンパクトな契約を挿入します。マーカーだけでOmAgentsをスキップするのではなく、重複するガイダンスを置き換えて統一します。
 - **並行委譲：**Coreポリシーは、ファイルごとに機械的に分割するのではなく、有用で準備の整った独立した問題領域を見極め、冗長な偵察を避け、同形の小さな編集をまとめ、完全なowner briefとリスクに基づく検証を要求します。Piの子タスクは呼び出し側のモデルと思考レベルを継承し、follow-upは同じlaneの永続セッションで新しいattemptとして行い、アイドル時は再開、実行中はキューし、依存関係または統合のバリアでjoinします。
 - **Pi Job Board：**`subagent`は実際の`pi`子プロセスを起動し、Job Board IDを即座に返します。終端結果は一度だけ`injected`として注入されます。Piにはacknowledgement境界がないため、OmAgentsが`acknowledged`を主張することはありません。
 
@@ -239,9 +239,11 @@ DSHパッケージは、skillsだけのpluginではなく、完全なHostとWeb 
 
 ## Pi Job Boardの動作
 
-Piパッケージは`subagent`、`subagent_fork`、`send_message`、`subagent_log`、`wait_for_jobs`、`parallel_status`、`cancel_task`、`/ps`、`/agents`、`/send`を登録します。各`subagent`は`OMAGENTS_PI_ROLE=subagent`で独立した`pi`子プロセスを開始して即座に返るため、1つのassistantメッセージから複数のlaneを開始できます。レコードは`<config-dir>/omagents/sessions/<parentSessionId>/board.jsonl`に保存されます。configディレクトリは`PI_CODING_AGENT_DIR`または`~/.pi/agent`です。永続laneは独立したattemptで構成され、`send_message`はアイドルlaneを再開するか次のattemptをキューし、`subagent_fork`は親の完了したターンだけを継承します。ターン途中のsteeringはありません。子sessionは`omagents/sessions/<parentSessionId>/subagents/`に平文の機密データとして保存され、自動GCはありません。研究・degraded Boardは`pi --mode json -p --no-session`でcontinuation不可です。
+Piパッケージは`subagent`、`subagent_fork`、`send_message`、`subagent_log`、`wait_for_jobs`、`parallel_status`、`cancel_task`、`/ps`、`/agents`、`/send`、`/goal`を登録します。各`subagent`は`OMAGENTS_PI_ROLE=subagent`で独立した`pi`子プロセスを開始して即座に返るため、1つのassistantメッセージから複数のlaneを開始できます。レコードは`<config-dir>/omagents/sessions/<parentSessionId>/board.jsonl`に保存されます。configディレクトリは`PI_CODING_AGENT_DIR`または`~/.pi/agent`です。永続laneは独立したattemptで構成され、`send_message`はアイドルlaneを再開するか次のattemptをキューし、`subagent_fork`は親の完了したターンだけを継承します。ターン途中のsteeringはありません。子sessionは`omagents/sessions/<parentSessionId>/subagents/`に平文の機密データとして保存され、自動GCはありません。研究・degraded Boardは`pi --mode json -p --no-session`でcontinuation不可です。
 
 `subagent_log`は有界で認可された記録を読み、`/ps <job-id>`はlane詳細、`/ps history <job-id>`はtranscriptオーバーレイを開きます。pinモードはありません。エディタ上のライブストリップは「今 何が動いているか」だけを示します。300 ms を超えて実行される親ツール呼び出しとバックグラウンドlaneが端末の高さに応じた行数（約 40%、最低 4 行）を共有し、実行中の行を先に、整列した glyph/名前/経過時間 列、スピナー、安定した省略記号切り詰めで表示します。実行中の`wait_for_jobs`は`N lanes · N running · N done`の 1 行に折りたたまれ、対象のlane行は非表示になります。ツール行は呼び出しが終わった瞬間に消えます。完了したlaneは空きがある間だけ最後のtoolと最終assistantメッセージを静的に表示し、Boardノート配信後または主sessionの新しいturnで消えますが、`/agents`と`/ps`には履歴が残ります。アイドル時には同じ領域に、Pi/OmAgentsのコマンドや機能に関する短い英語の`Tip:`を1行表示し、シャッフルした順序で15秒ごとに切り替えます。同じTipが連続することはなく、ライブまたは保留中の表示が即座に置き換えます。Tipはモデルコンテキストを生成せず、どちらのモードでもエディタの上に空白の区切り行を1行残します。`wait_for_jobs`と`parallel_status`のツール行は、生の折り返しテキストではなく、整列したコンパクトな表、`└`ヒント、ハンギングインデントの展開で表示されます。`wait_for_jobs`は既定120000ミリ秒で`settled`、`timeout`、`aborted`、`no-active`を返し、`sleep`ポーリングは禁止です。アイドルTUI親はwake-on-idleで完了を受け取れますが、Piにはacknowledgement境界がなく、結果は`injected`のままです。
+
+`/goal <task>`は、委任ワークの指示とともにSessionローカルな無人ゴールを明示的に開始し、`/goal status`と`/goal cancel`で確認・キャンセルできます。未完了のゴールは`agent_before_settle`で監査プロンプトを伴って継続し、上限は64回、同一の進展のない応答で停止します。最新のassistantメッセージだけが、名前空間付きマーカーでゴールの完了・キャンセル・ブロックを示せます。tool出力やユーザー本文は受理しません。中止はゴールをキャンセルし、エラー結果、上限到達、進展なしは安全に一時停止し、sessionの交換やshutdownでゴールを消去するため、子sessionやforkには継承されません。アクティブなBoard laneがある間、TUIゴールは継続予算を消費せずに通常どおりsettleし、通常のwake-on-idle経路で再開します。非TUIの待機にはwait_for_jobsを使います。forkではgoal制御メッセージを除去し、それらを参照するcompactionはself-retainingにします。通常のsessionは自動継続しません。
 
 実際の子プロセス結果が完了を決定します。`OMAGENTS_PI_TASK_TIMEOUT_MS`は既定1時間で出力ごとに再計時し、タイムアウトは`CHILD_TIMEOUT`を記録して`SIGTERM`、5秒後に`SIGKILL`を送ります。キャンセルも`SIGTERM`から始め、子プロセスが終了するまで`cancelling`です。各parent Sessionはlive-PID `session.lock`を使い、2番目のライブプロセスは読み取り専用、死んだロックは自動引き継ぎです。再起動時に未完了でライブPIDのないjobは`interrupted`になり、queued promptは再生されません。`parallel_status`が権威ある完全な読み取り手段です。
 
@@ -265,7 +267,7 @@ Pi は `OMAGENTS_PI_FILE_HISTORY=1` で会話とファイルの統合遷移を�
 └─────────────────────────────────────────────────┘
 ```
 
-OmAgentsはインフラとガイド付きルーティングを提供し、開発方法論を強制しません。ネイティブツールの直接使用がデフォルトです。Superpowersは再利用可能なプロセスskillsを提供します。OpenSpecやgstackなどの方法論は、引き続きユーザーが個別に選択できます。
+OmAgentsはインフラとガイド付きルーティングを提供し、開発方法論を強制しません。委任可能な一貫した作業はデフォルトでsubagentを使い、些細で有界な操作はネイティブツールを直接使用します。Superpowersは再利用可能なプロセスskillsを提供します。OpenSpecやgstackなどの方法論は、引き続きユーザーが個別に選択できます。
 
 ## 開発
 

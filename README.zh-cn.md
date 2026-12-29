@@ -96,7 +96,7 @@ OpenCode、DSH 和 Pi 在保留紧凑引导路由以及当前 Board/状态指引
 - **Skills：**所有宿主都获得相同的 31 个 skills。DSH 注册原生 skill provider，Pi 通过 `resources_discover` 注册原生惰性目录；两者都先提供每个 skill 的名称、描述和绝对路径，仅在模型选择时才加载渲染后的 `SKILL.md` 正文。完整的 `using-superpowers` 工作流从不常驻。如果更高优先级的用户级技能目录已经提供同名 skill，或受信任项目中的项目级目录提供了同名 skill，Pi 就不再物化 OmAgents 的副本，因此 Pi 会保留该 skill 且不会输出冲突警告。
 - **MCP 工具：**内置 server 通过各宿主原生 MCP 支持注册。DSH 将大型目录（`agentmemory`、`github`）标记为 `on-demand`，在调用 `mcp__<server>__load_tools` 之前，其 schema 不会出现在任何 agent 的工具列表中；小型且研究关键的 server 保持 eager。Pi 以 `mcp__<server>__<tool>` 暴露同一目录，并声明 server 级 `exposure`（两个大型目录为 `deferred`，其余为 `direct`）。
 - **Python：**只有 `jinja2` 是自动安装的，但配置时机随宿主而异。OpenCode V2 在 plugin setup 时以非阻塞方式启动持久 base 配置，V1 则在 `session.created` 时进行配置；DSH 会等到选中的 skill 正文引用 base 解释器；Pi 在 `session_start` 启动配置，不阻塞首次会话。Codex 使用生成的 SessionStart 配置钩子。项目 overlay 仅在项目需要时创建。
-- **路由契约：**OpenCode、DSH 和 Pi 在每次 provider 请求时注入紧凑的 Superpowers 与 OmAgents 契约。它提供选择工具和 skill 的引导，不嵌入完整 skill 正文，也不强制工作流；直接使用原生工具仍是默认方式。在 Pi 与上游 Superpowers 共存时，OmAgents 会携带稳定的上游标记使上游让路；若上游先运行，则先移除旧的完整 bootstrap，再插入紧凑契约。这样统一并替换重复引导，而不是仅仅根据标记跳过 OmAgents。
+- **路由契约：**OpenCode、DSH 和 Pi 在每次 provider 请求时注入紧凑的 Superpowers 与 OmAgents 契约。它提供选择工具和 skill 的引导，不嵌入完整 skill 正文，也不强制工作流；可委派的连贯工作默认使用 subagent，琐碎且有界的操作仍直接使用原生工具。在 Pi 与上游 Superpowers 共存时，OmAgents 会携带稳定的上游标记使上游让路；若上游先运行，则先移除旧的完整 bootstrap，再插入紧凑契约。这样统一并替换重复引导，而不是仅仅根据标记跳过 OmAgents。
 - **并行委派：**Core 策略按真正有用且已就绪的独立问题域分配任务，而不是机械地按文件拆分；避免重复侦察，合批同形小编辑，并要求完整的 owner brief 和基于风险的验证。Pi 子任务继承调用方的模型与思考级别；后续工作通过同一 lane 的持久会话在新 attempt 中继续；空闲时恢复，活跃时排队，并在依赖或汇总屏障处 join。
 - **Pi Job Board：**`subagent` 启动真实的 `pi` 子进程并立即返回 Job Board ID。终态结果只注入一次并标记为 `injected`；Pi 没有确认边界，因此 OmAgents 绝不会声称 `acknowledged`。
 
@@ -239,9 +239,11 @@ DSH 软件包安装完整的 Host 和 Web Client，而不是仅有 skills 的 pl
 
 ## Pi Job Board 行为
 
-Pi 软件包注册 `subagent`、`subagent_fork`、`send_message`、`subagent_log`、`wait_for_jobs`、`parallel_status`、`cancel_task`、`/ps`、`/agents` 和 `/send`。每个 `subagent` 都以 `OMAGENTS_PI_ROLE=subagent` 启动独立 `pi` 子进程并立即返回，因此一条 assistant 消息可以启动多个 lane。记录位于 `<config-dir>/omagents/sessions/<parentSessionId>/board.jsonl`，config 目录为 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`；持久 lane 由独立 attempt 组成，`send_message` 恢复空闲 lane 或排队下一次 attempt，`subagent_fork` 只继承父会话已完成的回合，不支持回合中 steering。子会话位于 `omagents/sessions/<parentSessionId>/subagents/`，是明文敏感数据且不自动 GC；研究或降级 Board 保持 `pi --mode json -p --no-session` 且不可 continuation。
+Pi 软件包注册 `subagent`、`subagent_fork`、`send_message`、`subagent_log`、`wait_for_jobs`、`parallel_status`、`cancel_task`、`/ps`、`/agents`、`/send` 和 `/goal`。每个 `subagent` 都以 `OMAGENTS_PI_ROLE=subagent` 启动独立 `pi` 子进程并立即返回，因此一条 assistant 消息可以启动多个 lane。记录位于 `<config-dir>/omagents/sessions/<parentSessionId>/board.jsonl`，config 目录为 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`；持久 lane 由独立 attempt 组成，`send_message` 恢复空闲 lane 或排队下一次 attempt，`subagent_fork` 只继承父会话已完成的回合，不支持回合中 steering。子会话位于 `omagents/sessions/<parentSessionId>/subagents/`，是明文敏感数据且不自动 GC；研究或降级 Board 保持 `pi --mode json -p --no-session` 且不可 continuation。
 
 `subagent_log` 提供有界授权记录，`/ps <job-id>` 打开 lane 详情，`/ps history <job-id>` 打开 transcript 浮层，没有 pin 模式。编辑器上方的实时条只回答“现在正在运行什么”：执行超过 300 ms 的父工具调用与后台 lane 共用按终端高度分配的实时条（约占 40%，至少四行），运行中的优先，以对齐的 glyph/名称/耗时列、spinner 和稳定省略号截断显示。进行中的 `wait_for_jobs` 折叠为一行 `N lanes · N running · N done`，并隐藏它覆盖的 lane 行；工具调用一结束，对应行立即消失。完成的 lane 只在有空位时静态显示最后工具和最终 assistant 消息，并在 Board note 投递后或主会话开始新 turn 时清除，而 `/agents` 和 `/ps` 仍保留历史。空闲时，同一区域显示一条关于 Pi/OmAgents 命令和能力的简短英文 `Tip:`，按打乱后的顺序每 15 秒轮换且不连续重复；实时或保留活动会立即替换提示，提示不会产生模型上下文，两种模式都会在编辑器上方保留一个空白分隔行。`wait_for_jobs` 和 `parallel_status` 的工具行以紧凑对齐的表格、`└` 提示和悬挂缩进展开显示，而不是原始折行文本。`wait_for_jobs` 默认等待 120000 毫秒并返回 `settled`、`timeout`、`aborted` 或 `no-active`，禁止 `sleep` 轮询；空闲 TUI 父会话可通过 wake-on-idle 接收完成信号，Pi 没有 acknowledgement 边界，结果只标记为 `injected`。
+
+`/goal <task>` 显式启动一个 Session 局部的无人值守目标，并附带委派工作指引；`/goal status` 和 `/goal cancel` 用于查看或取消。未完成的目标会在 `agent_before_settle` 收到审计提示并继续，最多续跑 64 次，出现完全相同的无进展响应时停止。只有最后一条 assistant 消息可以通过带命名空间的标记完成、取消或阻塞目标，tool 输出和用户文本不算。中止会取消目标；错误结果、预算耗尽和无进展都会安全暂停；session 替换或 shutdown 会清除目标，子会话和 fork 不会继承。有活动 Board lane 时，TUI 目标会正常结算且不消耗续跑预算，并通过普通 wake-on-idle 路径恢复；非 TUI 等待使用 wait_for_jobs。fork 会移除 goal 控制消息，引用这些消息的 compaction 会改为自保留。普通 session 不会自动续跑。
 
 实际子进程结果决定完成。`OMAGENTS_PI_TASK_TIMEOUT_MS` 默认一小时且有输出会重新计时，超时记录 `CHILD_TIMEOUT` 并先发送 `SIGTERM`、五秒后发送 `SIGKILL`。取消同样先 `SIGTERM`，子进程退出前保持 `cancelling`。每个 parent Session 使用 live-PID `session.lock`：第二个活进程只读，死锁自动接管；重启时未完成且无活 PID 的任务变为 `interrupted`，queued prompt 不会重放。`parallel_status` 是权威完整读取接口。
 
@@ -265,7 +267,7 @@ Pi 可通过 `OMAGENTS_PI_FILE_HISTORY=1` 选择启用会话与文件联合切�
 └─────────────────────────────────────────────────┘
 ```
 
-OmAgents 提供基础设施和引导式路由，不强制指定开发方法论；直接使用原生工具仍是默认方式。Superpowers 提供可复用流程 skills。OpenSpec、gstack 等方法论仍是用户的独立选择。
+OmAgents 提供基础设施和引导式路由，不强制指定开发方法论；可委派的连贯工作默认使用 subagent，琐碎且有界的操作仍直接使用原生工具。Superpowers 提供可复用流程 skills。OpenSpec、gstack 等方法论仍是用户的独立选择。
 
 ## 开发
 

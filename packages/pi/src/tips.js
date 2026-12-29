@@ -19,6 +19,7 @@ export const PI_TIPS = Object.freeze([
   "The live strip shows running tools and lanes above the editor.",
   "Completed lanes stay briefly, while /agents and /ps keep history.",
   "Use omagents-pi-doctor to check Pi setup without a model call.",
+  "Use /goal <task> for unattended execution with bounded audits.",
   "Enable file history with OMAGENTS_PI_FILE_HISTORY=1.",
   "Managed /tree, /fork, /clone, and /resume restore worktree state.",
   "Deep Research supports quick, standard, and deep budgeted runs.",

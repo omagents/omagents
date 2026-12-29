@@ -66,7 +66,7 @@ There is no root-level `templates/` directory. The canonical template path is `p
 
 ### Core
 
-`@omagents/core` owns host-neutral execution and notification state, durable storage, discovery/rendering for the final 16 OmAgents + 15 Superpowers = 31 skill catalog, MCP resolution, Python environments, and research assets. It must not import OpenCode, Codex, DSH, Pi, Cordis, React, or host SDK packages. Core is an automatic dependency, not a separate user plugin. Native background execution, Board tools, and LSP/codegraph are capabilities rather than model-invocable catalog skills. Deterministic diagnostics use the standalone `omagents-doctor`, `omagents-codex-doctor`, `omagents-dsh-doctor`, and `omagents-pi-doctor` doctor/health CLIs (read-only and offline by default, with structured `--json` output); guided routing leaves direct native tool use as the default.
+`@omagents/core` owns host-neutral execution and notification state, durable storage, discovery/rendering for the final 16 OmAgents + 15 Superpowers = 31 skill catalog, MCP resolution, Python environments, and research assets. It must not import OpenCode, Codex, DSH, Pi, Cordis, React, or host SDK packages. Core is an automatic dependency, not a separate user plugin. Native background execution, Board tools, and LSP/codegraph are capabilities rather than model-invocable catalog skills. Deterministic diagnostics use the standalone `omagents-doctor`, `omagents-codex-doctor`, `omagents-dsh-doctor`, and `omagents-pi-doctor` doctor/health CLIs (read-only and offline by default, with structured `--json` output); guided routing defaults coherent delegable work to subagents while keeping trivial bounded actions on direct native tools.
 
 ### OpenCode
 

@@ -97,8 +97,8 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
   is recorded once and shown as an `omagents` footer chip only while degraded, with
   detail in `/ps`, `parallel_status`, and `omagents-pi-doctor`.
 - **Routing contract:** a compact Superpowers + OmAgents contract on each provider
-  request offers guided routing without imposing a mandatory workflow; direct native
-  tool use remains the default. The full `using-superpowers` body stays loadable through
+  request offers guided routing without imposing a mandatory workflow; coherent
+  delegable work defaults to subagents while trivial bounded actions use native tools directly. The full `using-superpowers` body stays loadable through
   the catalog. For coexistence with upstream Superpowers, OmAgents carries its stable
   bootstrap marker so upstream yields; if upstream runs first, OmAgents removes the
   legacy full bootstrap before inserting the compact contract. This replaces and
@@ -122,7 +122,7 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
   unavailable (including Windows). On macOS and Windows registration/status still report
   existing state, but completion ingestion that needs a pinned read returns `unsupported`;
   legacy non-registered deep-research keeps its single-FD fallback.
-- **Subagent transcripts:** each child's input, assistant text, tool calls/results,
+- **Unattended goals:** `/goal <task>` explicitly starts a Session-local goal with delegated-work instructions; `/goal status` and `/goal cancel` inspect or stop it. An unfinished goal continues at `agent_before_settle` with an audit prompt, capped at 64 continuations and stopped by an identical no-progress response. Only one standalone directive on the final nonempty line of a completed assistant outcome counts; negations, quoted examples, conflicting markers, tool output, and user text are ignored. Aborted goals cancel; failed outcomes, budget exhaustion, and no-progress pause safely; session replacement and shutdown clear the goal, so children and forks never inherit it. With active Board lanes, a TUI goal settles without consuming continuation budget and resumes through the normal wake-on-idle path; non-TUI waiting uses wait_for_jobs. Forked goal entries are removed, and any compaction referencing them becomes self-retaining. Ordinary sessions never auto-continue.
   stderr, and errors are normalized into a bounded transcript. The TUI shows a
   non-modal live activity widget above the editor (editor input stays usable),
   `/ps <job-id>` opens lane detail, and `/ps history <job-id>` opens a

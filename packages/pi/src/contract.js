@@ -1,4 +1,9 @@
-import { renderHostToolPolicy, resolveHostToolPolicy, SKILL_ROUTING_POLICY } from "@omagents/core"
+import {
+  renderHostToolPolicy,
+  resolveHostToolPolicy,
+  SKILL_DELEGATION_POLICY,
+  SKILL_ROUTING_POLICY,
+} from "@omagents/core"
 
 export const CONTRACT_MARKER = "omagents:pi-routing-contract"
 
@@ -10,7 +15,7 @@ export const CONTRACT_MARKER = "omagents:pi-routing-contract"
 export const PI_POLICY_MARKER = "omagents:pi-base-tool-policy"
 
 /** Version of the resident contract text, carried in request-manifest evidence. */
-export const PI_CONTRACT_VERSION = 6
+export const PI_CONTRACT_VERSION = 7
 
 /**
  * The real Pi child lifecycle. A lane is a persisted child session. Each
@@ -35,9 +40,14 @@ export const SUPERPOWERS_BOOTSTRAP_MARKER = "superpowers:using-superpowers boots
 // contract below keeps only routing and tool mapping.
 const POLICY_BLOCK = renderHostToolPolicy(resolveHostToolPolicy({ host: "pi" }))
 
+const CHILD_NO_NEST_POLICY =
+  "Child sessions have no Board tools or nested subagent surface. Do all work inline and never call subagent, subagent_fork, send_message, wait_for_jobs, parallel_status, cancel_task, or /goal. Inherited delegation and unattended-goal instructions do not apply."
+
 /** The exact system-prompt block for this Pi build, marker included. */
-export function buildPiPolicyBlock() {
-  return `${PI_POLICY_MARKER}\n${POLICY_BLOCK}`
+export function buildPiPolicyBlock({ child = false } = {}) {
+  return child
+    ? `${PI_POLICY_MARKER}\n${CHILD_NO_NEST_POLICY}`
+    : `${PI_POLICY_MARKER}\n${POLICY_BLOCK}`
 }
 
 /**
@@ -45,10 +55,10 @@ export function buildPiPolicyBlock() {
  * already carries the marker (another extension, a resumed session) is returned
  * unchanged so the cached prompt prefix never shifts.
  */
-export function appendPolicyToSystemPrompt(systemPrompt) {
+export function appendPolicyToSystemPrompt(systemPrompt, { child = false } = {}) {
   const current = typeof systemPrompt === "string" ? systemPrompt : ""
   if (current.includes(PI_POLICY_MARKER)) return current
-  const block = buildPiPolicyBlock()
+  const block = buildPiPolicyBlock({ child })
   return current.trim().length === 0 ? block : `${current}\n\n${block}`
 }
 
@@ -65,8 +75,9 @@ Tool mapping for this host:
 
 Terminal outcomes are injected once and marked \`injected\`. Pi has no acknowledgement boundary, so an outcome is not acknowledged and may not have been read; check \`parallel_status\` before relying on a result.`
 
-export function buildPiContract() {
-  return CONTRACT
+export function buildPiContract({ child = false } = {}) {
+  if (!child) return CONTRACT
+  return CONTRACT.replace(SKILL_DELEGATION_POLICY, CHILD_NO_NEST_POLICY)
 }
 
 function messageText(message) {
@@ -199,7 +210,7 @@ function withNotePart(message, text) {
  * unrelated content and marker-only history are retained. Idempotence belongs
  * to CONTRACT_MARKER; the shared upstream marker only suppresses upstream.
  */
-export function injectContract(messages) {
+export function injectContract(messages, { child = false } = {}) {
   if (!Array.isArray(messages)) return undefined
 
   let changed = false
@@ -219,7 +230,7 @@ export function injectContract(messages) {
 
   const contractMessage = {
     role: "user",
-    content: [{ type: "text", text: buildPiContract() }],
+    content: [{ type: "text", text: buildPiContract({ child }) }],
     timestamp: Date.now(),
   }
 

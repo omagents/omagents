@@ -42,9 +42,20 @@ function isConversationMessage(entry) {
   return ["user", "assistant", "toolResult"].includes(entry.message?.role)
 }
 
-/** Return a strict contiguous prefix that cannot contain an in-flight turn. */
+function isGoalControlEntry(entry) {
+  return entry?.customType === "omagents-goal" || entry?.customType === "omagents-goal-continuation"
+}
+
+/** Return a strict contiguous prefix that cannot contain an in-flight turn or an inherited goal. */
 export function completedForkEntries(branchEntries) {
-  const entries = Array.isArray(branchEntries) ? branchEntries.filter(Boolean) : []
+  const droppedGoalIds = new Set(
+    (Array.isArray(branchEntries) ? branchEntries : [])
+      .filter(isGoalControlEntry)
+      .map((entry) => entry.id)
+  )
+  const entries = Array.isArray(branchEntries)
+    ? branchEntries.filter((entry) => entry && !isGoalControlEntry(entry))
+    : []
   let lastAssistant = -1
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     if (isTurnEndingAssistant(entries[index])) {
@@ -70,7 +81,20 @@ export function completedForkEntries(branchEntries) {
     const firstConversation = entries.findIndex(isConversationMessage)
     if (firstConversation >= 0) cutoff = firstConversation
   }
-  return entries.slice(0, cutoff)
+  // Removing goal control entries must not leave the retained chain pointing
+  // at a dropped parent. Re-link only the copied prefix; source entries are
+  // immutable session history and are never rewritten. A compaction that kept
+  // from a dropped goal becomes self-retaining.
+  const retained = entries
+    .slice(0, cutoff)
+    .filter((entry) => !(entry.type === "context_edit" && droppedGoalIds.has(entry.targetId)))
+  return retained.map((entry, index) => {
+    const next = { ...entry, parentId: index === 0 ? null : retained[index - 1].id }
+    if (entry.type === "compaction" && droppedGoalIds.has(entry.firstKeptEntryId)) {
+      next.firstKeptEntryId = entry.id
+    }
+    return next
+  })
 }
 
 function validateEntries(entries) {

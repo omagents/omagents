@@ -32,6 +32,7 @@ import { formatTranscriptEntry, formatTranscriptEntryHuman, sliceTranscript } fr
 import { registerPiTools } from "./tools.js"
 import { createHistoryComponent, createWidgetComponent } from "./viewer.js"
 import { createPiWake } from "./wake.js"
+import { createPiGoal } from "./goal.js"
 
 /**
  * Pi extension entry. Pi calls this factory with its ExtensionAPI object.
@@ -1003,7 +1004,7 @@ export default function omagentsPiExtension(pi, options = {}) {
         contract: {
           marker: CONTRACT_MARKER,
           version: PI_CONTRACT_VERSION,
-          text: buildPiContract(),
+          text: buildPiContract({ child: isSubagent }),
         },
         board: {
           placement: "request-tail",
@@ -1034,6 +1035,23 @@ export default function omagentsPiExtension(pi, options = {}) {
     ensureBoard,
     currentSessionId,
     report: (code, message) => note(code, message),
+  })
+  const goal = createPiGoal({
+    pi,
+    currentSessionId,
+    maxContinuations: options.goalMaxContinuations,
+    hasActiveJobs: (parentSessionId) => {
+      if (!currentBoard) return false
+      return currentBoard.board
+        .list({ parentSessionId })
+        .some(
+          (job) =>
+            job.executionState === "running" ||
+            job.executionState === "cancelling" ||
+            job.launch?.admission === "prepared"
+        )
+    },
+    notify: (ctx, text, level) => ctx?.ui?.notify?.(text, level),
   })
 
   injectPath(env, options.pathDirs ? { dirs: options.pathDirs } : undefined)
@@ -1150,6 +1168,7 @@ export default function omagentsPiExtension(pi, options = {}) {
     sessionCtx = ctx
     syncStatus(ctx)
     wake.sessionStart(ctx)
+    goal.sessionStart(ctx)
     try {
       await lsp.sessionStart(ctx)
     } catch (error) {
@@ -1173,9 +1192,10 @@ export default function omagentsPiExtension(pi, options = {}) {
   // Pi exposes a real system channel, so the base-tool policy lives there
   // instead of inside a user message. Chained and idempotent: an unchanged
   // prompt keeps the cached prefix.
-  pi.on("before_agent_start", async (event) => {
+  pi.on("before_agent_start", async (event, ctx) => {
+    goal.beforeAgentStart(event, ctx)
     if (typeof event?.systemPrompt !== "string") return undefined
-    const systemPrompt = appendPolicyToSystemPrompt(event.systemPrompt)
+    const systemPrompt = appendPolicyToSystemPrompt(event.systemPrompt, { child: isSubagent })
     return systemPrompt === event.systemPrompt ? undefined : { systemPrompt }
   })
 
@@ -1211,11 +1231,16 @@ export default function omagentsPiExtension(pi, options = {}) {
     return { block: true, reason: verdict.reason }
   })
 
+  if (!isSubagent) {
+    pi.on("agent_before_settle", async (event, ctx) => goal.beforeSettle(event, ctx))
+  }
+
   pi.on("context", async (event, ctx) => {
     activeSessionId = currentSessionId(ctx) ?? activeSessionId
     if (ctx?.ui) sessionCtx = ctx
     wake.context(ctx)
-    const withContract = injectContract(event.messages)
+    goal.context(event, ctx)
+    const withContract = injectContract(event.messages, { child: isSubagent })
     let messages = withContract?.messages ?? event.messages
     let changed = Boolean(withContract)
     let capabilities = isSubagent ? capabilitiesFor({ status: "inline" }) : undefined
@@ -1296,7 +1321,10 @@ export default function omagentsPiExtension(pi, options = {}) {
       clearRetainedTerminals()
       syncWidget(ctx)
     })
-    pi.on("agent_settled", async (_event, ctx) => wake.agentSettled(_event, ctx))
+    pi.on("agent_settled", async (_event, ctx) => {
+      goal.agentSettled(_event, ctx)
+      await wake.agentSettled(_event, ctx)
+    })
 
     registerPiTools(pi, {
       core: coreModule,
@@ -1546,6 +1574,17 @@ export default function omagentsPiExtension(pi, options = {}) {
         await openAgents(ctx, reference || undefined)
       },
     })
+    pi.registerCommand("goal", {
+      description: "Run an unattended goal with delegated work and bounded continuation",
+      handler: async (args, ctx) => {
+        const result = await goal.command(args, ctx)
+        const message =
+          typeof coreModule.sanitizePublicText === "function"
+            ? coreModule.sanitizePublicText(result.message)
+            : result.message
+        ctx?.ui?.notify?.(message, result.level)
+      },
+    })
   }
 
   pi.on("session_shutdown", async (event) => {
@@ -1555,6 +1594,7 @@ export default function omagentsPiExtension(pi, options = {}) {
       // File-history disposal stays best-effort.
     }
     wake.shutdown()
+    goal.shutdown()
     try {
       openHistory?.component?.close?.()
     } catch {

@@ -69,6 +69,19 @@ test("the capability-preference rule appears exactly once in the Pi controller c
   )
 })
 
+test("child contracts disable nested delegation instead of inheriting the parent default", () => {
+  const child = buildPiContract({ child: true })
+  assert.match(child, /no Board tools or nested subagent surface/)
+  assert.match(child, /Do all work inline/)
+  assert.doesNotMatch(child, /Use subagents whenever/i)
+  assert.doesNotMatch(child, /Default to delegation/i)
+
+  const policy = buildPiPolicyBlock({ child: true })
+  assert.match(policy, /Do all work inline/)
+  assert.doesNotMatch(policy, /Default to delegation/i)
+  assert.equal(appendPolicyToSystemPrompt(policy, { child: true }), policy)
+})
+
 test("the system-prompt policy tells the model when and how to run parallel lanes", () => {
   const contract = buildPiPolicyBlock()
   assert.match(contract, /^omagents:pi-base-tool-policy\n/)
@@ -77,8 +90,8 @@ test("the system-prompt policy tells the model when and how to run parallel lane
   assert.match(contract, /<\/Parallel_Execution>/)
   // The concurrency fact is what keeps a model from launching one lane per turn.
   assert.match(contract, /multiple `subagent` calls in one message run concurrently/i)
-  assert.match(contract, /## When to parallelize/)
-  assert.match(contract, /## How to parallelize/)
+  assert.match(contract, /## When to delegate/)
+  assert.match(contract, /## How to delegate/)
   assert.match(contract, /do not join after every dispatch or turn/i)
   assert.match(contract, /times out[^\n]*`parallel_status`/i)
   assert.match(contract, /inherits the caller's model and thinking level/i)
@@ -282,7 +295,7 @@ function compose(messages, note) {
 test("the Pi contract states persisted lane attempts and queued follow-ups", () => {
   const contract = buildPiPolicyBlock()
 
-  assert.equal(PI_CONTRACT_VERSION, 6)
+  assert.equal(PI_CONTRACT_VERSION, 7)
   assert.deepEqual(PI_CHILD_LIFECYCLE, {
     continuation: "native",
     steer: "unsupported",

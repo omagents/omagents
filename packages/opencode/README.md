@@ -89,7 +89,7 @@ the durable layer without changing how OpenCode executes:
 
 - **31 skills**: 16 OmAgents and 15 pinned Superpowers skills. V2 renders and registers from
   Core for the explicit OpenCode host. Both generations use Core's compact guided routing rather
-  than the legacy full-body resident bootstrap, while direct native tool use remains the default;
+  than the legacy full-body resident bootstrap, with coherent delegable work defaulting to subagents and trivial bounded actions staying on native tools;
   V1 also receives the documentation-path preference through its system prompt.
 - **Parallel Job Board**: process-local records, live status injection, completion notices,
   native lifecycle reconciliation, `/ps`, `parallel_status`, idempotent `cancel_task`, and

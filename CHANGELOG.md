@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Pi unattended goals.** `/goal <task>` explicitly arms a Session-local goal with delegated-work instructions and bounded continuation at `agent_before_settle`. Goals stop on completion, cancellation, or a user-decision blocker, cancel on abort, and pause on errors, a 64-continuation budget, or identical no-progress responses, and never leak into child sessions or replacement sessions. Only a standalone directive on the final nonempty line of a completed assistant outcome counts; quoted, negated, or conflicting markers are ignored, and child contracts explicitly disable nested delegation and unattended goals. With active Board lanes, a TUI goal settles without consuming continuation budget and resumes through wake-on-idle; non-TUI waiting uses wait_for_jobs. Forked goal entries are removed, and any compaction referencing them becomes self-retaining. `/goal status` and `/goal cancel` provide direct control.
+
+### Changed
+
+- **Coherent delegable work now defaults to subagents.** Routing covers large-output exploration, research, implementation, and review; multi-phase, multi-repository, long-running, and fresh-context plans prefer subagent-driven-development, while only small cohesive plans stay inline. Sequential tasks are delegated serially with predecessor evidence, and context pressure triggers compaction or a fresh handoff rather than a premature progress summary.
+
 ## [0.31.2] - 2026-12-29
 
 ### Added
