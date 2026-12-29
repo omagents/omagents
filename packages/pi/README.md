@@ -135,7 +135,7 @@ layer. OmAgents adds one while keeping Pi's native tools and session semantics.
   `N lanes · N running · N done` row and hides the lane rows it covers; tool rows leave
   the moment the call ends. Completed lanes show a static last tool and final assistant
   message only while there is spare room, then disappear after Board-note delivery and on
-  the next main turn; `/agents` and `/ps` retain history. `wait_for_jobs`
+  the next main turn; `/agents` and `/ps` retain history. When idle, the same area shows one short English `Tip:` line about Pi/OmAgents commands and capabilities, rotating every 15 seconds in shuffled order without immediate repeats. Live or retained activity replaces tips immediately, tips emit no model context, and both modes reserve a trailing blank line above the editor. `wait_for_jobs`
   and `parallel_status` tool rows render compact aligned tables with `└` hints and
   hanging-indent expansion instead of raw wrapped text. Transcripts are bounded derived evidence: raw stdout/stderr
   artifacts remain canonical, live activity is process-local, and completed

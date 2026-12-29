@@ -62,7 +62,8 @@ test("live widget renders all active lanes, queued state, and no pin or jobRef h
   assert.ok(lines.some((line) => line.includes("[accent]")))
   assert.ok(lines.some((line) => line.includes("beta") && line.includes("[error]")))
   assert.ok(lines.some((line) => line.includes("gamma") && line.includes("[success]")))
-  assert.equal(lines.length, 4, "the strip has no dedicated footer row")
+  assert.equal(lines.length, 5, "four content rows plus one editor-spacing blank line")
+  assert.equal(lines.at(-1), "")
   assert.equal(
     lines.some((line) => line.includes("/agents")),
     false
@@ -187,9 +188,10 @@ test("widget overflow, mouse targets, marquee origin, and short history height s
   })
   const lines = component.render(80)
   assert.equal(lines.length, 6)
-  assert.ok(lines.some((line) => line.includes("+5 more")))
+  assert.ok(lines.some((line) => line.includes("+6 more")))
+  assert.equal(lines.at(-1), "")
   assert.equal(component.handleMouse({ type: "press", button: "left", y: 5 }), undefined)
-  assert.equal(formatWidgetLines({ active }, 80, theme).length, 10)
+  assert.equal(formatWidgetLines({ active }, 80, theme).length, 11)
   assert.equal(component.handleMouse({ type: "press", button: "right", y: 0 }), undefined)
   assert.equal(marqueeActivity("abcdef", 0, 4), "abcd")
 

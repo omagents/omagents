@@ -25,6 +25,7 @@ import {
 } from "./runtime.js"
 import { discoverPiSkillNames, materializePiSkills } from "./skills.js"
 import { createPiResearch } from "./research.js"
+import { createTipRotation } from "./tips.js"
 import { projectPiLanes, laneRootId, resolveLaneReference } from "./lanes.js"
 import { createAgentsComponent, formatRosterLines } from "./agents-view.js"
 import { formatTranscriptEntry, formatTranscriptEntryHuman, sliceTranscript } from "./transcript.js"
@@ -85,7 +86,12 @@ export default function omagentsPiExtension(pi, options = {}) {
   let widgetTui
   let widgetTheme
   let widgetTimer
+  let tipTimer
   let widgetFrame = 0
+  const tipRotation = createTipRotation({ random: options.tipRandom })
+  const tipIntervalMs = Number.isFinite(options.tipIntervalMs)
+    ? Math.max(1, options.tipIntervalMs)
+    : 15_000
   let widgetActiveSessionId
   let boardSubscriptions = []
   let observedJobStates = new Map()
@@ -302,8 +308,32 @@ export default function omagentsPiExtension(pi, options = {}) {
     widgetTimer?.unref?.()
   }
 
+  function stopTipTimer() {
+    if (tipTimer === undefined) return
+    widgetTimers.clearInterval(tipTimer)
+    tipTimer = undefined
+  }
+
+  function syncTipTimer(visible) {
+    if (!visible) {
+      stopTipTimer()
+      return
+    }
+    if (tipTimer !== undefined) return
+    tipTimer = widgetTimers.setInterval(() => {
+      tipRotation.advance()
+      try {
+        widgetTui?.requestRender?.()
+      } catch {
+        // A render request failure never changes the transcript.
+      }
+    }, tipIntervalMs)
+    tipTimer?.unref?.()
+  }
+
   function teardownWidget() {
     stopWidgetTimer()
+    stopTipTimer()
     if (widgetMounted) {
       const ui = sessionCtx?.ui ?? statusCtx?.ui
       try {
@@ -582,9 +612,20 @@ export default function omagentsPiExtension(pi, options = {}) {
   function buildWidgetModel() {
     const board = currentBoard
     const model = { frame: widgetFrame, active: [], retained: [], pinned: undefined }
+    const finish = () => {
+      if (
+        activeSessionId &&
+        model.active.length === 0 &&
+        model.retained.length === 0 &&
+        !model.pinned
+      ) {
+        model.tip = tipRotation.current()
+      }
+      return model
+    }
     const now = typeof board?.board?.now === "function" ? board.board.now() : Date.now()
     model.active.push(...buildInflightToolRows(now))
-    if (!board || !activeSessionId) return model
+    if (!board || !activeSessionId) return finish()
     const jobs = board.board.list({ parentSessionId: activeSessionId })
     const liveOwned = new Set(board.board.snapshot?.().liveOwnedJobIds ?? [])
     const queuedAttemptIds = new Set(
@@ -641,7 +682,7 @@ export default function omagentsPiExtension(pi, options = {}) {
         model.retained.push(entry)
       }
     }
-    return model
+    return finish()
   }
 
   async function refreshPinnedCache(board) {
@@ -761,6 +802,7 @@ export default function omagentsPiExtension(pi, options = {}) {
     const uiCtx = ctx?.ui ? ctx : sessionCtx?.ui ? sessionCtx : statusCtx
     if (!canUseUi(uiCtx, "setWidget")) {
       stopWidgetTimer()
+      stopTipTimer()
       return
     }
     if (widgetMounted && widgetActiveSessionId !== activeSessionId) {
@@ -768,7 +810,10 @@ export default function omagentsPiExtension(pi, options = {}) {
     }
     const model = buildWidgetModel()
     const shouldMount =
-      model.active.length > 0 || model.retained.length > 0 || Boolean(model.pinned)
+      model.active.length > 0 ||
+      model.retained.length > 0 ||
+      Boolean(model.pinned) ||
+      Boolean(model.tip)
     if (!shouldMount) {
       if (widgetMounted) {
         try {
@@ -778,6 +823,7 @@ export default function omagentsPiExtension(pi, options = {}) {
         }
         widgetMounted = false
         stopWidgetTimer()
+        stopTipTimer()
         try {
           widgetComponent?.dispose?.()
         } catch {
@@ -828,6 +874,7 @@ export default function omagentsPiExtension(pi, options = {}) {
     }
     if (model.active.length > 0) startWidgetTimer()
     else stopWidgetTimer()
+    syncTipTimer(Boolean(model.tip))
   }
 
   function clearRetainedTerminals() {
@@ -1091,6 +1138,7 @@ export default function omagentsPiExtension(pi, options = {}) {
       pinnedJobId = undefined
       pinnedSessionId = undefined
       pinnedCache = { jobId: undefined, lines: [], reason: undefined }
+      tipRotation.reset()
       try {
         openHistory?.component?.close?.()
       } catch {

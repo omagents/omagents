@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Idle Pi sessions now show rotating capability tips.** The above-editor widget displays one short English `Tip:` line covering `/ps`, `/agents`, `/send`, background tools, research, skills, LSP, Python, MCP, and diagnostics; tips rotate every 15 seconds in shuffled order without immediate repeats, emit no model context, and yield immediately to live or retained activity.
+
+### Fixed
+
+- **The Pi widget no longer touches the editor border.** Live activity and idle tips reserve a trailing blank line within the terminal-height budget.
+
 ## [0.31.1] - 2026-12-28
 
 ### Changed

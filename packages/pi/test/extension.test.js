@@ -1438,18 +1438,22 @@ test("parallel_status carries the Board's persistence mode", async (t) => {
 
 function createFakeWidgetTimers() {
   const intervals = new Map()
+  const durations = new Map()
   let sequence = 0
   return {
     intervals,
+    durations,
     setTimeout,
     clearTimeout,
-    setInterval(callback) {
+    setInterval(callback, milliseconds) {
       const key = { id: ++sequence }
       intervals.set(key, callback)
+      durations.set(key, milliseconds)
       return key
     },
     clearInterval(key) {
       intervals.delete(key)
+      durations.delete(key)
     },
     tick() {
       for (const callback of [...intervals.values()]) callback()
@@ -1498,7 +1502,9 @@ test("the live widget, subagent_log, and parallel_status expose live and termina
   const { pi, options } = setupExtension(t, { waitTimers: timers })
   const ctx = createTuiCtx("p1")
   await start(pi, ctx)
-  assert.equal(ctx.widgetWrites.length, 0, "startup with no jobs makes no widget call")
+  assert.equal(ctx.widgetWrites.length, 1, "an idle TUI starts the rotating tip widget")
+  assert.equal(typeof ctx.widgetWrites[0][1], "function")
+  assert.deepEqual([...timers.durations.values()], [15_000])
 
   const launched = await pi.tools.subagent.execute(
     "t1",
@@ -1522,7 +1528,7 @@ test("the live widget, subagent_log, and parallel_status expose live and termina
   const theme = { fg: (token, text) => `[${token}]${text}[/]` }
   const component = factoryWrite[1](tui, theme)
   assert.ok(component.render(80).some((line) => line.includes(alias)))
-  assert.equal(timers.intervals.size, 1, "the 250ms tick runs only while active")
+  assert.deepEqual([...timers.durations.values()], [250], "live work replaces the tip timer")
 
   const transcript = options.runner.last.options.transcript
   transcript.record({
@@ -1598,7 +1604,12 @@ test("the live widget, subagent_log, and parallel_status expose live and termina
   assert.match(unknown.content[0].text, /Unknown job/)
 
   await pi.handlers.get("agent_start")({}, ctx)
-  assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
+  const cleared = component.render(80)
+  assert.ok(cleared.some((line) => line.includes("Tip:")))
+  assert.equal(
+    cleared.some((line) => line.includes(alias)),
+    false
+  )
   assert.ok(
     pi.sentMessages.every(({ message }) => message?.customType === "omagents-board-wakeup"),
     "widget and /ps produce no model messages beyond the existing wake signal"
@@ -1674,9 +1685,9 @@ test("the live strip lists in-flight parent tools and summarizes a running wait"
   pi.handlers.get("tool_execution_end")({ toolCallId: "c1", toolName: "bash" })
   pi.handlers.get("tool_execution_end")({ toolCallId: "c3", toolName: "wait_for_jobs" })
   lines = render()
-  assert.equal(timers.intervals.size, 0, "the tick stops when nothing is in flight")
-  assert.deepEqual(lines, [])
-  assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
+  assert.deepEqual([...timers.durations.values()], [15_000], "idle work restores the tip timer")
+  assert.ok(lines.some((line) => line.includes("Tip:")))
+  assert.equal(lines.at(-1), "")
 })
 
 test("the live strip grows with terminal height without a fixed row cap", async (t) => {
@@ -1699,14 +1710,60 @@ test("the live strip grows with terminal height without a fixed row cap", async 
   assert.equal(typeof factory, "function")
   const theme = { fg: (token, text) => `[${token}]${text}[/]` }
   const tall = factory({ terminal: { rows: 30 }, requestRender() {} }, theme).render(90)
-  assert.equal(tall.length, 8)
+  assert.equal(tall.length, 9, "eight rows plus the editor-spacing blank line")
+  assert.equal(tall.at(-1), "")
   assert.equal(
     tall.some((line) => line.includes("more")),
     false
   )
   const short = factory({ terminal: { rows: 10 }, requestRender() {} }, theme).render(90)
   assert.equal(short.length, 4)
-  assert.ok(short.some((line) => line.includes("+5 more")))
+  assert.ok(short.some((line) => line.includes("+6 more")))
+  assert.equal(short.at(-1), "")
+})
+
+test("idle tips rotate on their own timer and yield immediately to live work", async (t) => {
+  const timers = createFakeWidgetTimers()
+  const { pi } = setupExtension(t, {
+    waitTimers: timers,
+    toolRowMountMs: 0,
+    tipRandom: () => 0.5,
+  })
+  const ctx = createTuiCtx("p1")
+  await start(pi, ctx)
+  const factory = ctx.widgetWrites.at(-1)?.[1]
+  assert.equal(typeof factory, "function")
+  const tui = {
+    renders: 0,
+    requestRender() {
+      this.renders += 1
+    },
+  }
+  const component = factory(tui, { fg: (token, text) => `[${token}]${text}[/]` })
+  const first = component.render(100).join("\n")
+  assert.match(first, /Tip:/)
+  assert.equal(component.render(100).at(-1), "")
+  assert.deepEqual([...timers.durations.values()], [15_000])
+
+  timers.tick()
+  const second = component.render(100).join("\n")
+  assert.notEqual(second, first)
+  assert.ok(tui.renders > 0)
+
+  pi.handlers.get("tool_execution_start")({
+    toolCallId: "tip-yields",
+    toolName: "bash",
+    args: { command: "npm test" },
+  })
+  const working = component.render(100).join("\n")
+  assert.match(working, /npm test/)
+  assert.doesNotMatch(working, /Tip:/)
+  assert.deepEqual([...timers.durations.values()], [250])
+
+  pi.handlers.get("tool_execution_end")({ toolCallId: "tip-yields", toolName: "bash" })
+  assert.match(component.render(100).join("\n"), /Tip:/)
+  assert.deepEqual([...timers.durations.values()], [15_000])
+  assert.equal(pi.sentMessages.length, 0, "tips never produce model messages")
 })
 
 test("tools shorter than the mount threshold never flash a row and leave no timer behind", async (t) => {
@@ -1734,22 +1791,17 @@ test("tools shorter than the mount threshold never flash a row and leave no time
   await start(pi, ctx)
   await pi.handlers.get("session_start")({ reason: "startup" }, ctx)
 
+  const writesBeforeFastTool = ctx.widgetWrites.length
   pi.handlers.get("tool_execution_start")({
     toolCallId: "fast",
     toolName: "read",
     args: { path: "/repo/src/viewer.js" },
   })
-  assert.equal(timers.intervals.size, 0, "a sub-threshold call does not start the render tick")
+  assert.deepEqual([...timers.durations.values()], [15_000], "only the idle tip timer runs")
   assert.equal(timeouts.size, 1, "the mount is deferred until the threshold elapses")
   pi.handlers.get("tool_execution_end")({ toolCallId: "fast", toolName: "read" })
   assert.equal(timeouts.size, 0, "ending the call cancels its pending mount")
-  assert.equal(
-    ctx.widgetWrites.some(
-      ([name, content]) => name === "omagents" && typeof content === "function"
-    ),
-    false,
-    "a fast tool never mounts the strip"
-  )
+  assert.equal(ctx.widgetWrites.length, writesBeforeFastTool, "a fast tool adds no live strip")
 
   pi.handlers.get("tool_execution_start")({
     toolCallId: "slow",
@@ -1758,7 +1810,7 @@ test("tools shorter than the mount threshold never flash a row and leave no time
   })
   pi.handlers.get("turn_end")()
   assert.equal(timeouts.size, 0, "turn end clears pending mounts")
-  assert.equal(timers.intervals.size, 0)
+  assert.deepEqual([...timers.durations.values()], [15_000])
 })
 
 test("/agents opens a live panel with overlay sizing and no JSON or full UUIDs", async (t) => {
@@ -1860,7 +1912,8 @@ test("/send queues a follow-up without throwing or exposing a full job UUID", as
 })
 
 test("session shutdown closes an open history overlay and clears the widget", async (t) => {
-  const instance = startExtensionInstance(t, { waitTimers: createFakeWidgetTimers() })
+  const timers = createFakeWidgetTimers()
+  const instance = startExtensionInstance(t, { waitTimers: timers })
   const { pi, options } = instance
   const ctx = createTuiCtx("p1", { custom: true })
   await pi.handlers.get("session_start")({ reason: "startup" }, ctx)
@@ -1891,6 +1944,7 @@ test("session shutdown closes an open history overlay and clears the widget", as
   await historyPromise
   assert.deepEqual(done, [undefined])
   assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
+  assert.equal(timers.intervals.size, 0, "shutdown clears spinner and tip timers")
   removePiTempProfile(options.configDir)
 })
 

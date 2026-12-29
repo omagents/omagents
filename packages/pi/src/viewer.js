@@ -160,22 +160,45 @@ function buildWidgetLines(model = {}, width = 80, theme, { maxLines } = {}) {
   const active = Array.isArray(model.active) ? model.active : []
   const retained = Array.isArray(model.retained) ? model.retained : []
   const jobs = [...active, ...retained]
-  if (jobs.length === 0) return { lines: [], targets: [] }
+  if (jobs.length === 0) {
+    return typeof model.tip === "string" && model.tip.trim()
+      ? { lines: [renderTipLine(model.tip, width, theme), ""], targets: [undefined, undefined] }
+      : { lines: [], targets: [] }
+  }
   const columns = liveColumns(jobs, width)
   const body = jobs.map((job) => liveRow(job, width, theme, frame, columns))
   const targets = jobs.map((job) => job.id)
   const limit =
     Number.isFinite(maxLines) && maxLines > 0
-      ? Math.max(1, Math.floor(maxLines))
+      ? Math.max(2, Math.floor(maxLines))
       : WIDGET_LINE_BUDGET
-  if (body.length <= limit) return { lines: body, targets }
-  const bodySlots = Math.max(0, limit - 1)
+  // Reserve one empty line below the content so the widget never touches the
+  // editor border. The blank line is part of the height budget, not a row cap.
+  const contentLimit = Math.max(1, limit - 1)
+  if (body.length <= contentLimit) {
+    return { lines: [...body, ""], targets: [...targets, undefined] }
+  }
+  const bodySlots = Math.max(0, contentLimit - 1)
   const hidden = body.length - bodySlots
   const lines = body.slice(0, bodySlots)
   const lineTargets = targets.slice(0, bodySlots)
-  lines.push(truncateToWidth(`└ +${hidden} more`, width))
-  lineTargets.push(undefined)
+  lines.push(truncateToWidth(`└ +${hidden} more`, width), "")
+  lineTargets.push(undefined, undefined)
   return { lines, targets: lineTargets }
+}
+
+/** Render the AGY-style one-line hint; narrow terminals use a stable ellipsis. */
+export function renderTipLine(text, width = 80, theme) {
+  const safeWidth = Math.max(1, Number(width) || 1)
+  const prefix = "Tip: "
+  if (safeWidth < displayWidth(prefix)) {
+    const short = truncateToWidth("Tip:", safeWidth)
+    return typeof theme?.fg === "function" ? theme.fg("accent", short) : short
+  }
+  const body = truncateToWidth(String(text ?? ""), safeWidth - displayWidth(prefix))
+  const accent = typeof theme?.fg === "function" ? theme.fg("accent", "Tip:") : "Tip:"
+  const detail = typeof theme?.fg === "function" ? theme.fg("dim", body) : body
+  return `${accent}${detail ? ` ${detail}` : ""}`
 }
 
 export function formatWidgetLines(model = {}, width = 80, theme, options = {}) {
