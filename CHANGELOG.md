@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Pi tips no longer remain visible after settlement.** They rotate only while a parent run is active and no tool or lane row is visible, then disappear on `agent_settled`; fully idle sessions mount no widget or timer.
+
 ## [0.32.0] - 2026-12-29
 
 ### Added

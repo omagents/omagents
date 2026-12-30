@@ -1619,9 +1619,8 @@ test("the live widget, subagent_log, and parallel_status expose live and termina
   const { pi, options } = setupExtension(t, { waitTimers: timers })
   const ctx = createTuiCtx("p1")
   await start(pi, ctx)
-  assert.equal(ctx.widgetWrites.length, 1, "an idle TUI starts the rotating tip widget")
-  assert.equal(typeof ctx.widgetWrites[0][1], "function")
-  assert.deepEqual([...timers.durations.values()], [15_000])
+  assert.equal(ctx.widgetWrites.length, 0, "a fully idle TUI mounts no tip widget")
+  assert.deepEqual([...timers.durations.values()], [])
 
   const launched = await pi.tools.subagent.execute(
     "t1",
@@ -1750,6 +1749,7 @@ test("the live strip lists in-flight parent tools and summarizes a running wait"
     )
   }
 
+  await pi.handlers.get("agent_start")({}, ctx)
   pi.handlers.get("tool_execution_start")({
     toolCallId: "c1",
     toolName: "bash",
@@ -1802,9 +1802,13 @@ test("the live strip lists in-flight parent tools and summarizes a running wait"
   pi.handlers.get("tool_execution_end")({ toolCallId: "c1", toolName: "bash" })
   pi.handlers.get("tool_execution_end")({ toolCallId: "c3", toolName: "wait_for_jobs" })
   lines = render()
-  assert.deepEqual([...timers.durations.values()], [15_000], "idle work restores the tip timer")
+  assert.deepEqual([...timers.durations.values()], [15_000], "an active run restores the tip timer")
   assert.ok(lines.some((line) => line.includes("Tip:")))
   assert.equal(lines.at(-1), "")
+  await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
+  assert.deepEqual(render(), [])
+  assert.deepEqual([...timers.durations.values()], [])
+  assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
 })
 
 test("the live strip grows with terminal height without a fixed row cap", async (t) => {
@@ -1839,7 +1843,7 @@ test("the live strip grows with terminal height without a fixed row cap", async 
   assert.equal(short.at(-1), "")
 })
 
-test("idle tips rotate on their own timer and yield immediately to live work", async (t) => {
+test("active-run tips rotate, yield to live work, and disappear on settlement", async (t) => {
   const timers = createFakeWidgetTimers()
   const { pi } = setupExtension(t, {
     waitTimers: timers,
@@ -1848,6 +1852,7 @@ test("idle tips rotate on their own timer and yield immediately to live work", a
   })
   const ctx = createTuiCtx("p1")
   await start(pi, ctx)
+  await pi.handlers.get("agent_start")({}, ctx)
   const factory = ctx.widgetWrites.at(-1)?.[1]
   assert.equal(typeof factory, "function")
   const tui = {
@@ -1881,6 +1886,10 @@ test("idle tips rotate on their own timer and yield immediately to live work", a
   assert.match(component.render(100).join("\n"), /Tip:/)
   assert.deepEqual([...timers.durations.values()], [15_000])
   assert.equal(pi.sentMessages.length, 0, "tips never produce model messages")
+  await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
+  assert.deepEqual(component.render(100), [])
+  assert.deepEqual([...timers.durations.values()], [])
+  assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
 })
 
 test("tools shorter than the mount threshold never flash a row and leave no timer behind", async (t) => {
@@ -1907,6 +1916,7 @@ test("tools shorter than the mount threshold never flash a row and leave no time
   const ctx = createTuiCtx("p1")
   await start(pi, ctx)
   await pi.handlers.get("session_start")({ reason: "startup" }, ctx)
+  await pi.handlers.get("agent_start")({}, ctx)
 
   const writesBeforeFastTool = ctx.widgetWrites.length
   pi.handlers.get("tool_execution_start")({

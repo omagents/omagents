@@ -89,6 +89,7 @@ export default function omagentsPiExtension(pi, options = {}) {
   let widgetTimer
   let tipTimer
   let widgetFrame = 0
+  let mainRunActive = false
   const tipRotation = createTipRotation({ random: options.tipRandom })
   const tipIntervalMs = Number.isFinite(options.tipIntervalMs)
     ? Math.max(1, options.tipIntervalMs)
@@ -615,6 +616,7 @@ export default function omagentsPiExtension(pi, options = {}) {
     const model = { frame: widgetFrame, active: [], retained: [], pinned: undefined }
     const finish = () => {
       if (
+        mainRunActive &&
         activeSessionId &&
         model.active.length === 0 &&
         model.retained.length === 0 &&
@@ -1164,6 +1166,7 @@ export default function omagentsPiExtension(pi, options = {}) {
       }
       openHistory = undefined
     }
+    mainRunActive = false
     activeSessionId = nextSessionId
     sessionCtx = ctx
     syncStatus(ctx)
@@ -1311,18 +1314,22 @@ export default function omagentsPiExtension(pi, options = {}) {
 
   if (!isSubagent) {
     pi.on("agent_start", (_event, ctx) => {
+      mainRunActive = true
       if (ctx?.ui) sessionCtx = ctx
       clearRetainedTerminals()
       syncWidget(ctx)
       wake.agentStart(ctx)
     })
     pi.on("turn_start", (_event, ctx) => {
+      mainRunActive = true
       if (ctx?.ui) sessionCtx = ctx
       clearRetainedTerminals()
       syncWidget(ctx)
     })
     pi.on("agent_settled", async (_event, ctx) => {
+      mainRunActive = false
       goal.agentSettled(_event, ctx)
+      syncWidget(ctx)
       await wake.agentSettled(_event, ctx)
     })
 
