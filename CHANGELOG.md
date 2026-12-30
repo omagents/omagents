@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Pi tips no longer remain visible after settlement.** They rotate only while a parent run is active and no tool or lane row is visible, then disappear on `agent_settled`; fully idle sessions mount no widget or timer.
+- **Pi tips now appear only with the live strip.** A tip line shares the height budget alongside visible tool or lane rows, rotates every 15 seconds while they are shown, and disappears with the last row; fully idle sessions and settled runs with no visible rows mount no widget or timer.
 
 ## [0.32.0] - 2026-12-29
 

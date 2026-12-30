@@ -160,30 +160,38 @@ function buildWidgetLines(model = {}, width = 80, theme, { maxLines } = {}) {
   const active = Array.isArray(model.active) ? model.active : []
   const retained = Array.isArray(model.retained) ? model.retained : []
   const jobs = [...active, ...retained]
-  if (jobs.length === 0) {
-    return typeof model.tip === "string" && model.tip.trim()
-      ? { lines: [renderTipLine(model.tip, width, theme), ""], targets: [undefined, undefined] }
-      : { lines: [], targets: [] }
-  }
+  if (jobs.length === 0) return { lines: [], targets: [] }
   const columns = liveColumns(jobs, width)
   const body = jobs.map((job) => liveRow(job, width, theme, frame, columns))
   const targets = jobs.map((job) => job.id)
+  const tip =
+    typeof model.tip === "string" && model.tip.trim()
+      ? [renderTipLine(model.tip, width, theme)]
+      : []
   const limit =
     Number.isFinite(maxLines) && maxLines > 0
       ? Math.max(2, Math.floor(maxLines))
       : WIDGET_LINE_BUDGET
   // Reserve one empty line below the content so the widget never touches the
-  // editor border. The blank line is part of the height budget, not a row cap.
+  // editor border. The tip belongs to the live strip, so it shares that budget
+  // with the rows and disappears with them instead of owning a separate mode.
   const contentLimit = Math.max(1, limit - 1)
-  if (body.length <= contentLimit) {
-    return { lines: [...body, ""], targets: [...targets, undefined] }
+  const bodyLimit = Math.max(0, contentLimit - tip.length)
+  if (body.length <= bodyLimit) {
+    return {
+      lines: [...body, ...tip, ""],
+      targets: [...targets, ...tip.map(() => undefined), undefined],
+    }
   }
-  const bodySlots = Math.max(0, contentLimit - 1)
+  if (bodyLimit === 0) {
+    return { lines: [...tip, ""], targets: [...tip.map(() => undefined), undefined] }
+  }
+  const bodySlots = Math.max(0, bodyLimit - 1)
   const hidden = body.length - bodySlots
   const lines = body.slice(0, bodySlots)
   const lineTargets = targets.slice(0, bodySlots)
-  lines.push(truncateToWidth(`└ +${hidden} more`, width), "")
-  lineTargets.push(undefined, undefined)
+  lines.push(truncateToWidth(`└ +${hidden} more`, width), ...tip, "")
+  lineTargets.push(undefined, ...tip.map(() => undefined), undefined)
   return { lines, targets: lineTargets }
 }
 

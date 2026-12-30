@@ -1643,8 +1643,14 @@ test("the live widget, subagent_log, and parallel_status expose live and termina
   }
   const theme = { fg: (token, text) => `[${token}]${text}[/]` }
   const component = factoryWrite[1](tui, theme)
-  assert.ok(component.render(80).some((line) => line.includes(alias)))
-  assert.deepEqual([...timers.durations.values()], [250], "live work replaces the tip timer")
+  const live = component.render(80)
+  assert.ok(live.some((line) => line.includes(alias)))
+  assert.ok(live.some((line) => line.includes("Tip:")))
+  assert.deepEqual(
+    [...timers.durations.values()].sort((a, b) => a - b),
+    [250, 15_000],
+    "live work runs the spinner and tip timers together"
+  )
 
   const transcript = options.runner.last.options.transcript
   transcript.record({
@@ -1697,8 +1703,14 @@ test("the live widget, subagent_log, and parallel_status expose live and termina
 
   await options.runner.last.emitExit({ state: "completed", resultSummary: "done" })
   await waitUntil(() => pi.tools.parallel_status && options.runner.last.exited)
-  assert.equal(timers.intervals.size, 0, "tick stops when no active jobs remain")
-  assert.ok(component.render(80).some((line) => line.includes(alias) && line.includes("[success]")))
+  assert.deepEqual(
+    [...timers.durations.values()],
+    [15_000],
+    "the spinner stops when no active jobs remain while the tip stays with the retained row"
+  )
+  const retained = component.render(80)
+  assert.ok(retained.some((line) => line.includes(alias) && line.includes("[success]")))
+  assert.ok(retained.some((line) => line.includes("Tip:")))
   const terminalLog = await pi.tools.subagent_log.execute(
     "t5",
     { jobId },
@@ -1721,11 +1733,13 @@ test("the live widget, subagent_log, and parallel_status expose live and termina
 
   await pi.handlers.get("agent_start")({}, ctx)
   const cleared = component.render(80)
-  assert.ok(cleared.some((line) => line.includes("Tip:")))
+  assert.deepEqual(cleared, [], "clearing rows removes the widget and its tip together")
   assert.equal(
     cleared.some((line) => line.includes(alias)),
     false
   )
+  assert.equal(timers.intervals.size, 0)
+  assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
   assert.ok(
     pi.sentMessages.every(({ message }) => message?.customType === "omagents-board-wakeup"),
     "widget and /ps produce no model messages beyond the existing wake signal"
@@ -1777,12 +1791,21 @@ test("the live strip lists in-flight parent tools and summarizes a running wait"
   )
   assert.ok(lines.some((line) => line.includes("edit") && line.includes("/repo/src/viewer.js")))
   assert.ok(lines.some((line) => line.includes("wait_for_jobs") && line.includes("all active")))
+  assert.ok(
+    lines.findIndex((line) => line.includes("Tip:")) >
+      lines.findIndex((line) => line.includes("bash")),
+    "the tip line follows the live rows"
+  )
   assert.equal(
     lines.some((line) => line.includes("hidden")),
     false,
     "nested calls stay hidden"
   )
-  assert.equal(timers.intervals.size, 1, "the 250ms tick runs while a tool is in flight")
+  assert.equal(
+    timers.intervals.size,
+    2,
+    "the 250ms tick and the 15s tip timer run while a tool is in flight"
+  )
   assert.ok(
     lines.every((line) => !line.includes("Running")),
     "no per-row Running label"
@@ -1802,13 +1825,12 @@ test("the live strip lists in-flight parent tools and summarizes a running wait"
   pi.handlers.get("tool_execution_end")({ toolCallId: "c1", toolName: "bash" })
   pi.handlers.get("tool_execution_end")({ toolCallId: "c3", toolName: "wait_for_jobs" })
   lines = render()
-  assert.deepEqual([...timers.durations.values()], [15_000], "an active run restores the tip timer")
-  assert.ok(lines.some((line) => line.includes("Tip:")))
-  assert.equal(lines.at(-1), "")
+  assert.deepEqual(lines, [], "the tip disappears with the last live row")
+  assert.deepEqual([...timers.durations.values()], [])
+  assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
   await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
   assert.deepEqual(render(), [])
   assert.deepEqual([...timers.durations.values()], [])
-  assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
 })
 
 test("the live strip grows with terminal height without a fixed row cap", async (t) => {
@@ -1831,7 +1853,8 @@ test("the live strip grows with terminal height without a fixed row cap", async 
   assert.equal(typeof factory, "function")
   const theme = { fg: (token, text) => `[${token}]${text}[/]` }
   const tall = factory({ terminal: { rows: 30 }, requestRender() {} }, theme).render(90)
-  assert.equal(tall.length, 9, "eight rows plus the editor-spacing blank line")
+  assert.equal(tall.length, 10, "eight rows, the tip, and the editor-spacing blank line")
+  assert.ok(tall.some((line) => line.includes("Tip:")))
   assert.equal(tall.at(-1), "")
   assert.equal(
     tall.some((line) => line.includes("more")),
@@ -1839,11 +1862,12 @@ test("the live strip grows with terminal height without a fixed row cap", async 
   )
   const short = factory({ terminal: { rows: 10 }, requestRender() {} }, theme).render(90)
   assert.equal(short.length, 4)
-  assert.ok(short.some((line) => line.includes("+6 more")))
+  assert.ok(short.some((line) => line.includes("+7 more")))
+  assert.ok(short.some((line) => line.includes("Tip:")))
   assert.equal(short.at(-1), "")
 })
 
-test("active-run tips rotate, yield to live work, and disappear on settlement", async (t) => {
+test("tips share the live strip, rotate while rows are visible, and disappear with them", async (t) => {
   const timers = createFakeWidgetTimers()
   const { pi } = setupExtension(t, {
     waitTimers: timers,
@@ -1853,6 +1877,14 @@ test("active-run tips rotate, yield to live work, and disappear on settlement", 
   const ctx = createTuiCtx("p1")
   await start(pi, ctx)
   await pi.handlers.get("agent_start")({}, ctx)
+  assert.equal(ctx.widgetWrites.length, 0, "an active run with no rows mounts no tip widget")
+  assert.deepEqual([...timers.durations.values()], [])
+
+  pi.handlers.get("tool_execution_start")({
+    toolCallId: "tip-shares",
+    toolName: "bash",
+    args: { command: "npm test" },
+  })
   const factory = ctx.widgetWrites.at(-1)?.[1]
   assert.equal(typeof factory, "function")
   const tui = {
@@ -1863,33 +1895,30 @@ test("active-run tips rotate, yield to live work, and disappear on settlement", 
   }
   const component = factory(tui, { fg: (token, text) => `[${token}]${text}[/]` })
   const first = component.render(100).join("\n")
+  assert.match(first, /npm test/)
   assert.match(first, /Tip:/)
   assert.equal(component.render(100).at(-1), "")
-  assert.deepEqual([...timers.durations.values()], [15_000])
+  assert.deepEqual(
+    [...timers.durations.values()].sort((a, b) => a - b),
+    [250, 15_000]
+  )
 
+  const firstTip = component.render(100).find((line) => line.includes("Tip:"))
   timers.tick()
   const second = component.render(100).join("\n")
   assert.notEqual(second, first)
   assert.ok(tui.renders > 0)
+  const secondTip = component.render(100).find((line) => line.includes("Tip:"))
+  assert.notEqual(secondTip, firstTip)
 
-  pi.handlers.get("tool_execution_start")({
-    toolCallId: "tip-yields",
-    toolName: "bash",
-    args: { command: "npm test" },
-  })
-  const working = component.render(100).join("\n")
-  assert.match(working, /npm test/)
-  assert.doesNotMatch(working, /Tip:/)
-  assert.deepEqual([...timers.durations.values()], [250])
-
-  pi.handlers.get("tool_execution_end")({ toolCallId: "tip-yields", toolName: "bash" })
-  assert.match(component.render(100).join("\n"), /Tip:/)
-  assert.deepEqual([...timers.durations.values()], [15_000])
+  pi.handlers.get("tool_execution_end")({ toolCallId: "tip-shares", toolName: "bash" })
+  assert.deepEqual(component.render(100), [])
+  assert.deepEqual([...timers.durations.values()], [])
+  assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
   assert.equal(pi.sentMessages.length, 0, "tips never produce model messages")
   await pi.handlers.get("agent_settled")({ aborted: false }, ctx)
   assert.deepEqual(component.render(100), [])
   assert.deepEqual([...timers.durations.values()], [])
-  assert.ok(ctx.widgetWrites.some(([key, content]) => key === "omagents" && content === undefined))
 })
 
 test("tools shorter than the mount threshold never flash a row and leave no timer behind", async (t) => {
@@ -1924,7 +1953,7 @@ test("tools shorter than the mount threshold never flash a row and leave no time
     toolName: "read",
     args: { path: "/repo/src/viewer.js" },
   })
-  assert.deepEqual([...timers.durations.values()], [15_000], "only the idle tip timer runs")
+  assert.deepEqual([...timers.durations.values()], [], "no tip timer runs before a row mounts")
   assert.equal(timeouts.size, 1, "the mount is deferred until the threshold elapses")
   pi.handlers.get("tool_execution_end")({ toolCallId: "fast", toolName: "read" })
   assert.equal(timeouts.size, 0, "ending the call cancels its pending mount")
@@ -1937,7 +1966,7 @@ test("tools shorter than the mount threshold never flash a row and leave no time
   })
   pi.handlers.get("turn_end")()
   assert.equal(timeouts.size, 0, "turn end clears pending mounts")
-  assert.deepEqual([...timers.durations.values()], [15_000])
+  assert.deepEqual([...timers.durations.values()], [])
 })
 
 test("/agents opens a live panel with overlay sizing and no JSON or full UUIDs", async (t) => {

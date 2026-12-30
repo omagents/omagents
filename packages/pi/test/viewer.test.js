@@ -89,6 +89,32 @@ test("live widget renders all active lanes, queued state, and no pin or jobRef h
   assert.deepEqual(formatWidgetLines({}, 40, theme), [])
 })
 
+test("widget tips render only beside visible rows and stay inside the height budget", () => {
+  assert.deepEqual(formatWidgetLines({ tip: "Use /ps to inspect jobs." }, 60, theme), [])
+  const lines = formatWidgetLines(
+    {
+      active: [
+        {
+          id: "alpha",
+          alias: "alpha",
+          executionState: "running",
+          elapsedSeconds: 5,
+          activity: "bash npm test",
+        },
+      ],
+      tip: "Use /ps to inspect jobs.",
+    },
+    60,
+    theme
+  )
+  assert.ok(lines.some((line) => line.includes("alpha")))
+  assert.ok(
+    lines.findIndex((line) => line.includes("Tip:") && line.includes("Use /ps to inspect jobs.")) >
+      lines.findIndex((line) => line.includes("alpha"))
+  )
+  assert.equal(lines.at(-1), "")
+})
+
 test("completed lanes show their last tool and final message without marquee", () => {
   const lines = formatWidgetLines(
     {
